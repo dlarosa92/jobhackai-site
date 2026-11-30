@@ -24,7 +24,7 @@ Provider says an electrician checks panel capacity before quoting.
 
 **Who supplies the charger?**
 
-Unknown in the checked sources. Ask the provider to confirm in writing.
+Provider says it installs customer-supplied chargers or helps you choose one. Confirm equipment responsibility in the written quote.
 
 **Permits and inspections**
 
@@ -36,7 +36,7 @@ Greater Cincinnati and Northern Kentucky.
 
 **How to get a quote**
 
-Unknown in the checked sources. Ask the provider to confirm in writing.
+Request a free estimate through the provider contact form, or call Ohio (513) 586-7015 or Northern Kentucky (859) 878-2132. Confirm the EV installation scope in the written quote.
 
 **Published installation scope**
 
@@ -49,6 +49,8 @@ Unknown in the checked sources. Ask the provider to confirm in writing.
 ## Sources and check dates
 
 -   [Provider service page](https://anyweatherhvac.com/electrical-services/ev-charger-installation/?utm_source=jobhackai_local&utm_medium=referral&utm_campaign=directory_ev_charger_installation_nky_2026_09&utm_content=anyweather-heating-and-air_profile_source), checked 2026-10-11
+-   [Quote contact route](https://anyweatherhvac.com/contact-us/?utm_source=jobhackai_local&utm_medium=referral&utm_campaign=directory_ev_charger_installation_nky_2026_09&utm_content=anyweather-heating-and-air_profile_source), checked 2026-11-29
+-   [Charger supply and EV quote scope](https://anyweatherhvac.com/electrical-services/ev-charger-installation/?utm_source=jobhackai_local&utm_medium=referral&utm_campaign=directory_ev_charger_installation_nky_2026_09&utm_content=anyweather-heating-and-air_profile_source), checked 2026-11-29
 
 [Suggest a correction for review](https://jobhackai.io/directory/get-listed?category=ev-charger-installation)
 
