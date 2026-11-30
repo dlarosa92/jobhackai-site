@@ -28,7 +28,7 @@ Unknown in the checked sources. Ask the provider to confirm in writing.
 
 **Permits and inspections**
 
-Unknown in the checked sources. Ask the provider to confirm in writing.
+Provider states that permits are pulled and inspections coordinated. Confirm responsibility and sign-off in the written quote.
 
 **Service area**
 
@@ -36,7 +36,7 @@ Greater Cincinnati and Northern Kentucky.
 
 **How to get a quote**
 
-Unknown in the checked sources. Ask the provider to confirm in writing.
+Request a free estimate using the provider contact form and select EV Charger Installation, call or text (513) 437-7816, or email pulsarelectricalservices@gmail.com. Confirm the work and final quote directly.
 
 **Published installation scope**
 
@@ -49,6 +49,7 @@ Unknown in the checked sources. Ask the provider to confirm in writing.
 ## Sources and check dates
 
 -   [Provider service page](https://pulsarelectricalservices.com/?utm_source=jobhackai_local&utm_medium=referral&utm_campaign=directory_ev_charger_installation_nky_2026_09&utm_content=pulsar-electrical-services_profile_source), checked 2026-10-11
+-   [Quote contact route and permit statement](https://pulsarelectricalservices.com/contact?utm_source=jobhackai_local&utm_medium=referral&utm_campaign=directory_ev_charger_installation_nky_2026_09&utm_content=pulsar-electrical-services_profile_source), checked 2026-11-29
 
 [Suggest a correction for review](https://jobhackai.io/directory/get-listed?category=ev-charger-installation)
 
