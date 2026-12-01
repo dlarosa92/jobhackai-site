@@ -183,9 +183,9 @@
       "details": {
         "panel": null,
         "charger": null,
-        "permits": null,
+        "permits": "Provider states that permits are pulled and inspections coordinated. Confirm responsibility and sign-off in the written quote.",
         "area": "Greater Cincinnati and Northern Kentucky.",
-        "quote": null,
+        "quote": "Request a free estimate using the provider contact form and select EV Charger Installation, call or text (513) 437-7816, or email pulsarelectricalservices@gmail.com. Confirm the work and final quote directly.",
         "scope": "Level 2 home charging station setup is listed.",
         "license": null
       },
@@ -194,6 +194,11 @@
           "url": "https://pulsarelectricalservices.com/",
           "label": "Provider service page",
           "checkedAt": "2026-10-11"
+        },
+        {
+          "url": "https://pulsarelectricalservices.com/contact",
+          "label": "Quote contact route and permit statement",
+          "checkedAt": "2026-11-29"
         }
       ]
     },
@@ -346,10 +351,10 @@
       ],
       "details": {
         "panel": "Provider says an electrician checks panel capacity before quoting.",
-        "charger": null,
+        "charger": "Provider says it installs customer-supplied chargers or helps you choose one. Confirm equipment responsibility in the written quote.",
         "permits": "Provider says it pulls the permit and handles inspection; confirm the written quote.",
         "area": "Greater Cincinnati and Northern Kentucky.",
-        "quote": null,
+        "quote": "Request a free estimate through the provider contact form, or call Ohio (513) 586-7015 or Northern Kentucky (859) 878-2132. Confirm the EV installation scope in the written quote.",
         "scope": "Home Level 2 charger installation in a garage or driveway is described; the provider says it can install customer-supplied chargers.",
         "license": null
       },
@@ -358,6 +363,16 @@
           "url": "https://anyweatherhvac.com/electrical-services/ev-charger-installation/",
           "label": "Provider service page",
           "checkedAt": "2026-10-11"
+        },
+        {
+          "url": "https://anyweatherhvac.com/contact-us/",
+          "label": "Quote contact route",
+          "checkedAt": "2026-11-29"
+        },
+        {
+          "url": "https://anyweatherhvac.com/electrical-services/ev-charger-installation/",
+          "label": "Charger supply and EV quote scope",
+          "checkedAt": "2026-11-29"
         }
       ]
     },
@@ -580,7 +595,7 @@
     },
     {
       "id": "mr-electric-hamilton",
-      "name": "Mr. Electric — Hamilton",
+      "name": "Mr. Electric \u2014 Hamilton",
       "website": "https://mrelectric.com/locations/ohio/hamilton/",
       "regions": [
         "Cincinnati"

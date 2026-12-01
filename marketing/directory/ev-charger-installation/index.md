@@ -70,7 +70,7 @@ Provider says an electrician checks panel capacity before quoting.
 
 **Who supplies the charger?**
 
-Unknown in the checked sources. Ask the provider to confirm in writing.
+Provider says it installs customer-supplied chargers or helps you choose one. Confirm equipment responsibility in the written quote.
 
 **Permits and inspections**
 
@@ -82,7 +82,7 @@ Greater Cincinnati and Northern Kentucky.
 
 **How to get a quote**
 
-Unknown in the checked sources. Ask the provider to confirm in writing.
+Request a free estimate through the provider contact form, or call Ohio (513) 586-7015 or Northern Kentucky (859) 878-2132. Confirm the EV installation scope in the written quote.
 
 **Published installation scope**
 
@@ -614,7 +614,7 @@ Unknown in the checked sources. Ask the provider to confirm in writing.
 
 **Permits and inspections**
 
-Unknown in the checked sources. Ask the provider to confirm in writing.
+Provider states that permits are pulled and inspections coordinated. Confirm responsibility and sign-off in the written quote.
 
 **Service area**
 
@@ -622,7 +622,7 @@ Greater Cincinnati and Northern Kentucky.
 
 **How to get a quote**
 
-Unknown in the checked sources. Ask the provider to confirm in writing.
+Request a free estimate using the provider contact form and select EV Charger Installation, call or text (513) 437-7816, or email pulsarelectricalservices@gmail.com. Confirm the work and final quote directly.
 
 **Published installation scope**
 
