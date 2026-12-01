@@ -598,3 +598,106 @@ test('recovery of an old attempt cannot hide a newer stalled attempt or rewrite 
  const completed=c.sql.prepare('SELECT * FROM workflow_runs WHERE id=?').get(second.id);
  assert.equal((await c.flow('recover',{...input,id:second.id,expectedActor:completed.actor,expectedStartedAt:completed.started_at,expectedLeaseUntil:completed.lease_until},owner,new Date(later.getTime()+7200000))).status,409);
 });
+
+async function deliveredReportFixture(){
+  const c=fixture();
+  const before=new Date(c.now.getTime()-3600000).toISOString();
+  c.sql.prepare(`INSERT INTO work_items(id,source,source_id,version,document,native_state,updated_at,snapshot_revision)
+    VALUES('report','operations','monthly:2026-11:r1',1,?,'sent',?,'frozen')`).run(JSON.stringify({...doc,title:'Monthly report',preparation:'complete'}),before);
+  c.sql.prepare(`INSERT INTO work_snapshots(item_id,revision,payload,created_at) VALUES('report','frozen',?,?)`)
+    .run(JSON.stringify(snap(new Date(before),'frozen')),before);
+  c.sql.prepare(`INSERT INTO work_receipts(event_id,item_id,candidate,stage,evidence_url,summary,occurred_at,recorded_at)
+    VALUES('sent-once','report','immutable-mail-payload','sent','https://resend.com/emails/exact-send','Provider accepted once',?,?)`).run(before,before);
+  // A separate unfinished item reproduces the original checked-closeout rejection.
+  c.sql.prepare(`INSERT INTO work_items(id,source,source_id,document,native_state,updated_at)
+    VALUES('unfinished','operations','unfinished',?,'draft',?)`).run(JSON.stringify({...doc,preparation:'in_progress'}),before);
+  const run=(await c.flow('start',{workflow:'preparation'})).body;
+  const input={runId:run.id,eventId:'inbox-once',id:'report',receiptEventId:'sent-once',candidate:'immutable-mail-payload',kind:'inbox_delivery',nativeId:'1a23222f26519964',evidenceUrl:'https://mail.google.com/mail/u/?authuser=sebastian.larosa%40jobhackai.io#all/1a23222f26519964',summary:'Native Gmail INBOX label independently read for the original report.',observedAt:new Date().toISOString(),expectedVersion:1};
+  return {c,run,input};
+}
+test('inbox verification completes the real failed-closeout path without changing or repeating the sent report',async()=>{
+  const {c,run,input}=await deliveredReportFixture();
+  const beforeSend=c.sql.prepare('SELECT * FROM work_receipts').all();
+  const beforeCopy=c.sql.prepare('SELECT * FROM work_snapshots').all();
+  assert.equal((await c.flow('finish',{id:run.id,outcome:'checked',summary:'Checked delivery',evidence:proof})).status,400);
+  const saved=await c.work('verification',input);assert.equal(saved.status,200,JSON.stringify(saved));
+  const item=(await c.board()).items.find(x=>x.id==='report');
+  assert.equal(item.nativeState,'sent');assert.equal(item.receipts.length,1);assert.equal(item.verifications.length,1);
+  assert.match(item.nextAction,/Inbox delivery verified/);assert.match(item.nextAction,/Attachment contents, phone display and replies are separate/);
+  assert.deepEqual(c.sql.prepare('SELECT * FROM work_receipts').all(),beforeSend);
+  assert.deepEqual(c.sql.prepare('SELECT * FROM work_snapshots').all(),beforeCopy);
+  const finished=await c.flow('finish',{id:run.id,outcome:'advanced',summary:'Verified inbox delivery of existing report',evidence:proof});
+  assert.equal(finished.status,200,JSON.stringify(finished));assert.deepEqual(finished.body.advancedItems,['report']);
+});
+test('verification replay retains its original owner and cannot create another advancement',async()=>{
+  const {c,run,input}=await deliveredReportFixture();
+  assert.equal((await c.work('verification',input)).status,200);
+  const version=c.sql.prepare("SELECT version FROM work_items WHERE id='report'").get().version;
+  const replay=await c.work('verification',input);assert.equal(replay.body.replayed,true);
+  assert.equal(c.sql.prepare("SELECT version FROM work_items WHERE id='report'").get().version,version);
+  assert.equal(c.sql.prepare('SELECT count(*) n FROM workflow_run_writes').get().n,1);
+  assert.equal((await c.work('verification',{...input,summary:'Different evidence'})).status,409);
+  assert.equal((await c.work('verification',{...input,eventId:'second-check',expectedVersion:2})).status,409);
+  await c.flow('finish',{id:run.id,outcome:'advanced',summary:'Verified existing send',evidence:proof});
+  const later=(await c.flow('start',{workflow:'preparation'},machine,new Date(c.now.getTime()+3600000))).body;
+  const laterReplay=await c.work('verification',{...input,runId:later.id});assert.equal(laterReplay.body.replayed,true);
+  assert.equal(c.sql.prepare('SELECT count(*) n FROM workflow_run_writes WHERE run_id=?').get(later.id).n,0);
+  assert.equal((await c.flow('finish',{id:later.id,outcome:'advanced',summary:'Duplicate check',evidence:proof},machine,new Date(c.now.getTime()+3600000))).status,400);
+});
+test('verification rejects foreign, expired, absent and wrong-stage runs plus stale or unrelated evidence',async()=>{
+  const cases=[
+    ['no run',x=>({...x,runId:undefined}),409],
+    ['wrong candidate',x=>({...x,candidate:'different'}),409],
+    ['missing receipt',x=>({...x,receiptEventId:'missing'}),409],
+    ['stale version',x=>({...x,expectedVersion:0}),409],
+    ['old observation',x=>({...x,observedAt:'2026-01-01T00:00:00Z'}),409],
+    ['future observation',x=>({...x,observedAt:'2099-01-01T00:00:00Z'}),409],
+    ['provider evidence',x=>({...x,evidenceUrl:'https://resend.com/emails/123'}),400],
+    ['wrong message',x=>({...x,evidenceUrl:'https://mail.google.com/mail/u/0/#all/aaaaaaaaaaaaaaaa'}),400],
+    ['untyped status',x=>({...x,kind:'checked'}),400],
+    ['different item',x=>({...x,id:'unfinished'}),409],
+  ];
+  for(const [name,change,status] of cases){const {c,input}=await deliveredReportFixture();const r=await c.work('verification',change(input));assert.equal(r.status,status,name+JSON.stringify(r));assert.equal(c.sql.prepare('SELECT count(*) n FROM work_verifications').get().n,0);}
+  for(const change of ["actor='other.access'","lease_until='2000-01-01T00:00:00Z'","status='failed'","workflow='reconciliation'"]){
+    const {c,input}=await deliveredReportFixture();c.sql.exec(`UPDATE workflow_runs SET ${change}`);
+    assert.ok([403,409].includes((await c.work('verification',input)).status),change);
+    assert.equal(c.sql.prepare('SELECT count(*) n FROM work_verifications').get().n,0);
+  }
+});
+test('verification atomically rejects a lease loss or item race immediately before its transaction',async()=>{
+  for(const change of ["UPDATE workflow_runs SET status='failed'","UPDATE work_items SET version=version+1 WHERE id='report'"]){
+    const {c,input}=await deliveredReportFixture(),batch=c.db.batch;
+    c.db.batch=async statements=>{c.sql.exec(change);return batch(statements);};
+    assert.equal((await c.work('verification',input)).status,409);
+    assert.equal(c.sql.prepare('SELECT count(*) n FROM work_verifications').get().n,0);
+    assert.equal(c.sql.prepare('SELECT count(*) n FROM workflow_run_writes').get().n,0);
+    assert.equal(c.sql.prepare('SELECT count(*) n FROM work_receipts').get().n,1);
+  }
+});
+test('verification migration is additive, repeatable and immutable with existing receipt controls intact',async()=>{
+  const {c,input}=await deliveredReportFixture();const migration=readFileSync(new URL('./migrations/013-work-verifications.sql',import.meta.url),'utf8');
+  c.sql.exec(migration);c.sql.exec(migration);assert.equal((await c.work('verification',input)).status,200);
+  assert.throws(()=>c.sql.exec('DELETE FROM work_verifications'),/immutable/);
+  assert.throws(()=>c.sql.exec("UPDATE work_verifications SET summary='rewrite'"),/immutable/);
+  assert.throws(()=>c.sql.exec('DELETE FROM work_receipts'),/immutable/);
+  assert.equal(allowed(machine,'POST','/api/work-items/verification'),true);
+  assert.equal(allowed({...machine,capabilities:['read','prepare']},'POST','/api/work-items/verification'),false);
+  assert.equal(allowed(machine,'POST','/api/outreach/send'),false);
+});
+test('failed verification attribution rolls back the record and item mutation together',async()=>{
+  const {c,input}=await deliveredReportFixture();
+  c.sql.exec("CREATE TRIGGER reject_verification_write BEFORE INSERT ON workflow_run_writes BEGIN SELECT RAISE(ABORT,'forced attribution failure'); END;");
+  await assert.rejects(c.work('verification',input),/forced attribution failure/);
+  assert.equal(c.sql.prepare('SELECT count(*) n FROM work_verifications').get().n,0);
+  assert.equal(c.sql.prepare("SELECT version FROM work_items WHERE id='report'").get().version,1);
+  c.sql.exec('DROP TRIGGER reject_verification_write');
+  assert.equal((await c.work('verification',input)).status,200);
+  assert.equal(c.sql.prepare('SELECT count(*) n FROM work_receipts').get().n,1);
+});
+test('a Gmail message cannot be reused to verify a different operations send',async()=>{
+  const {c,input}=await deliveredReportFixture();assert.equal((await c.work('verification',input)).status,200);
+  c.sql.exec("UPDATE work_items SET native_state='sent' WHERE id='unfinished'");
+  c.sql.exec("INSERT INTO work_receipts SELECT 'other-send','unfinished','other-payload','sent',evidence_url,summary,occurred_at,recorded_at FROM work_receipts WHERE event_id='sent-once'");
+  const r=await c.work('verification',{...input,eventId:'other-verification',id:'unfinished',candidate:'other-payload',receiptEventId:'other-send'});
+  assert.equal(r.status,409);assert.equal(c.sql.prepare('SELECT count(*) n FROM work_verifications').get().n,1);
+});
