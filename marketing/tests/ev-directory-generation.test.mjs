@@ -40,7 +40,8 @@ test('EV generation is repeatable, replaces stale runtime URLs and preserves unr
 });
 test('normal site build regenerates a changed EV source into HTML, Markdown and manifest',t=>{
  const dir=fixture(t);const sentinel='Unique synthetic quote fixture for generation regression';const f=join(dir,'data/directory/ev-charger-installation.json');const d=JSON.parse(readFileSync(f,'utf8'));d.listings.find(l=>l.id==='leitner-electric').details.quote=sentinel;writeFileSync(f,JSON.stringify(d));
- // A bounded sitemap containing EV alone avoids needing the unrelated Core tree.
+ // Keep this fixture scoped to EV; junk generation has its own integration tests.
+ rmSync(join(dir,'data/directory/junk-removal.json'),{force:true});
  cpSync(join(root,'index.html'),join(dir,'index.html'));writeFileSync(join(dir,'sitemap.xml'),'<urlset><url><loc>https://jobhackai.io/</loc></url></urlset>');writeFileSync(join(dir,'_headers'),'');
  buildMarketingSite({root:dir});for(const ext of ['html','md'])assert.ok(readFileSync(join(dir,`dist/directory/ev-charger-installation/leitner-electric.${ext}`),'utf8').includes(sentinel));
  assert.equal(JSON.parse(readFileSync(join(dir,'dist/agent-index.json'),'utf8')).pages.length,24);

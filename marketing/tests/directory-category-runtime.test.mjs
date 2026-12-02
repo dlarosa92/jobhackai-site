@@ -42,3 +42,13 @@ test('EV filters use only the actual form fields and label installers; missing f
 test('detailing utility filters and plural labels retain existing behavior',()=>{
  const h=setup({category:'',listing:'',filter:true});h.cards[0].dataset.utilities='self-contained';h.fields.set('utilities','self-contained');h.filter();assert.equal(h.count.textContent,'1 detailer · alphabetical order');h.reset();assert.equal(h.count.textContent,'3 detailers · alphabetical order');
 });
+
+test('junk views and contacts keep their own category and loading filters label providers',()=>{
+ const h=setup({category:'junk-removal',listing:'larrys-junk-removal',filter:true});
+ h.click('https://provider.example/?private=secret');
+ for(const [,,p] of h.events){assert.equal(p.directory_category,'junk_removal');assert.equal(p.directory_market,'greater_cincinnati_tri_state');assert.equal(p.listing_id,'larrys-junk-removal');}
+ assert.doesNotMatch(JSON.stringify(h.events),/private|secret|provider.example/);
+ h.cards[0].dataset.loading='full-service';h.fields.set('loading','full-service');h.filter();assert.equal(h.count.textContent,'1 provider · alphabetical order');
+ h.reset();assert.equal(h.count.textContent,'3 providers · alphabetical order');
+ const denied=setup({category:'junk-removal',consent:false});denied.click('https://provider.example');assert.equal(denied.events.length,0);
+});
