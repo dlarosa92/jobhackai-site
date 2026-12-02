@@ -5,12 +5,13 @@
   // Read the rendered page category, retaining the existing detailing fallback.
   var category = document.body.dataset.directoryCategory || 'mobile-detailing';
   var isEV = category === 'ev-charger-installation';
+  var isJunk = category === 'junk-removal';
   function track(name, values) {
     if (window.JHA?.cookieConsent?.hasAnalyticsConsent?.() !== true) return;
     if (typeof window.JHA?.gtagSafe !== 'function') return;
     window.JHA.gtagSafe('event', name, Object.assign({
-      business_line: 'local_directory', directory_category: isEV ? 'ev_charger_installation' : 'mobile_detailing',
-      directory_market: isEV ? 'greater_cincinnati_tri_state' : 'nky_cincinnati'
+      business_line: 'local_directory', directory_category: isEV ? 'ev_charger_installation' : isJunk ? 'junk_removal' : 'mobile_detailing',
+      directory_market: isEV || isJunk ? 'greater_cincinnati_tri_state' : 'nky_cincinnati'
     }, values));
   }
   var filters = document.getElementById('filters');
@@ -26,7 +27,7 @@
         card.hidden = !matches;
         if (matches) count++;
       });
-      document.getElementById('result-count').textContent = count + ' ' + (isEV ? 'installer' : 'detailer') + (count === 1 ? '' : 's') + ' · alphabetical order';
+      document.getElementById('result-count').textContent = count + ' ' + (isEV ? 'installer' : isJunk ? 'provider' : 'detailer') + (count === 1 ? '' : 's') + ' · alphabetical order';
       document.getElementById('no-results').hidden = count !== 0;
     }
     filters.addEventListener('submit', function (event) { event.preventDefault(); });
