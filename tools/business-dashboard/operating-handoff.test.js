@@ -219,3 +219,13 @@ for(const host of ['dashboard-dev.jobhackai.io','dashboard-qa.jobhackai.io'])tes
 test('a word in a dashboard URL cannot substitute for an omitted exact item',async()=>{
  const f=await ready();f.seed('dashboard');const report=await f.report({markdown:'Pending [decision](https://dashboard.jobhackai.io/#review-product-one).'});assert.equal(report.status,400);assert.match(report.body.error,/omits production review dashboard/);
 });
+
+for(const emphasis of ['_','__','___'])test(`report accepts exact identifier with ${emphasis.length} Markdown emphasis underscores`,async()=>{
+ const f=await ready(),report=await f.report({markdown:`Pending ${emphasis}product-one${emphasis}.`});assert.equal(report.status,200,JSON.stringify(report.body));
+});
+for(const reference of ['product_one_','_product_one__','__product_one___'])test(`report preserves real identifier underscores in ${reference}`,async()=>{
+ const f=await ready();f.seed('product_one_');const report=await f.report({markdown:`Pending product-one and ${reference}.`});assert.equal(report.status,200,JSON.stringify(report.body));
+});
+test('Markdown emphasis never removes an underscore belonging to a longer real identifier',async()=>{
+ const f=await ready();f.seed('product_one');f.seed('product_one_');const report=await f.report({markdown:'Pending product-one and _product_one__.'});assert.equal(report.status,400);assert.match(report.body.error,/omits production review product_one\./);
+});
