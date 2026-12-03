@@ -66,9 +66,12 @@ function validateSources(input,now){
 function reportReviewReferences(markdown){
  const references=new Set();
  // Match exact identifiers, never another item's prefix or a word in a URL host/path.
- const plain=markdown.replace(/https?:\/\/[^\s<>()]+/g,raw=>{
-  try{const url=new URL(raw);if(['https://dashboard.jobhackai.io','https://dashboard-dev.jobhackai.io','https://dashboard-qa.jobhackai.io'].includes(url.origin)&&url.pathname==='/'&&!url.search&&!url.username&&!url.password&&/^#review-[a-z0-9][a-z0-9_-]{0,127}$/.test(url.hash))references.add(url.hash.slice(8));}catch{}
-  return ' ';
+ const plain=markdown.replace(/https?:\/\/[^\s<>]+/g,raw=>{
+  // Balanced parentheses belong to the URL; an unmatched close ends a Markdown/wrapped link.
+  let depth=0,end=raw.length;for(let i=0;i<raw.length;i++){if(raw[i]==='(')depth++;else if(raw[i]===')'){if(!depth){end=i;break;}depth--;}}
+  const address=raw.slice(0,end).replace(/[.,;:!?]+$/,'');
+  try{const url=new URL(address);if(['https://dashboard.jobhackai.io','https://dashboard-dev.jobhackai.io','https://dashboard-qa.jobhackai.io'].includes(url.origin)&&url.pathname==='/'&&!url.search&&!url.username&&!url.password&&/^#review-[a-z0-9][a-z0-9_-]{0,127}$/.test(url.hash))references.add(url.hash.slice(8));}catch{}
+  return ` ${raw.slice(end)}`;
  });
  for(const token of plain.match(/[A-Za-z0-9_-]+/g)||[]){
   references.add(token);
