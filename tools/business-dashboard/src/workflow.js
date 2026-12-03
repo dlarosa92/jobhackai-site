@@ -53,6 +53,8 @@ const parse = value => value ? JSON.parse(value) : null;
 function fail(message, status=400) { throw Object.assign(new Error(message), {status}); }
 function text(value,max=4000) { if(typeof value!=='string'||!value.trim()||value.length>max)fail('A bounded, nonempty explanation is required.');return value; }
 function key(value) { if(typeof value!=='string'||!/^[a-z0-9][a-z0-9_-]{0,127}$/.test(value))fail('Invalid reference.');return value; }
+// Cycle identities share the operating API format, including bootstrap's UTC T/Z markers.
+function cycleKey(value) { if(typeof value!=='string'||!/^[a-zA-Z0-9][a-zA-Z0-9_:.-]{0,159}$/.test(value))fail('Invalid operating cycle reference.');return value; }
 function future(value,now) { const time=Date.parse(value);if(!Number.isFinite(time)||time<=Date.parse(now)||time>Date.parse(now)+7*86400000)fail('A next checkpoint within seven days is required.');return new Date(time).toISOString(); }
 function evidence(input) {
   if(!Array.isArray(input)||!input.length||input.length>30)fail('Independent source evidence is required.');
@@ -102,7 +104,7 @@ async function start(db,input,identity,now,overrides={}) {
   if(input.workflow==='preparation')await retirementPreflight(db,overrides);
   if(overrides[input.workflow]&&overrides[input.workflow].mode!=='active')fail('This workflow is paused or retired. Follow its recorded replacement instead of restarting it.',409);
   const workflow=input.workflow;let cycle=null;
-  if(input.cycleId){cycle=await db.prepare('SELECT * FROM operating_cycles WHERE id=?').bind(key(input.cycleId)).first();if(!cycle||cycle.created_by!==actor(identity)||cycle.state!=='running'||!parse(cycle.required_stages).some(s=>s.workflow===workflow))fail('Workflow is not assigned to this operating cycle.',409);}
+  if(input.cycleId){cycle=await db.prepare('SELECT * FROM operating_cycles WHERE id=?').bind(cycleKey(input.cycleId)).first();if(!cycle||cycle.created_by!==actor(identity)||cycle.state!=='running'||!parse(cycle.required_stages).some(s=>s.workflow===workflow))fail('Workflow is not assigned to this operating cycle.',409);}
   const logicalPeriod=cycle?parse(cycle.required_stages).find(s=>s.workflow===workflow).period:periodFor(workflow,now,overrides[workflow]);let period=logicalPeriod,retryOf=null;
   if(input.retryOf!==undefined){key(input.retryOf);if(!cycle)fail('Explicit stage retry requires its persisted operating cycle.',409);}
   let old=cycle?await db.prepare("SELECT id,actor,status,lease_until,baseline,period FROM workflow_runs WHERE workflow=? AND json_extract(baseline,'$.operatingCycleId')=? ORDER BY rowid DESC LIMIT 1").bind(workflow,cycle.id).first():await db.prepare('SELECT id,actor,status,lease_until,baseline,period FROM workflow_runs WHERE workflow=? AND period=?').bind(workflow,period).first();
