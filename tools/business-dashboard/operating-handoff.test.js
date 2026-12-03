@@ -191,3 +191,31 @@ for(const action of ['claim','block'])test(`QA acceptance racing a legacy draft 
  f.setBeforeRun(query=>{assert.match(query,/UPDATE work_handoffs/);f.sql.prepare('INSERT INTO work_receipts VALUES(?,?,?,?,?,?,?,?)').run('racing-qa','product-one',f.packet.qaCandidate,'qa_verified','https://example.com/qa','Accepted QA before handoff write.',now,now);});
  const result=await f.flow('handoff',{runId:run.id,decisionId:'old-draft-decision',expectedVersion:action==='claim'?1:2,action,summary:'Verified current follow-up.',blocker:'Await source check.',nextCheckAt:'2026-12-03T19:00:00.000Z',evidence:[{url:'https://example.com/source',fact:'Native source checked.'}]});assert.equal(result.status,409);assert.deepEqual(f.sql.prepare('SELECT * FROM work_handoffs').all(),before);
 });
+
+for(const action of ['approve','decline'])test(`resolved production ${action} stops owner prompts and preserves its next actor`,async()=>{
+ const f=await productionPreparationFixture('pending');assert.equal((await f.api('production-reviews/decide',{itemId:'product-one',expectedVersion:1,action,note:'Exact owner decision on this prepared candidate.'},owner)).status,200);
+ const before={receipts:f.sql.prepare('SELECT * FROM work_receipts').all(),decisions:f.sql.prepare('SELECT * FROM production_review_decisions').all()},item=(await f.board()).items.find(i=>i.id==='product-one'),queue=(await f.flow('')).body.preparationQueue;
+ assert.equal(item.productionReview.status,action==='approve'?'approved':'declined');assert.equal(item.productionReview.needsOwnerDecision,false);assert.equal(item.productionReview.productionRecorded,false);assert.equal(item.nativeState,'draft');assert.equal(item.canApprove,false);assert.deepEqual(queue.awaitingOwner,[]);
+ assert.deepEqual(queue.items.map(i=>i.id),action==='approve'?['product-one']:[]);assert.equal(item.boardLane,action==='approve'?'in_progress':'completed');
+ assert.match(item.nextAction,action==='approve'?/Team must verify release prerequisites/:/Keep this candidate unreleased/);assert.doesNotMatch(item.nextAction,/owner decision.*required|Review production change/i);
+ const run=(await f.flow('start',{workflow:'preparation'})).body;f.sql.prepare('INSERT INTO workflow_run_writes VALUES(?,?,?,?,?,?)').run(run.id,'item','product-one',1,JSON.stringify({checked:true,advanced:false}),now);
+ const finished=await f.flow('finish',{id:run.id,outcome:'checked',summary:'Exact saved owner decision checked; no release occurred.',evidence:[{url:'https://example.com/decision',fact:'Saved decision and unchanged QA receipts read back.'}]});assert.equal(finished.status,action==='approve'?400:200,JSON.stringify(finished.body));
+ assert.deepEqual(f.sql.prepare('SELECT * FROM work_receipts').all(),before.receipts);assert.deepEqual(f.sql.prepare('SELECT * FROM production_review_decisions').all(),before.decisions);
+ f.sql.prepare('INSERT INTO work_snapshots VALUES(?,?,?,?)').run('product-one','after-owner-source',JSON.stringify({text:`Changed source for ${f.packet.productionReviewHead}`,complete:true}),now);f.sql.prepare('UPDATE work_items SET snapshot_revision=? WHERE id=?').run('after-owner-source','product-one');
+ const changed=(await f.board()).items.find(i=>i.id==='product-one');assert.equal(changed.productionReview.status,'source_changed');assert.equal(changed.productionReview.needsOwnerDecision,true);assert.equal(changed.boardLane,'in_progress');assert.deepEqual((await f.flow('')).body.preparationQueue.items.map(i=>i.id),['product-one']);assert.deepEqual(f.sql.prepare('SELECT * FROM production_review_decisions').all(),before.decisions);
+});
+for(const kind of ['plain','link'])for(const longer of ['product-one-longer','prefix-product-one'])test(`report rejects omitted item hidden in ${kind} reference ${longer}`,async()=>{
+ const f=await ready();f.seed(longer);const markdown=kind==='plain'?`Only ${longer} is discussed.`:`Only [longer candidate](https://dashboard.jobhackai.io/#review-${longer}) is discussed.`;
+ const report=await f.report({markdown});assert.equal(report.status,400);assert.match(report.body.error,/omits production review product-one\./);const current=(await f.api('operating-cycles/cycle-one')).body;assert.equal(current.currentReport,null);assert.equal(current.deliveryObservation,null);assert.equal(current.cycle.state,'running');
+});
+for(const kind of ['plain','link'])test(`report accepts separate exact ${kind} references for overlapping pending IDs`,async()=>{
+ const f=await ready();f.seed('product-one-longer');const markdown=kind==='plain'?'Pending: product-one, product-one-longer.':'Pending: [first](https://dashboard.jobhackai.io/#review-product-one), [second](https://dashboard.jobhackai.io/#review-product-one-longer).';
+ const report=await f.report({markdown});assert.equal(report.status,200,JSON.stringify(report.body));assert.equal(report.body.cycle.state,'awaiting_delivery');assert.equal(report.body.productionReviews.filter(r=>r.needsOwnerDecision).length,2);
+});
+
+for(const host of ['dashboard-dev.jobhackai.io','dashboard-qa.jobhackai.io'])test(`exact review links on ${host} retain complete pending coverage`,async()=>{
+ const f=await ready();const report=await f.report({markdown:`Pending [decision](https://${host}/#review-product-one).`});assert.equal(report.status,200,JSON.stringify(report.body));
+});
+test('a word in a dashboard URL cannot substitute for an omitted exact item',async()=>{
+ const f=await ready();f.seed('dashboard');const report=await f.report({markdown:'Pending [decision](https://dashboard.jobhackai.io/#review-product-one).'});assert.equal(report.status,400);assert.match(report.body.error,/omits production review dashboard/);
+});
