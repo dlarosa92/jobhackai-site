@@ -73,6 +73,8 @@ function cardTitle(item){
   return (item.title||'Untitled work').replace(/^PR #\d+:\s*/,'').replace(/\s*[—–]\s*(copy approved.*|awaiting release.*)$/i,'').replace(/\s*\(Product priority \d+\)$/,'');
 }
 function nextStep(item){
+  if(item.productionReview?.status==='approved')return 'Team must verify approved release prerequisites';
+  if(item.productionReview?.status==='declined')return 'Keep this declined candidate unreleased';
   if(item.productionReview?.needsOwnerDecision)return ({pending:'Review production change',source_changed:'Team must refresh production review',changes_requested:'Team must make requested changes',needs_packet:'Team must prepare production review'})[item.productionReview.status]||'Review production status';
   if(item.receipts?.length)return item.nextAction;
   const lane=displayLane(item),channel=channelName(item);
