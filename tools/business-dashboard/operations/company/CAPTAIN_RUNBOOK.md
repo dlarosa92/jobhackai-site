@@ -44,6 +44,8 @@ Prepare an evidence JSON with a concise business summary and exactly seven workf
 
 When an inaccessible source provides no facts to cite, a blocked row may use an empty evidence array with its specific observed reason. Keep the actual native stage receipt and the blocked outcome; do not invent source facts to satisfy the report format. Non-blocked outcomes still require dated source evidence.
 
+A blocked or failed native stage also keeps the overall report blocked. Preserve successful business results and describe the native failure and next action in the summary.
+
 Run `cycle_runner.py prepare --cycle CYCLE_ID --evidence EVIDENCE_JSON --output EVIDENCE_DIRECTORY --turn-id ACTUAL_CAPTAIN_TURN_ID`. This starts a fresh temporary Astra/high reviewer with only the current canonical assignment and sourced results. The controller verifies assignment identity, first and last checkpoint reads, any post-compaction recovery, source receipts, and review outcome. A stale assignment or changed decision blocks preparation. It then saves the immutable report revision to canonical D1. A generated file means prepared, not delivered.
 
 The prepared text includes the Core and Local results, marketing/sales/product/research, lessons, blocks, next actions and every pending production decision. Keep the business wording concise. Link exact supporting packets instead of dumping technical logs. Every completed cycle has one consolidated Captain update, even when its useful outcome is a specific continuing block. This replaces the earlier instruction to suppress unchanged cycle reports. Existing notification preferences and urgent-only owner-email policy remain unchanged; this is not permission for routine email.
