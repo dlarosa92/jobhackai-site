@@ -13,7 +13,7 @@ function fixture(){
  const db={prepare(query){return {args:[],query,bind(...args){this.args=args;return this;},async first(){return sql.prepare(query).get(...this.args)||null;},async all(){return {results:sql.prepare(query).all(...this.args)};},async run(){if(beforeRun){const f=beforeRun;beforeRun=null;f(query);}const result=sql.prepare(query).run(...this.args);return {meta:{changes:Number(result.changes)}};}};},async batch(statements){sql.exec('BEGIN');try{const out=[];for(const s of statements)out.push(await s.run());sql.exec('COMMIT');return out;}catch(e){sql.exec('ROLLBACK');throw e;}}};
  const env={DASHBOARD_DB:db,OPERATING_DESTINATION_THREAD_IDS:JSON.stringify(['captain-thread'])};
  async function api(path,input,identity=machine){const request=new Request(`https://dashboard.jobhackai.io/api/${path}`,input===undefined?{}:{method:'POST',body:JSON.stringify(input)});const r=await operatingApi(request,env,identity,new Date(clock));return {status:r.status,body:await r.json()};}
- function seed(id='product-one'){const qa='a'.repeat(40),head='b'.repeat(40),revision=`snapshot-${id}`;sql.prepare('INSERT INTO work_items(id,source,source_id,document,snapshot_revision,native_state,checked_at,updated_at) VALUES(?,?,?,?,?,?,?,?)').run(id,'github',id,JSON.stringify({title:id,product:'local',department:'product',dependencies:[],sourceRefs:[],preparation:'in_progress'}),revision,'draft',now,now);sql.prepare('INSERT INTO work_snapshots VALUES(?,?,?,?)').run(id,revision,JSON.stringify({text:`Current production review head ${head}`,complete:true}),now);sql.prepare('INSERT INTO work_receipts VALUES(?,?,?,?,?,?,?,?)').run(`qa-${id}`,id,qa,'qa_verified','https://github.com/example/pr','Accepted QA',now,now);return {title:id,product:'local',before:'Old field',after:'Verified new field',recommendation:'Approve exact prepared candidate',qaCandidate:qa,qaReceiptEventId:`qa-${id}`,productionReviewHead:head,sourceSnapshotRevision:revision,sourceCheckedAt:now,requestedAt:null,requestTimeBasis:'Original request time not independently established.',evidence:[{reference:'https://github.com/example/pr',fact:'Saved reviewed patch.'}],lineage:{summary:'Production adaptation retains the accepted change.',evidence:[{reference:'https://github.com/example/comparison',fact:'Saved comparison.'}]}};}
+ function seed(id='product-one',qaAccepted=true){const qa='a'.repeat(40),head='b'.repeat(40),revision=`snapshot-${id}`;sql.prepare('INSERT INTO work_items(id,source,source_id,document,snapshot_revision,native_state,checked_at,updated_at) VALUES(?,?,?,?,?,?,?,?)').run(id,'github',id,JSON.stringify({title:id,product:'local',department:'product',dependencies:[],sourceRefs:[],preparation:'in_progress'}),revision,'draft',now,now);sql.prepare('INSERT INTO work_snapshots VALUES(?,?,?,?)').run(id,revision,JSON.stringify({text:`Current production review head ${head}`,complete:true}),now);if(qaAccepted)sql.prepare('INSERT INTO work_receipts VALUES(?,?,?,?,?,?,?,?)').run(`qa-${id}`,id,qa,'qa_verified','https://github.com/example/pr','Accepted QA',now,now);return {title:id,product:'local',before:'Old field',after:'Verified new field',recommendation:'Approve exact prepared candidate',qaCandidate:qa,qaReceiptEventId:`qa-${id}`,productionReviewHead:head,sourceSnapshotRevision:revision,sourceCheckedAt:now,requestedAt:null,requestTimeBasis:'Original request time not independently established.',evidence:[{reference:'https://github.com/example/pr',fact:'Saved reviewed patch.'}],lineage:{summary:'Production adaptation retains the accepted change.',evidence:[{reference:'https://github.com/example/comparison',fact:'Saved comparison.'}]}};}
  async function start(){return api('operating-cycles/start',{cycleId:'cycle-one',assignment:{task:'current-cycle',cycleId:'cycle-one'},trigger:'schedule',scheduledSlot:now,origin:'scheduled'});}
  async function stage(id='stage-one',status='checked'){let current=(await api('operating-cycles/cycle-one')).body;for(const [i,required] of current.cycle.requiredStages.entries()){const runId=`${id}-${i}`;sql.prepare('INSERT INTO workflow_runs(id,workflow,period,actor,status,started_at,finished_at,lease_until,baseline,result) VALUES(?,?,?,?,?,?,?,?,?,?)').run(runId,required.workflow,required.period,machine.id,status,now,now,now,JSON.stringify({operatingCycleId:'cycle-one'}),'{}');const binding=await api('operating-cycles/bind-stage',{cycleId:'cycle-one',expectedVersion:current.cycle.version,runId});assert.equal(binding.status,200,JSON.stringify(binding.body));current=binding.body;}return current;}
 
@@ -22,7 +22,7 @@ function fixture(){
  return {sql,db,env,api,seed,start,stage,report,confirm,time:()=>clock,setTime:value=>{clock=value;},setBeforeRun:f=>{beforeRun=f;}};
 }
 async function ready(){const f=fixture();f.packet=f.seed();const r=await f.api('production-reviews/prepare',{itemId:'product-one',expectedVersion:0,packet:f.packet});assert.equal(r.status,200,JSON.stringify(r.body));await f.start();await f.stage();return f;}
-test('QA work remains visible without packet and never becomes draft approval',async()=>{const f=fixture();f.seed();const s=await productionReviewState(f.db);assert.equal(s.productionReviews[0].status,'needs_packet');assert.equal(s.productionReviews[0].needsOwnerDecision,true);const board=await workRecords(f.db,{items:[]},new Date(now));assert.equal(board.items[0].boardLane,'ready');assert.equal(board.items[0].canApprove,false);assert.match(board.items[0].nextAction,/separate exact production review/);});
+test('QA work remains visible without packet and never becomes draft approval',async()=>{const f=fixture();f.seed();const s=await productionReviewState(f.db);assert.equal(s.productionReviews[0].status,'needs_packet');assert.equal(s.productionReviews[0].needsOwnerDecision,true);const board=await workRecords(f.db,{items:[]},new Date(now));assert.equal(board.items[0].boardLane,'in_progress');assert.equal(board.items[0].canApprove,false);assert.match(board.items[0].nextAction,/Team must prepare the exact production review/);});
 test('packet retains separate exact QA and release identities and unknown request time',async()=>{const f=await ready();const r=await productionReviewState(f.db);assert.deepEqual(r.productionReviews[0].packet,f.packet);assert.equal(f.sql.prepare('SELECT COUNT(*) n FROM work_decisions').get().n,0);assert.equal(f.sql.prepare('SELECT COUNT(*) n FROM work_receipts').get().n,1);});
 for(const field of ['qaCandidate','qaReceiptEventId','productionReviewHead','sourceSnapshotRevision','sourceCheckedAt'])test(`production packet rejects wrong ${field}`,async()=>{const f=fixture(),packet=f.seed();packet[field]=field.endsWith('Candidate')||field.endsWith('Head')?'c'.repeat(40):field==='sourceCheckedAt'?'2026-12-01T10:00:00Z':'other-record';assert.notEqual((await f.api('production-reviews/prepare',{itemId:'product-one',expectedVersion:0,packet})).status,200);assert.equal(f.sql.prepare('SELECT COUNT(*) n FROM production_reviews').get().n,0);});
 test('machine cannot make production decisions even when directly calling handler',async()=>{const f=await ready();assert.equal((await f.api('production-reviews/decide',{itemId:'product-one',expectedVersion:1,action:'approve'})).status,403);assert.equal(allowed(machine,'POST','/api/production-reviews/decide'),false);});
@@ -110,4 +110,67 @@ test('coordination without daily slots preserves its configured freshness window
 test('midnight assignment includes the new daily huddle while health still honors its grace period',async()=>{
  const f=fixture(),policy={coordination:{...huddlePolicy.coordination,dailySlots:['00:00'],graceMinutes:30,scheduleLabel:'First Eastern cycle'}};f.env.DASHBOARD_WORKFLOW_POLICIES=JSON.stringify(policy);f.setTime('2026-12-04T05:00:00.000Z');f.sql.prepare('INSERT INTO workflow_runs(id,workflow,period,actor,status,started_at,finished_at,lease_until,baseline,result) VALUES(?,?,?,?,?,?,?,?,?,?)').run('yesterday-midnight','coordination','coordination:yesterday',machine.id,'checked','2026-12-03T05:01:00.000Z','2026-12-03T05:02:00.000Z','2026-12-03T06:01:00.000Z',JSON.stringify({operatingCycleId:'yesterday',coordinationPeriod:'2026-12-03'}),'{}');assert.equal((await workflowStatus(f.db,new Date(f.time()),policy)).workflows.find(w=>w.id==='coordination').status,'current');
  const started=await f.api('operating-cycles/start',{cycleId:'midnight-today',assignment:{task:'first Eastern cycle'},trigger:f.time(),scheduledSlot:f.time(),origin:'scheduled'});assert.equal(started.status,200);assert.equal(started.body.cycle.requiredStages.some(s=>s.workflow==='coordination'),true);const stage=await flowStart(f,'coordination','midnight-today');assert.equal(stage.status,200);assert.equal(stage.body.coordinationPeriod,'2026-12-04');assert.equal((await f.api('operating-cycles/bind-stage',{cycleId:'midnight-today',expectedVersion:started.body.cycle.version,runId:stage.body.id})).status,200);
+});
+
+// Production packet preparation must not inherit an already-completed draft's owner queue.
+async function productionPreparationFixture(status,{blocker='',dependencies=[]}={}){
+ const f=fixture(),packet=f.seed('product-one',status!=='draft');
+ const doc=JSON.parse(f.sql.prepare('SELECT document FROM work_items WHERE id=?').get('product-one').document);
+ for(const id of dependencies)f.sql.prepare('INSERT INTO work_items(id,source,source_id,document,native_state,updated_at) VALUES(?,?,?,?,?,?)').run(id,'operations',id,JSON.stringify({...doc,title:id,preparation:'blocked',blocker:'Await verified research evidence.'}),'draft',now);
+ f.sql.prepare('UPDATE work_items SET document=? WHERE id=?').run(JSON.stringify({...doc,preparation:'complete',blocker,dependencies}),'product-one');
+ f.sql.prepare('INSERT INTO work_decisions(id,item_id,revision,action,note,actor,created_at) VALUES(?,?,?,?,?,?,?)').run('old-draft-decision','product-one',packet.sourceSnapshotRevision,'approve','Draft only; no production authorization.','owner',now);
+ if(!['needs_packet','draft'].includes(status))assert.equal((await f.api('production-reviews/prepare',{itemId:'product-one',expectedVersion:0,packet})).status,200);
+ if(status==='changes_requested')assert.equal((await f.api('production-reviews/decide',{itemId:'product-one',expectedVersion:1,action:'changes',note:'Verify the revised field before presenting it again.'},owner)).status,200);
+ if(status==='source_changed'){
+  f.sql.prepare('INSERT INTO work_snapshots VALUES(?,?,?,?)').run('product-one','changed-source',JSON.stringify({text:`Revised source still references ${packet.productionReviewHead}`,complete:true}),now);
+  f.sql.prepare('UPDATE work_items SET snapshot_revision=? WHERE id=?').run('changed-source','product-one');
+ }
+ const board=()=>workRecords(f.db,{items:[]},new Date(now));
+ const flow=async(path,input)=>{const r=await workflowApi(new Request(`https://dashboard.jobhackai.io/api/workflow${path?'/'+path:''}`,input?{method:'POST',body:JSON.stringify(input)}:{}),f.env,machine,new Date(now),board);return {status:r.status,body:await r.json()};};
+ return {...f,packet,board,flow};
+}
+for(const status of ['needs_packet','source_changed','changes_requested','pending'])test(`production preparation routes ${status} from real completed-draft native rows`,async()=>{
+ const f=await productionPreparationFixture(status),nativeBefore={decisions:f.sql.prepare('SELECT * FROM work_decisions').all(),handoffs:f.sql.prepare('SELECT * FROM work_handoffs').all(),receipts:f.sql.prepare('SELECT * FROM work_receipts').all()};
+ const item=(await f.board()).items.find(i=>i.id==='product-one'),queue=(await f.flow('')).body.preparationQueue;
+ assert.equal(item.productionReview.status,status);assert.equal(item.productionReview.needsOwnerDecision,true);assert.equal(item.priorDecision?.action,status==='source_changed'?undefined:'approve');assert.equal(item.canApprove,false);
+ assert.equal(item.boardLane,status==='pending'?'ready':'in_progress');
+ assert.deepEqual(queue.awaitingOwner,status==='pending'?['product-one']:[]);
+ assert.deepEqual(queue.items.map(i=>i.id),status==='pending'?[]:['product-one']);
+ const run=(await f.flow('start',{workflow:'preparation'})).body;
+ f.sql.prepare('INSERT INTO workflow_run_writes VALUES(?,?,?,?,?,?)').run(run.id,'item','product-one',1,JSON.stringify({checked:true,advanced:false}),now);
+ const finish=await f.flow('finish',{id:run.id,outcome:'checked',summary:'Saved source checked; review routing independently inspected.',evidence:[{url:'https://example.com/source',fact:'Exact saved source checked.'}]});
+ assert.equal(finish.status,status==='pending'?200:400,JSON.stringify(finish.body));
+ if(status!=='pending')assert.match(finish.body.error,/Eligible preparation remains: product-one/);
+ assert.deepEqual(f.sql.prepare('SELECT * FROM work_decisions').all(),nativeBefore.decisions);assert.deepEqual(f.sql.prepare('SELECT * FROM work_handoffs').all(),nativeBefore.handoffs);assert.deepEqual(f.sql.prepare('SELECT * FROM work_receipts').all(),nativeBefore.receipts);
+});
+for(const hold of ['blocker','dependency'])test(`production team preparation preserves its explicit ${hold}`,async()=>{
+ const f=await productionPreparationFixture('needs_packet',{blocker:hold==='blocker'?'Await verified provider response.':'',dependencies:hold==='dependency'?['upstream-research']:[]});
+ const item=(await f.board()).items.find(i=>i.id==='product-one'),queue=(await f.flow('')).body.preparationQueue;
+ assert.equal(item.boardLane,'blocked');assert.equal(queue.eligibleCount,0);assert.deepEqual(queue.awaitingOwner,[]);assert.equal(item.productionReview.status,'needs_packet');assert.equal(item.productionReview.needsOwnerDecision,true);
+});
+test('recorded production execution is never reopened as packet preparation',async()=>{
+ const f=await productionPreparationFixture('needs_packet');f.sql.prepare('INSERT INTO work_receipts VALUES(?,?,?,?,?,?,?,?)').run('production-done','product-one',f.packet.qaCandidate,'production_verified','https://example.com/production','Previously verified production execution.',now,now);
+ const item=(await f.board()).items.find(i=>i.id==='product-one'),queue=(await f.flow('')).body.preparationQueue;
+ assert.equal(item.productionReview.status,'production_recorded');assert.equal(item.boardLane,'completed');assert.equal(queue.eligibleCount,0);assert.deepEqual(queue.awaitingOwner,[]);
+});
+
+test('accepted QA retires only its historical draft handoff from active listing and claim',async()=>{
+ const f=await productionPreparationFixture('needs_packet'),before=f.sql.prepare('SELECT * FROM work_handoffs').all();
+ const run=(await f.flow('start',{workflow:'preparation'})).body;
+ const claimed=await f.flow('handoff',{runId:run.id,decisionId:'old-draft-decision',expectedVersion:1,action:'claim'});
+ assert.equal(claimed.status,409);assert.match(claimed.body.error,/accepted QA|production review/i);assert.equal((await f.flow('')).body.handoffs.some(h=>h.decision_id==='old-draft-decision'),false);assert.deepEqual(f.sql.prepare('SELECT * FROM work_handoffs').all(),before);
+});
+test('a current draft handoff remains listed, blocks quiet completion, and can be claimed',async()=>{
+ const f=await productionPreparationFixture('draft');
+ assert.equal((await f.flow('')).body.handoffs.length,1);
+ const run=(await f.flow('start',{workflow:'preparation'})).body;
+ f.sql.prepare('INSERT INTO workflow_run_writes VALUES(?,?,?,?,?,?)').run(run.id,'item','product-one',1,JSON.stringify({checked:true,advanced:false}),now);
+ const finish=await f.flow('finish',{id:run.id,outcome:'checked',summary:'Source checked but draft follow-up remains.',evidence:[{url:'https://example.com/source',fact:'Exact source checked.'}]});assert.equal(finish.status,400);assert.match(finish.body.error,/decision handoff still needs follow-up/);
+ const claim=await f.flow('handoff',{runId:run.id,decisionId:'old-draft-decision',expectedVersion:1,action:'claim'});assert.equal(claim.status,200,JSON.stringify(claim.body));assert.equal(claim.body.status,'claimed');
+});
+test('stale source stays blocked while exact production packet verification remains team preparation',async()=>{
+ const f=await productionPreparationFixture('source_changed');
+ f.sql.prepare('INSERT INTO source_health VALUES(?,?,?,?,?,?,?,?,?)').run('github',1,'current',now,'2026-11-01T18:00:00.000Z','https://example.com/source','Historical check.',60,0);
+ const item=(await f.board()).items.find(i=>i.id==='product-one'),queue=(await f.flow('')).body.preparationQueue;
+ assert.equal(item.boardLane,'blocked');assert.equal(item.canApprove,false);assert.equal(item.productionReview.status,'source_changed');assert.deepEqual(queue.items.map(i=>i.id),['product-one']);assert.match(queue.items[0].nextAction,/verify the changed source/);assert.deepEqual(queue.awaitingOwner,[]);
 });
