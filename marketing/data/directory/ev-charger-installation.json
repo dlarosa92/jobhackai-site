@@ -530,7 +530,7 @@
         "charger": null,
         "permits": null,
         "area": "Cincinnati and Northern Kentucky.",
-        "quote": null,
+        "quote": "For EV charger installation, use the provider service-request form, or call Cincinnati (513) 202-3065 or Northern Kentucky (859) 781-7500. Confirm installation scope and pricing directly.",
         "scope": "Home Level 2 charger installation in garages or outdoor locations, with a dedicated circuit, is described.",
         "license": null
       },
@@ -539,6 +539,16 @@
           "url": "https://jollyplumbing.com/electrical/electric-vehicle-charging-station-installation/",
           "label": "Provider service page",
           "checkedAt": "2026-10-11"
+        },
+        {
+          "url": "https://jollyplumbing.com/electrical/electric-vehicle-charging-station-installation/",
+          "label": "EV service-request route and contact numbers",
+          "checkedAt": "2026-12-03"
+        },
+        {
+          "url": "https://jollyplumbing.com/contact/",
+          "label": "Service-request form and regional phone numbers",
+          "checkedAt": "2026-12-03"
         }
       ]
     },
@@ -600,7 +610,7 @@
     },
     {
       "id": "mr-electric-hamilton",
-      "name": "Mr. Electric — Hamilton",
+      "name": "Mr. Electric \u2014 Hamilton",
       "website": "https://mrelectric.com/locations/ohio/hamilton/",
       "regions": [
         "Cincinnati"
