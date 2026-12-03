@@ -120,6 +120,102 @@ class DeliveryObserverTests(unittest.TestCase):
         self.assertEqual(self.run_observer(dry_run=True)['status'], 'observed_not_confirmed')
         self.assertFalse(any(call[0] == 'POST' for call in self.api.calls))
 
+    def continued_records(self):
+        records = self.records()
+        records[1]['metadata']['retained_source']['complete'] = False
+        records[2]['payload']['root_turn_id'] = 'historical-root-turn'
+        return records
+
+    def reset_native_fixture(self):
+        self.path.write_text(json.dumps(self.header)+'\n')
+        self.api = FakeAPI(self.detail)
+
+    def test_complete_native_witnesses_do_not_depend_on_retained_projection_completeness(self):
+        records = self.records()
+        records[1]['metadata']['retained_source']['complete'] = False
+        self.append(records)
+        self.assertEqual(self.run_observer()['status'], 'confirmed')
+
+    def test_current_terminal_turn_can_retain_a_historical_root_turn(self):
+        records = self.records()
+        records[2]['payload']['root_turn_id'] = 'historical-root-turn'
+        self.append(records)
+        self.assertEqual(self.run_observer()['status'], 'confirmed')
+
+    def test_continued_turn_requires_all_three_exact_native_witnesses(self):
+        self.append(self.continued_records())
+        result = self.run_observer(dry_run=True)
+        self.assertEqual(result['status'], 'observed_not_confirmed')
+        self.assertEqual(result['observation']['turnId'], self.turn)
+        self.assertEqual(result['observation']['messageId'], 'msg-final')
+        self.assertEqual(result['observation']['digest'], observer.digest(self.text))
+        self.assertEqual(set(result['observation']['observationEvidence']['nativeRecords']),
+                         {'response', 'itemCompleted', 'taskComplete'})
+        self.assertFalse(any(call[0] == 'POST' for call in self.api.calls))
+
+    def test_continued_turn_missing_any_witness_is_not_completion(self):
+        for missing in range(3):
+            with self.subTest(missing=missing):
+                self.reset_native_fixture()
+                self.append([row for index, row in enumerate(self.continued_records()) if index != missing])
+                self.assert_not_confirmed()
+
+    def test_continued_turn_partial_or_foreign_witness_is_not_completion(self):
+        for index in range(3):
+            for kind in ('partial', 'foreign_turn', 'client_authored'):
+                with self.subTest(index=index, kind=kind):
+                    self.reset_native_fixture()
+                    records = self.continued_records()
+                    row = records[index]
+                    if kind == 'client_authored':
+                        row.setdefault('metadata', {})['client_authored'] = True
+                    elif kind == 'foreign_turn':
+                        target = row['payload']['internal_chat_message_metadata_passthrough'] if index == 1 else row['payload']
+                        target['turn_id'] = 'foreign-current-turn'
+                    elif index == 0:
+                        row['payload']['item']['content'][0]['text'] = self.text[:10]
+                    elif index == 1:
+                        row['payload']['content'][0]['text'] = self.text[:10]
+                    else:
+                        row['payload']['last_agent_message'] = self.text[:10]
+                    self.append(records)
+                    self.assert_not_confirmed()
+
+    def test_retained_projection_identity_still_must_match_the_native_response(self):
+        for field, value in [('message_id', 'different-message'), ('turn_id', 'old-turn'), ('role', 'user')]:
+            with self.subTest(field=field):
+                self.reset_native_fixture()
+                records = self.continued_records()
+                records[1]['metadata']['retained_source']['id'][field] = value
+                self.append(records)
+                self.assert_not_confirmed()
+
+    def test_incomplete_retained_projection_with_malformed_identity_is_rejected(self):
+        for identity in (None, {}, [], 'not-an-identity'):
+            with self.subTest(identity=identity):
+                self.reset_native_fixture()
+                records = self.continued_records()
+                records[1]['metadata']['retained_source']['id'] = identity
+                self.append(records)
+                self.assert_not_confirmed()
+
+    def test_continued_turn_rejects_wrong_message_destination_and_unfinished_response(self):
+        for kind in ('message', 'destination', 'unfinished', 'missing_current_turn'):
+            with self.subTest(kind=kind):
+                self.reset_native_fixture()
+                records = self.continued_records()
+                if kind == 'message':
+                    records[0]['payload']['item']['id'] = 'different-message'
+                elif kind == 'destination':
+                    records[0]['payload']['thread_id'] = 'different-chat'
+                elif kind == 'unfinished':
+                    records[1]['payload']['status'] = 'in_progress'
+                else:
+                    records[2]['payload'].pop('turn_id')
+                    records[2]['payload']['root_turn_id'] = self.turn
+                self.append(records)
+                self.assert_not_confirmed()
+
     def test_strict_notify_wrapper_is_transport_only(self):
         full = self.text+'\n\n<heartbeat>\n<automation_id>jobhackai-decisions</automation_id>\n<decision>NOTIFY</decision>\n<message>Four decisions remain.</message>\n</heartbeat>'
         self.append(self.records(text=full))
