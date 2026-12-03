@@ -258,3 +258,16 @@ test('actual Captain renderer passes every current review state through the nati
  for(const row of required){const omitted=await f.report({markdown:markdown.replaceAll(row.itemId,`${row.itemId}-longer`),sourceEvidence:evidence});assert.equal(omitted.status,400);assert.ok(omitted.body.error.includes(`omits production review ${row.itemId}.`));}
  assert.equal((await f.api('operating-cycles/cycle-one')).body.currentReport.reportRevision,1);assert.deepEqual(f.sql.prepare('SELECT * FROM work_receipts').all(),before.receipts);assert.deepEqual(f.sql.prepare('SELECT * FROM production_review_decisions').all(),before.decisions);
 });
+
+for(const reference of ['https://dashboard.example/path','https://example.com/dashboard'])test(`a second adjacent URL cannot hide the pending item in ${reference}`,async()=>{
+ const f=await ready();f.seed('dashboard');const report=await f.report({markdown:`Pending [first](https://dashboard.jobhackai.io/#review-product-one),[external](${reference}).`});assert.equal(report.status,400);assert.match(report.body.error,/omits production review dashboard\./);assert.equal((await f.api('operating-cycles/cycle-one')).body.currentReport,null);
+});
+test('sequential adjacent review links each retain their exact fragment coverage',async()=>{
+ const f=await ready();f.seed('product-two');f.seed('product-three');const markdown='Pending [first](https://dashboard.jobhackai.io/#review-product-one),[second](https://dashboard.jobhackai.io/#review-product-two),[third](https://dashboard.jobhackai.io/#review-product-three).';const report=await f.report({markdown});assert.equal(report.status,200,JSON.stringify(report.body));
+});
+test('URL protocol case cannot expose a hidden identifier as plain coverage',async()=>{
+ const f=await ready(),report=await f.report({markdown:'Only HTTPS://example.com/(product-one) is supplied.'});assert.equal(report.status,400);assert.match(report.body.error,/omits production review product-one\./);
+});
+test('a genuine review URL preserves exact coverage regardless of protocol case',async()=>{
+ const f=await ready(),report=await f.report({markdown:'Pending HTTPS://dashboard.jobhackai.io/#review-product-one.'});assert.equal(report.status,200,JSON.stringify(report.body));
+});
