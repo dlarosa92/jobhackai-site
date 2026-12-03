@@ -70,7 +70,12 @@ function reportReviewReferences(markdown){
   try{const url=new URL(raw);if(['https://dashboard.jobhackai.io','https://dashboard-dev.jobhackai.io','https://dashboard-qa.jobhackai.io'].includes(url.origin)&&url.pathname==='/'&&!url.search&&!url.username&&!url.password&&/^#review-[a-z0-9][a-z0-9_-]{0,127}$/.test(url.hash))references.add(url.hash.slice(8));}catch{}
   return ' ';
  });
- for(const token of plain.match(/[A-Za-z0-9_-]+/g)||[])references.add(token);
+ for(const token of plain.match(/[A-Za-z0-9_-]+/g)||[]){
+  references.add(token);
+  // Item IDs start with an alphanumeric; balanced leading underscores are emphasis.
+  const emphasis=token.match(/^(_+)([A-Za-z0-9][A-Za-z0-9_-]*)$/);
+  if(emphasis&&emphasis[2].endsWith(emphasis[1]))references.add(emphasis[2].slice(0,-emphasis[1].length));
+ }
  return references;
 }
 async function prepareReport(db,input,identity,now){
