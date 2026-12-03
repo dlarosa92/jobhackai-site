@@ -70,10 +70,14 @@ async function readBody(request) {
 const actor = identity => identity.id || (identity.role==='owner'?'owner':'unknown');
 function canRun(identity,workflow) { return Object.hasOwn(policies,workflow)&&(identity.role==='owner'||identity.capabilities?.includes(policies[workflow])); }
 function preparationWork(board) {
-  return board.items.filter(i=>i.workId&&['up_next','in_progress','ready','blocked'].includes(i.preparation)&&
-    !(i.preparation==='blocked'&&i.blocker?.trim())&&
-    i.boardLane!=='ready'&&!i.handoff&&!i.unfinishedDependencies?.length&&
-    !['sent','published','closed','scheduled'].includes(i.nativeState)&&!['approve','decline'].includes(i.decision?.action));
+  return board.items.filter(i=>{
+    if(!i.workId||i.unfinishedDependencies?.length||['sent','published','closed','scheduled'].includes(i.nativeState))return false;
+    // Accepted QA has a separate preparation task; old draft approval is not production readiness.
+    if(['needs_packet','source_changed','changes_requested'].includes(i.productionReview?.status))
+      return !i.productionReview.productionRecorded&&!i.blocker?.trim();
+    return ['up_next','in_progress','ready','blocked'].includes(i.preparation)&&
+      !(i.preparation==='blocked'&&i.blocker?.trim())&&i.boardLane!=='ready'&&!i.handoff&&!['approve','decline'].includes(i.decision?.action);
+  });
 }
 function preparationQueue(board) {
   const items=preparationWork(board);
@@ -96,7 +100,7 @@ export function periodFor(workflow,now,policy) {
 }
 async function retirementPreflight(db,overrides) {
   if(overrides.preparation?.mode!=='retired')return;
-  const open=await db.prepare("SELECT 1 AS found FROM work_handoffs h JOIN work_items w ON w.id=h.item_id WHERE h.status IN ('pending','claimed','blocked') AND w.native_state NOT IN ('sent','published','closed','scheduled') LIMIT 1").first();
+  const open=await db.prepare("SELECT 1 AS found FROM work_handoffs h JOIN work_items w ON w.id=h.item_id WHERE h.status IN ('pending','claimed','blocked') AND w.native_state NOT IN ('sent','published','closed','scheduled') AND NOT EXISTS(SELECT 1 FROM work_receipts r WHERE r.item_id=w.id AND r.stage='qa_verified') LIMIT 1").first();
   if(open)fail('Preparation cannot be retired while actionable owner handoffs remain. Keep it paused or active until the handoffs are resolved through their existing owner.',500);
 }
 async function start(db,input,identity,now,overrides={}) {
@@ -200,7 +204,7 @@ async function finish(db,input,identity,now,loadBoard,env) {
   result.checkedItems=refs('item',r=>r.checked);
   result.coordination=refs('coordination',r=>r.cadence==='daily'&&r.period===(parse(run.baseline)?.coordinationPeriod||run.period));
   result.completedHandoffs=(await db.prepare("SELECT decision_id FROM work_handoffs WHERE claimed_by=? AND status='completed' AND updated_at>=?").bind(run.id,run.started_at).all()).results.map(h=>h.decision_id);
-  const handoffs=(await db.prepare("SELECT h.* FROM work_handoffs h JOIN work_items w ON w.id=h.item_id WHERE h.status IN ('pending','claimed','blocked') AND w.native_state NOT IN ('sent','published','closed','scheduled')").all()).results;
+  const handoffs=(await db.prepare("SELECT h.* FROM work_handoffs h JOIN work_items w ON w.id=h.item_id WHERE h.status IN ('pending','claimed','blocked') AND w.native_state NOT IN ('sent','published','closed','scheduled') AND NOT EXISTS(SELECT 1 FROM work_receipts r WHERE r.item_id=w.id AND r.stage='qa_verified')").all()).results;
   if(input.outcome==='advanced'&&!result.advancedItems.length&&!result.completedHandoffs.length)fail('No saved work changed. A run cannot claim advancement without an artifact.');
   if(run.workflow!=='coordination'&&['advanced','checked'].includes(input.outcome)&&!result.checkedSources.length&&!result.checkedItems.length)fail('Record fresh source or item checks owned by this run before reporting success.');
   if(run.workflow==='reconciliation'&&['advanced','checked'].includes(input.outcome)&&!result.coverage.complete)fail(`Reconciliation source coverage is incomplete. Missing: ${result.coverage.missing.join(', ')||'none'}. Unsuccessful: ${result.coverage.unsuccessful.join(', ')||'none'}. Record fresh source-health observations owned by this run or finish blocked/failed with the actual obstacle.`);
@@ -226,9 +230,10 @@ async function handoff(db,input,identity,now) {
   if(run.workflow!=='preparation')fail('The preparation owner handles decision follow-up.',403);
   const row=await db.prepare('SELECT * FROM work_handoffs WHERE decision_id=?').bind(key(input.decisionId)).first();
   if(!row||row.version!==input.expectedVersion||!openStates.includes(row.status))fail('Handoff changed. Reload it.',409);
+  if(await db.prepare("SELECT 1 AS found FROM work_receipts WHERE item_id=? AND stage='qa_verified'").bind(row.item_id).first())fail('This draft handoff is historical after accepted QA. Use its separate production review.',409);
   if(input.action==='claim'){
     if(row.status==='claimed'&&row.lease_until>now&&row.claimed_by!==run.id)fail('Another run holds this handoff.',409);
-    const saved=await db.prepare("UPDATE work_handoffs SET status='claimed',version=version+1,claimed_by=?,lease_until=?,updated_at=? WHERE decision_id=? AND version=?")
+    const saved=await db.prepare("UPDATE work_handoffs SET status='claimed',version=version+1,claimed_by=?,lease_until=?,updated_at=? WHERE decision_id=? AND version=? AND NOT EXISTS(SELECT 1 FROM work_receipts r WHERE r.item_id=work_handoffs.item_id AND r.stage='qa_verified')")
       .bind(run.id,run.lease_until,now,row.decision_id,row.version).run();
     if(!saved.meta?.changes)fail('Handoff changed.',409);
   } else {
@@ -249,7 +254,7 @@ async function handoff(db,input,identity,now) {
       result.resolution=input.resolution;result.snapshotRevision=item.snapshot_revision;status='completed';
     } else fail('Invalid handoff operation.');
     const saved=await db.prepare(`UPDATE work_handoffs SET status=?,version=version+1,result=?,next_check_at=?,lease_until=NULL,updated_at=?
-      WHERE decision_id=? AND version=? AND claimed_by=? AND (? IS NULL OR EXISTS(SELECT 1 FROM work_items WHERE id=work_handoffs.item_id AND version=?))`)
+      WHERE decision_id=? AND version=? AND claimed_by=? AND NOT EXISTS(SELECT 1 FROM work_receipts r WHERE r.item_id=work_handoffs.item_id AND r.stage='qa_verified') AND (? IS NULL OR EXISTS(SELECT 1 FROM work_items WHERE id=work_handoffs.item_id AND version=?))`)
       .bind(status,JSON.stringify(result),next,now,row.decision_id,row.version,run.id,itemVersion,itemVersion).run();
     if(!saved.meta?.changes)fail('Handoff changed.',409);
   }
@@ -265,7 +270,7 @@ export async function workflowStatus(db,now=new Date(),overrides={}) {
   const [specs,runs,handoffs,alerts,health,unfinished,recoveryCandidates]=await Promise.all([
     db.prepare('SELECT * FROM workflow_policies ORDER BY id').all(),
     db.prepare(`SELECT workflow_runs.*,(SELECT json_object('actor',actor,'resolution',resolution,'summary',summary,'evidence',json(evidence),'recordedAt',recorded_at) FROM workflow_recoveries WHERE run_id=workflow_runs.id) AS recovery FROM workflow_runs WHERE id IN (SELECT id FROM (SELECT id,ROW_NUMBER() OVER(PARTITION BY workflow ORDER BY started_at DESC) AS n FROM workflow_runs) WHERE n<=8) OR id IN (SELECT id FROM (SELECT id,ROW_NUMBER() OVER(PARTITION BY workflow ORDER BY started_at DESC) AS n FROM workflow_runs WHERE period NOT LIKE 'manual:%') WHERE n<=8) ORDER BY started_at DESC`).all(),
-    db.prepare("SELECT h.*,w.document FROM work_handoffs h JOIN work_items w ON w.id=h.item_id WHERE h.status IN ('pending','claimed','blocked') AND w.native_state NOT IN ('sent','published','closed','scheduled') ORDER BY h.due_at").all(),
+    db.prepare("SELECT h.*,w.document FROM work_handoffs h JOIN work_items w ON w.id=h.item_id WHERE h.status IN ('pending','claimed','blocked') AND w.native_state NOT IN ('sent','published','closed','scheduled') AND NOT EXISTS(SELECT 1 FROM work_receipts r WHERE r.item_id=w.id AND r.stage='qa_verified') ORDER BY h.due_at").all(),
     db.prepare('SELECT * FROM workflow_alerts WHERE resolved_at IS NULL ORDER BY first_seen_at').all(),
     db.prepare('SELECT source,status,checked_at FROM source_health').all(),
     db.prepare("SELECT workflow,COUNT(*) AS count,SUM(CASE WHEN lease_until<=? THEN 1 ELSE 0 END) AS stalled,MIN(started_at) AS oldest FROM workflow_runs WHERE status='running' AND NOT EXISTS(SELECT 1 FROM workflow_recoveries WHERE run_id=workflow_runs.id) GROUP BY workflow").bind(stamp).all(),
