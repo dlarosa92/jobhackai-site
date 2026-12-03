@@ -209,7 +209,7 @@ export async function workRecords(db, base, now=new Date(),workflowPolicies) {
   const production=await productionReviewState(db);
   for(const item of items){
     item.productionReview=production.productionReviews.find(r=>r.itemId===item.id)||null;
-    const productionNext={needs_packet:'Team must prepare the exact production review packet.',source_changed:'Team must verify the changed source and refresh the production review packet.',changes_requested:'Team must address the owner requested changes and prepare a revised production review packet.'}[item.productionReview?.status];
+    const productionNext={approved:'Owner approved this production candidate. Team must verify release prerequisites before release.',declined:'Owner declined this production candidate. Keep this candidate unreleased.',needs_packet:'Team must prepare the exact production review packet.',source_changed:'Team must verify the changed source and refresh the production review packet.',changes_requested:'Team must address the owner requested changes and prepare a revised production review packet.'}[item.productionReview?.status];
     if(productionNext)item.nextAction=productionNext;
     item.unfinishedDependencies=item.dependencies.filter(id=>!complete.has(id));
     item.canApprove=!item.receipts?.length && !!item.workId && !item.handoff && !['outreach','gmail','directory'].includes(item.source) && !!item.snapshot && item.fresh && item.preparation==='ready' && item.nativeState==='draft' && !item.unfinishedDependencies.length && item.decision?.action!=='approve' && !['changes','decline'].includes(item.decision?.action);
@@ -229,6 +229,7 @@ function completedWork(item) {
 }
 export function boardLane(item) {
   if(item.productionReview?.status==='pending')return 'ready';
+  if(item.productionReview?.status==='declined')return 'completed';
   if(item.staleSource)return 'blocked';
   if(['sending','uncertain'].includes(item.deliveryState)||item.feedback?.action==='changes'||(item.source==='outreach'&&item.issues?.length&&item.feedback?.action!=='decline'))return 'blocked';
   if(completedWork(item)||item.decision?.action==='decline')return 'completed';

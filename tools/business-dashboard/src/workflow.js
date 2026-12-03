@@ -72,6 +72,7 @@ function canRun(identity,workflow) { return Object.hasOwn(policies,workflow)&&(i
 function preparationWork(board) {
   return board.items.filter(i=>{
     if(!i.workId||i.unfinishedDependencies?.length||['sent','published','closed','scheduled'].includes(i.nativeState))return false;
+    if(i.productionReview?.status==='declined')return false;
     // Accepted QA has a separate preparation task; old draft approval is not production readiness.
     if(['needs_packet','source_changed','changes_requested'].includes(i.productionReview?.status))
       return !i.productionReview.productionRecorded&&!i.blocker?.trim();
