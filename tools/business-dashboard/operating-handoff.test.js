@@ -174,3 +174,20 @@ test('stale source stays blocked while exact production packet verification rema
  const item=(await f.board()).items.find(i=>i.id==='product-one'),queue=(await f.flow('')).body.preparationQueue;
  assert.equal(item.boardLane,'blocked');assert.equal(item.canApprove,false);assert.equal(item.productionReview.status,'source_changed');assert.deepEqual(queue.items.map(i=>i.id),['product-one']);assert.match(queue.items[0].nextAction,/verify the changed source/);assert.deepEqual(queue.awaitingOwner,[]);
 });
+
+for(const status of ['needs_packet','draft'])test(`preparation retirement distinguishes historical QA from current ${status} handoff`,async()=>{
+ const f=await productionPreparationFixture(status),before=f.sql.prepare('SELECT * FROM work_handoffs').all();
+ f.env.DASHBOARD_WORKFLOW_POLICIES=JSON.stringify({preparation:{mode:'retired',reason:'Explicit isolated policy validation; no runtime policy changed.'}});
+ const visible=(await f.flow('')).body.workflows.find(w=>w.id==='preparation');assert.equal(visible.status,status==='needs_packet'?'retired':'retirement_conflict');
+ const result=await f.flow('start',{workflow:'preparation'});assert.equal(result.status,status==='needs_packet'?409:500,JSON.stringify(result.body));
+ if(status==='draft')assert.match(result.body.error,/actionable owner handoffs/);
+ assert.deepEqual(f.sql.prepare('SELECT * FROM work_handoffs').all(),before);
+});
+
+for(const action of ['claim','block'])test(`QA acceptance racing a legacy draft ${action} cannot mutate that historical handoff`,async()=>{
+ const f=await productionPreparationFixture('draft'),run=(await f.flow('start',{workflow:'preparation'})).body;
+ if(action==='block')assert.equal((await f.flow('handoff',{runId:run.id,decisionId:'old-draft-decision',expectedVersion:1,action:'claim'})).status,200);
+ const before=f.sql.prepare('SELECT * FROM work_handoffs').all();
+ f.setBeforeRun(query=>{assert.match(query,/UPDATE work_handoffs/);f.sql.prepare('INSERT INTO work_receipts VALUES(?,?,?,?,?,?,?,?)').run('racing-qa','product-one',f.packet.qaCandidate,'qa_verified','https://example.com/qa','Accepted QA before handoff write.',now,now);});
+ const result=await f.flow('handoff',{runId:run.id,decisionId:'old-draft-decision',expectedVersion:action==='claim'?1:2,action,summary:'Verified current follow-up.',blocker:'Await source check.',nextCheckAt:'2026-12-03T19:00:00.000Z',evidence:[{url:'https://example.com/source',fact:'Native source checked.'}]});assert.equal(result.status,409);assert.deepEqual(f.sql.prepare('SELECT * FROM work_handoffs').all(),before);
+});
