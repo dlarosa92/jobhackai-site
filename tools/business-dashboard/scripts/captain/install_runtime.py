@@ -52,6 +52,7 @@ def updates(company, source):
     for relative in ('scripts/dashboard-client.mjs','scripts/dashboard-request.mjs','src/access.js'):
         changes[dashboard/relative]=(source/relative).read_bytes()
     changes[company/'API.md']=(source/'API.md').read_bytes()
+    changes[company/'OPERATING-HANDOFF-API.md']=(source/'OPERATING-HANDOFF-API.md').read_bytes()
     return changes
 
 
