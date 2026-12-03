@@ -73,7 +73,7 @@ function cardTitle(item){
   return (item.title||'Untitled work').replace(/^PR #\d+:\s*/,'').replace(/\s*[—–]\s*(copy approved.*|awaiting release.*)$/i,'').replace(/\s*\(Product priority \d+\)$/,'');
 }
 function nextStep(item){
-  if(item.productionReview?.needsOwnerDecision)return item.productionReview.status==='pending'?'Review production change':'Review missing production preparation';
+  if(item.productionReview?.needsOwnerDecision)return ({pending:'Review production change',source_changed:'Team must refresh production review',changes_requested:'Team must make requested changes',needs_packet:'Team must prepare production review'})[item.productionReview.status]||'Review production status';
   if(item.receipts?.length)return item.nextAction;
   const lane=displayLane(item),channel=channelName(item);
   if(item.staleSource||item.deliveryState==='uncertain')return 'Check the source first';
