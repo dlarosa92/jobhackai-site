@@ -282,7 +282,8 @@ async def prepare(cycle_id, evidence_file, output, turn_id, stress=False):
     payload={'cycleId':cycle_id,'expectedVersion':version,'markdown':markdown,'sourceEvidence':evidence,
              'requiredWorkflowOutcomes':evidence['requiredWorkflowOutcomes'],
              'decisionSnapshotVersion':fresh_reply.get('decisionSnapshotVersion',fresh.get('decisionSnapshotVersion')),
-             'hasBlocks':any(row['outcome']=='blocked' for row in evidence['workflows'])}
+             'hasBlocks':any(row['outcome']=='blocked' for row in evidence['workflows']) or
+                         any(stage['outcome'] in ('blocked','failed') for stage in evidence['requiredWorkflowOutcomes'])}
     response=api('POST','/api/operating-cycles/report',payload)
     save(directory/'prepared-report.json',response)
     print(json.dumps({'status':'prepared_not_delivered','cycleId':cycle_id,'reportFile':str(directory/'report.md'),'receiptFile':str(directory/'prepared-report.json')}))

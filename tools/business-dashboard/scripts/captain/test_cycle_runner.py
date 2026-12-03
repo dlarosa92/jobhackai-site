@@ -1,10 +1,13 @@
+import asyncio
 import copy
+import io
+from contextlib import redirect_stdout
 import json
 from pathlib import Path
 import tempfile
 from datetime import datetime, timezone
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 import cycle_runner as runner
 from install_runtime import replace_section
 
@@ -73,6 +76,28 @@ class EvidenceAndAssignmentTests(unittest.TestCase):
         evidence['workflows'][0]['evidence'][0]['observedAt']='2099-01-01T00:00:00Z'
         with self.assertRaisesRegex(ValueError,'future source evidence'):
             runner.validate_evidence(evidence)
+
+    def test_prepare_retains_native_failure_without_inventing_a_business_block(self):
+        evidence=self.evidence()
+        evidence['summary']='Business results are preserved, but native preparation closeout failed and remains blocked.'
+        evidence['requiredWorkflowOutcomes'][0]['outcome']='failed'
+        cycle={'cycleId':'cycle-1','version':7,'assignment':'Current scheduled work'}
+        state={'productionReviews':[],'decisionSnapshotVersion':0}
+        trigger={'turnId':'turn-1','model':'gpt-6-astra','effort':'high'}
+        with tempfile.TemporaryDirectory() as directory:
+            source=Path(directory)/'evidence.json';source.write_text(json.dumps(evidence))
+            rollout=Path(directory)/'rollout.jsonl';rollout.write_text('')
+            with patch.object(runner,'current',return_value=(cycle,state)), \
+                 patch.object(runner,'inspect_trigger',return_value=trigger), \
+                 patch.object(runner.bounded_engine,'run_job',new=AsyncMock(return_value=self.envelope())), \
+                 patch.object(runner,'api',return_value={}) as api, \
+                 patch.object(runner,'ROLLOUT',rollout), redirect_stdout(io.StringIO()):
+                asyncio.run(runner.prepare('cycle-1',source,Path(directory)/'prepared','turn-1'))
+            payload=api.call_args.args[2]
+            self.assertTrue(payload['hasBlocks'])
+            self.assertTrue(all(row['outcome']=='progressed' for row in payload['sourceEvidence']['workflows']))
+            self.assertEqual(payload['requiredWorkflowOutcomes'][0]['outcome'],'failed')
+            self.assertIn('native preparation closeout failed',payload['markdown'])
 
     def test_overdue_work_cannot_be_marked_not_due(self):
         evidence=self.evidence();evidence['workflows'][0].update(outcome='not_due',nextDue='2026-12-01T15:00:00Z')
