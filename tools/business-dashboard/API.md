@@ -1,5 +1,7 @@
 # Decision board API
 
+The [operating handoff API](OPERATING-HANDOFF-API.md) defines durable cycle assignments, exact production-review decisions, consolidated report revisions and independent Captain delivery observations. Workflow-stage completion alone is not overall cycle completion.
+
 All endpoints require verified Cloudflare Access authentication. Owner POST requests require same-origin JSON. Machine identities are exact verified Access `common_name` values mapped to capabilities in the `DASHBOARD_MACHINE_IDENTITIES` JSON binding. Raw identity headers, foreign/expired JWTs and unlisted tokens are rejected. Never put secrets in this binding; client IDs are not secrets.
 
 GET `/api/work-items` returns the canonical board, source freshness and recent coordination. GET `/api/work-items/:id` includes decision history. GET `/api/operating-guide` supplies versioned operating context. GET `/api/session` returns the authenticated role. Machines cannot read or mutate cost/production-ledger endpoints.

@@ -2,7 +2,7 @@
 
 Private Cloudflare Worker for `dashboard.jobhackai.io`, protected by Cloudflare Access. Owner decisions remain owner-only; explicitly configured machine identities have limited preparation and reconciliation capabilities.
 
-Read the versioned [operating guide](OPERATING-GUIDE.md) and [API contract](API.md) before changing records or coordination. These replace older board and workload instructions.
+Read the versioned [operating guide](OPERATING-GUIDE.md), [API contract](API.md), and [operating handoff contract](OPERATING-HANDOFF-API.md) before changing records or coordination. These replace older board and workload instructions.
 
 ## Workflow monitoring configuration
 
@@ -87,4 +87,4 @@ Read OPERATING-GUIDE.md for the active business contract. The historical default
 
 The 15-minute monitor records task problems and recoveries internally without emailing the owner. Only explicitly recorded serious customer harm, uncontrolled spending or an endangered commitment can create an urgent owner notice. Authenticated completion atomically saves that event and starts a bounded dispatch through ctx.waitUntil. The monitor retains urgent retries, delivery receipts and complaint protection. Old non-urgent queued messages are held, never retried; their history is retained. The sender remains separately configured, with production enabled and dev/QA disabled.
 
-The `/api/workflow` monthlyReport field names the previous complete month and stable identity due from 09:00 Eastern on the first calendar day, remaining due after outages until the coordinator checks the saved receipt. It does not generate, attach or deliver a monthly report; those transport capabilities remain explicit readiness checks.
+The `/api/workflow` monthlyReport field names the previous complete month and stable identity due from 09:00 Eastern on the first calendar day, remaining due after outages until the canonical saved report and its matching delivery evidence establish completion. Calendar eligibility remains visible as calendarDue; completed and pending correction revisions remain separate. The projection never authorizes a repeat send. It does not generate, attach or deliver a monthly report; those transport capabilities remain explicit readiness checks.
