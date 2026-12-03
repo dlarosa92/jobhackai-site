@@ -28,3 +28,8 @@ jobs:
         working-directory: tools/business-dashboard
       - run: npm test
         working-directory: tools/business-dashboard
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -B -m unittest discover -s scripts/captain -p 'test_*.py'
+        working-directory: tools/business-dashboard

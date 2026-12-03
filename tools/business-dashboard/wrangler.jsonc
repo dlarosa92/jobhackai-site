@@ -5,7 +5,7 @@
   "compatibility_date": "2026-10-16",
   "compatibility_flags": ["nodejs_compat"],
   "workers_dev": false,
-  "vars": {"OUTREACH_SENDER_ENABLED":"false","OWNER_NOTIFICATIONS_ENABLED":"true","OWNER_NOTIFICATION_ENVIRONMENT":"prod"},
+  "vars": {"OUTREACH_SENDER_ENABLED":"false","OWNER_NOTIFICATIONS_ENABLED":"true","OWNER_NOTIFICATION_ENVIRONMENT":"prod","OPERATING_DESTINATION_THREAD_IDS":"[\"01a1adcb-8c9a-7870-8cea-d225f8e37d8b\"]"},
   "triggers": { "crons": ["*/15 * * * *"] },
   "routes": [{ "pattern": "dashboard.jobhackai.io", "custom_domain": true }],
   "d1_databases": [
@@ -29,7 +29,8 @@
       "vars": {
         "OUTREACH_SENDER_ENABLED": "false",
         "OWNER_NOTIFICATIONS_ENABLED": "false",
-        "OWNER_NOTIFICATION_ENVIRONMENT": "dev"
+        "OWNER_NOTIFICATION_ENVIRONMENT": "dev",
+        "OPERATING_DESTINATION_THREAD_IDS": "[\"operating-handoff-development\"]"
       },
       "d1_databases": [
         {
@@ -59,7 +60,8 @@
       "vars": {
         "OUTREACH_SENDER_ENABLED": "false",
         "OWNER_NOTIFICATIONS_ENABLED": "false",
-        "OWNER_NOTIFICATION_ENVIRONMENT": "qa"
+        "OWNER_NOTIFICATION_ENVIRONMENT": "qa",
+        "OPERATING_DESTINATION_THREAD_IDS": "[\"operating-handoff-qa\"]"
       },
       "d1_databases": [
         {

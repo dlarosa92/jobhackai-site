@@ -24,6 +24,7 @@ function department(item){return item.department||(['gmail','outreach','director
 function channelName(item){if(item.source==='directory')return 'Directory';if(item.department==='product')return 'Product';if(item.source==='gmail'||item.source==='outreach'||/\b(email|gmail|outreach)\b/i.test(item.channel))return 'Email';return ['LinkedIn','Pinterest','Facebook','Instagram','Nextdoor','Blog','X'].find(c=>new RegExp(`\\b${c}\\b`,'i').test(item.channel))||'Other';}
 function approved(item){return !item.receipts?.length&&(item.state==='approved'||item.approved===true||item.decision?.action==='approve');}
 function displayLane(item){
+  if(item.productionReview?.needsOwnerDecision)return 'needs';
   if(item.staleSource)return 'waiting';
   if(item.boardLane==='completed'||['sent','published','closed','handled'].includes(item.state)||['sent','published','closed'].includes(item.nativeState))return 'done';
   if(['sending','uncertain','queued'].includes(item.deliveryState)||item.state==='scheduled'||item.nativeState==='scheduled')return 'waiting';
@@ -35,6 +36,7 @@ function displayLane(item){
 }
 function receiptLabel(stage){return ({dev_deployed:'Development deployed',dev_verified:'Development accepted',qa_deployed:'QA deployed',qa_verified:'QA accepted',production_deployed:'Production deployed',production_verified:'Production verified',published:'Published',sent:'Sent'})[stage]||stage;}
 function stateLabel(item){
+  if(item.productionReview&&!item.productionReview.productionRecorded)return ({pending:'Production decision needed',needs_packet:'Production review packet needed',source_changed:'Production evidence changed',changes_requested:'Production changes requested',approved:'Production approved, not released',declined:'Production declined'})[item.productionReview.status];
   if(item.receipts?.length)return receiptLabel(item.receipts.at(-1).stage);
   if(item.staleSource)return 'Source check failed';
   if(item.deliveryState==='uncertain')return 'Send result unknown';
@@ -71,6 +73,7 @@ function cardTitle(item){
   return (item.title||'Untitled work').replace(/^PR #\d+:\s*/,'').replace(/\s*[—–]\s*(copy approved.*|awaiting release.*)$/i,'').replace(/\s*\(Product priority \d+\)$/,'');
 }
 function nextStep(item){
+  if(item.productionReview?.needsOwnerDecision)return item.productionReview.status==='pending'?'Review production change':'Review missing production preparation';
   if(item.receipts?.length)return item.nextAction;
   const lane=displayLane(item),channel=channelName(item);
   if(item.staleSource||item.deliveryState==='uncertain')return 'Check the source first';
@@ -141,6 +144,7 @@ function rankedItems(items){
 }
 function makeCard(item){
   const key=displayLane(item),color=lanes.find(l=>l[0]===key)?.[2]||'blue';const card=element('article',undefined,'item');card.style.setProperty('--lane-color',`var(--${color})`);card.setAttribute('data-lane',key);card.setAttribute('data-rank',String(item.displayRank));
+  card.id=`review-${item.id}`;
   const main=element('div',undefined,'item-main'),kicker=element('p',undefined,'kicker');kicker.append(element('span',departmentNames[department(item)]),element('span',item.product==='local'?'Local':'Core',`tag${item.product==='local'?' local':''}`),element('span',`#${item.displayRank}`,'rank'));main.append(kicker);
   const trigger=button('',()=>openReview(item,trigger),'card-title',`Open ${cardTitle(item)}. This only opens the details.`);trigger.append(element('span',cardTitle(item),'card-title-text'));const h=element('h3');h.append(trigger);main.append(h);
   const status=element('p',undefined,'state-line');status.append(element('span',undefined,'dot'),element('span',stateLabel(item)));main.append(status);
@@ -173,6 +177,7 @@ function renderCampaigns(data){
     if(active.length>3)board.append(button(expandedLanes.has('mobile')?'Show fewer cards':`See all ${active.length} active cards`,()=>{if(expandedLanes.has('mobile'))expandedLanes.delete('mobile');else expandedLanes.add('mobile');renderCampaigns(boardData);},'show-more'));
     const done=visible.filter(i=>displayLane(i)==='done');if(done.length){const completed=detail(`Done · ${done.length}`);for(const item of done)completed.append(makeCard(item));completed.open=expandedLanes.has('done-mobile');completed.addEventListener('toggle',()=>{if(completed.open)expandedLanes.add('done-mobile');else expandedLanes.delete('done-mobile');});board.append(completed);}
   }else for(const [key,title,color] of lanes){const lane=element('section',undefined,'lane'),heading=element('div',undefined,'lane-heading');const items=visible.filter(i=>displayLane(i)===key);heading.append(element('span',undefined,`dot ${color}`),element('h3',title),element('span',items.length,'count'));lane.append(heading);const cards=element('div',undefined,'lane-cards');for(const item of (expandedLanes.has(key)?items:items.slice(0,1)))cards.append(makeCard(item));if(!items.length)cards.append(element('p','No saved items here.','lane-note'));lane.append(cards);if(items.length>1)lane.append(button(expandedLanes.has(key)?'Show fewer':`See ${items.length-1} more`,()=>{if(expandedLanes.has(key))expandedLanes.delete(key);else expandedLanes.add(key);renderCampaigns(boardData);},'show-more'));board.append(lane);}
+  if(typeof location!=='undefined'&&location.hash.startsWith('#review-')&&!openItemId){const id=decodeURIComponent(location.hash.slice(8)),item=data.items.find(i=>i.id===id);if(item)openReview(item,null);}
   renderBacklog(visible);renderLearnings(data);renderSafeguards();renderHealth();renderWorkflow(data.workflow,data.analytics);
   $('campaign-checked').textContent=`Board records read ${time(data.asOf)}. Platform checks are listed below.`;
   if(openItemId&&reviewedItem){const current=data.items.find(i=>i.id===openItemId);if(!current||reviewKey(current)!==reviewKey(reviewedItem)){$('review-error').textContent='This item changed while you were reading. Close and reopen it before saving a decision. Your note is still here.';for(const control of $('review-actions').children)control.disabled=true;}}
@@ -276,7 +281,7 @@ function workflowStatus(run){
 }
 function renderWorkflow(workflow,analytics){
   const runs=$('workflow-runs'),alerts=$('workflow-alerts'),restoreRuns=retainDisclosures(runs),restoreAlerts=retainDisclosures(alerts);runs.replaceChildren();alerts.replaceChildren();
-  for(const run of workflow?.workflows||[]){const row=element('details',undefined,'workflow-run'),summary=element('summary');const health=workflowStatus(run);summary.append(element('strong',workflowName(run)),element('span',health.status,health.tone));row.append(summary,element('p',health.reason),element('p',run.scheduleLabel||'Schedule not supplied by the server.'),element('p',run.lastSuccessAt?`Last completed check: ${time(run.lastSuccessAt)}`:'No completed check saved.'));
+  for(const run of workflow?.workflows||[]){const row=element('details',undefined,'workflow-run'),summary=element('summary');const health=workflowStatus(run);summary.append(element('strong',workflowName(run)),element('span',health.status,health.tone));row.append(summary,element('p','Stage result only. Overall completion requires the verified Captain update.'),element('p',health.reason),element('p',run.scheduleLabel||'Schedule not supplied by the server.'),element('p',run.lastSuccessAt?`Last completed check: ${time(run.lastSuccessAt)}`:'No completed check saved.'));
     if(run.requiredSources?.length){const disputed=run.disputedSources||[],verified=(run.lastRun?.result?.coverage?.verified||[]).filter(source=>!disputed.includes(source));row.append(element('p',`Verified in the last run: ${verified.join(', ')||'none'}.`));const unverified=run.requiredSources.filter(source=>!verified.includes(source));if(unverified.length)row.append(element('p',`Still unverified: ${unverified.join(', ')}.`, 'caution'));if(disputed.length)row.append(element('p','A later source check disputed the saved success. The original run notes remain in history.','caution'));}
     if(run.lastRun?.result?.summary)row.append(detail('Saved run notes',run.lastRun.result.summary));if(run.lastRun?.result?.nextCheckAt)row.append(element('p',`Next check: ${time(run.lastRun.result.nextCheckAt)}`));runs.append(row);}
   if(!workflow)runs.append(element('p','Scheduled work records have not loaded.','caution'));
@@ -298,7 +303,7 @@ function openReview(item,trigger,refreshing=false){
   const content=$('review-content');content.replaceChildren();content.append(element('p',`${departmentNames[department(item)]} · ${item.product==='local'?'Local':'Core'} · ${channelName(item)}`,'kicker'));
   content.append(element('p',stateLabel(item),'review-status'));
   const isDone=['sent','published','closed'].includes(item.nativeState)||['sent','published'].includes(item.state);
-  if(item.snapshot||item.message||approved(item)){const steps=element('ol',undefined,'review-steps');steps.append(element('li',approved(item)||isDone?'Draft approved ✓':'Draft needs review',approved(item)||isDone?'reached':'current'),element('li',item.deliveryState==='queued'?'Queued to send':isDone?'Work finished':approved(item)?'Waiting for next step':'Prepare next step',approved(item)&&!isDone?'current':''),element('li',isDone?stateLabel(item)+' ✓':'Sent / published',isDone?'reached':''));content.append(steps);}
+  if(!item.productionReview&&(item.snapshot||item.message||approved(item))){const steps=element('ol',undefined,'review-steps');steps.append(element('li',approved(item)||isDone?'Draft approved ✓':'Draft needs review',approved(item)||isDone?'reached':'current'),element('li',item.deliveryState==='queued'?'Queued to send':isDone?'Work finished':approved(item)?'Waiting for next step':'Prepare next step',approved(item)&&!isDone?'current':''),element('li',isDone?stateLabel(item)+' ✓':'Sent / published',isDone?'reached':''));content.append(steps);}
   const next=element('div',undefined,'review-next');next.append(element('strong',nextStep(item)));
   const release=approved(item)&&!isDone;
   const connected=release&&item.source==='outreach';
@@ -316,7 +321,9 @@ function openReview(item,trigger,refreshing=false){
   const evidence=detail('Source, checks and decision history');evidence.append(element('p',`Source checked: ${time(item.checkedAt)}. Last real move: ${time(item.lastMovedAt)}.`));if(item.priorDecision)evidence.append(element('p',`Earlier draft decision: ${item.priorDecision.action}. Retained as history.`));if(item.title!==cardTitle(item))evidence.append(element('p',`Original title: ${item.title}`));if(item.evidence||item.reason)evidence.append(element('p',item.evidence||item.reason));
   for(const record of snapshot?.evidence||[]){evidence.append(element('p',record.fact));const link=safeLink(record.url,'Open evidence ↗');if(link)evidence.append(link);}for(const contribution of item.contributions||[])evidence.append(element('p',`${departmentNames[contribution.department]}: ${contribution.document.recommendation}`));if(item.sourceEvidence)evidence.append(element('p',item.sourceEvidence.fitFact));for(const issue of item.issues||[])evidence.append(element('p',issue,'caution'));if(item.decision)evidence.append(element('p',`Your decision: ${item.decision.action} · ${time(item.decision.created_at)}${item.decision.note?` · ${item.decision.note}`:''}`));content.append(evidence);
   const sourceLink=safeLink(item.reviewUrl,'Open original source ↗');if(sourceLink)content.append(sourceLink);
+  if(item.productionReview){const p=item.productionReview,packet=p.packet,section=detail('Production review');section.open=true;section.append(element('p',stateLabel(item)));if(packet){for(const [label,value] of [['Before',packet.before],['After',packet.after],['Recommendation',packet.recommendation],['QA candidate',packet.qaCandidate],['Production candidate',packet.productionReviewHead],['Source checked',time(packet.sourceCheckedAt)],['Requested',packet.requestedAt?time(packet.requestedAt):'Original request time unknown'],['Request time basis',packet.requestTimeBasis],['QA to production evidence',packet.lineage.summary]])section.append(element('p',`${label}: ${value}`));for(const e of [...packet.evidence,...packet.lineage.evidence]){section.append(element('p',e.fact));const link=safeLink(e.reference,'Open saved evidence');if(link)section.append(link);}}else section.append(element('p','The QA result is saved, but a complete production packet has not been prepared. This request remains visible.','caution'));if(p.decision)section.append(element('p',`Owner decision: ${p.decision.action}. ${p.decision.note}`));content.append(section);}
   const actions=$('review-actions');actions.replaceChildren();
+  if(item.productionReview?.status==='pending')for(const [action,label] of [['approve','Approve production candidate'],['changes','Request production changes'],['decline','Decline production candidate']]){const control=button(label,()=>productionFeedback(item,action,control),null,'Records your decision on this exact production candidate. It does not deploy anything.');actions.append(control);}
   if(['gmail','directory'].includes(item.source)&&item.notificationRevision){const handled=item.state==='handled';const control=button(handled?'Reopen':'Mark reviewed',()=>resolveNotification({...item,id:item.sourceItemId||item.id},handled?'reopen':'handle',control),null,'Updates this dashboard only. It does not reply to mail or approve a listing.');actions.append(control);}
   if(item.source==='outreach'){
     if(item.deliveryState==='review'&&item.message?.html&&item.formatRequest&&!item.formatApproved){const control=button('Approve format',()=>outreachAction(item,'format-approve',control),null,'Allows this email format only. It does not approve the copy or send it.');actions.append(control);}
@@ -331,6 +338,11 @@ function openReview(item,trigger,refreshing=false){
   if(!refreshing){$('review-note').value='';$('review-error').textContent='';}if(!$('review-dialog').open)$('review-dialog').showModal();
 }
 
+async function productionFeedback(item,action,control){
+  if(action==='approve'&&!confirm('Approve this exact production candidate? This records release authorization but does not deploy it.'))return;
+  const note=$('review-note').value;if(action==='changes'&&!note.trim()){showBoardError('Describe the production changes needed.');return;}control.disabled=true;actionPending=true;notificationChange++;
+  try{const response=await fetch('/api/production-reviews/decide',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({itemId:item.id,expectedVersion:item.productionReview.version,action,note})});const result=await response.json();if(!response.ok)throw new Error(result.error);await refreshBoard();refreshOpenReview();}catch(error){showBoardError(error.message);}finally{control.disabled=false;actionPending=false;}
+}
 async function workFeedback(item,action,control){
   if(action==='approve'&&!confirm('Approve this exact draft? This saves your decision and a follow-up for its owner. It does not send or publish.'))return;
   const note=$('review-note').value;if(action==='changes'&&!note.trim()){showBoardError('Describe the changes needed.');return;}
@@ -385,9 +397,9 @@ async function refreshBoard(){
     boardFailed=false;$('campaign-error').hidden=true;renderCampaigns(data);renderHealth();
     if(openItemId&&!actionPending&&$('review-dialog').open){
       const current=data.items.find(item=>item.id===openItemId);
-      if(current&&current.version!==reviewedItem?.version){
-        if(!current.receipts?.length&&current.snapshotRevision!==reviewedItem?.snapshotRevision){
-          $('review-error').textContent='This draft changed while you were reading. Close and reopen it to review the new version.';
+      if(current&&(current.version!==reviewedItem?.version||current.productionReview?.version!==reviewedItem?.productionReview?.version||current.productionReview?.status!==reviewedItem?.productionReview?.status)){
+        if((!current.receipts?.length&&current.snapshotRevision!==reviewedItem?.snapshotRevision)||current.productionReview?.version!==reviewedItem?.productionReview?.version){
+          $('review-error').textContent=current.productionReview?'This production packet changed while you were reading. Close and reopen it to review the new version.':'This draft changed while you were reading. Close and reopen it to review the new version.';
           for(const control of $('review-actions').children)control.disabled=true;
         }else {openReview(current,lastReviewTrigger,true);$('review-error').textContent='';}
       }
