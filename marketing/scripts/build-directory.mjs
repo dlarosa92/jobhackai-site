@@ -3,6 +3,7 @@ import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import {createHash} from 'node:crypto';
 import { dirname, join } from 'node:path';
+import {buildJunkDirectory} from './build-junk-directory.mjs';
 import {buildEVDirectory} from './build-ev-directory.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -69,4 +70,5 @@ writeFileSync(join(out, 'get-listed.html'), shell('Get listed', 'Suggest a local
 <p class="small">Need help? <a href="mailto:support@jobhackai.io">support@jobhackai.io</a></p></section><p><a href="/directory">Back to the directory</a></p><script src="${runtimeAsset('request-form.js')}" defer></script>`));
 console.log(`Built directory hub, ${data.listings.length} provider pages and Get listed.`);
 
+buildJunkDirectory({root});
 buildEVDirectory({root});

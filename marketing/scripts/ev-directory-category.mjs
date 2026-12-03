@@ -68,8 +68,9 @@ export function buildAdditionalCategories({root,out,shell,esc}) {
     }
   }
   const sitemapPath=join(root,'sitemap.xml');
-  const sitemap=readFileSync(sitemapPath,'utf8').replace(/\s*<!-- DIRECTORY EV START -->[\s\S]*?<!-- DIRECTORY EV END -->/,'');
-  const block=`\n  <!-- DIRECTORY EV START -->\n${urls.map(p=>`  <url><loc>https://jobhackai.io${p}</loc><changefreq>weekly</changefreq></url>`).join('\n')}\n  <!-- DIRECTORY EV END -->\n`;
-  writeFileSync(sitemapPath,sitemap.replace('</urlset>',block+'</urlset>'));
+  const sitemap=readFileSync(sitemapPath,'utf8');
+  const marker=/<!-- DIRECTORY EV START -->[\s\S]*?<!-- DIRECTORY EV END -->/;
+  const block=`<!-- DIRECTORY EV START -->\n${urls.map(p=>`  <url><loc>https://jobhackai.io${p}</loc><changefreq>weekly</changefreq></url>`).join('\n')}\n  <!-- DIRECTORY EV END -->`;
+  writeFileSync(sitemapPath,marker.test(sitemap) ? sitemap.replace(marker,block) : sitemap.replace('</urlset>',`\n  ${block}\n</urlset>`));
   console.log(`Built ${urls.length} additional directory pages and production sitemap entries.`);
 }
