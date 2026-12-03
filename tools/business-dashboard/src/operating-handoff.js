@@ -41,7 +41,10 @@ async function start(db,input,identity,now,env){
  key(input.cycleId,'cycle ID');object(input.assignment,'assignment',20000);text(input.trigger,'trigger',1000);if(!['manual','scheduled'].includes(input.origin))fail('Origin must be manual or scheduled.');const slot=timestamp(input.scheduledSlot,'scheduled slot');if(Date.parse(slot)>Date.parse(now))fail('A future scheduled slot cannot start.');
  const prior=await db.prepare('SELECT * FROM operating_cycles WHERE id=? OR (origin=? AND scheduled_slot=?)').bind(input.cycleId,input.origin,slot).first();
  if(prior){if(prior.id!==input.cycleId||prior.assignment!==stableJson(input.assignment)||prior.trigger!==input.trigger||prior.origin!==input.origin||prior.scheduled_slot!==slot)fail('The cycle slot already has a different assignment.',409);return operatingCycleDetail(db,prior.id);}
- const policies=workflowPolicyOverrides(env.DASHBOARD_WORKFLOW_POLICIES),health=await workflowStatus(db,new Date(slot),policies),coordination=health.workflows.find(w=>w.id==='coordination');
+ const policies=workflowPolicyOverrides(env.DASHBOARD_WORKFLOW_POLICIES);
+ // Assignment eligibility starts at the slot; grace controls lateness alerts, not whether to do due work.
+ const assignmentPolicies=policies.coordination?.dailySlots?{...policies,coordination:{...policies.coordination,graceMinutes:0}}:policies;
+ const health=await workflowStatus(db,new Date(slot),assignmentPolicies),coordination=health.workflows.find(w=>w.id==='coordination');
  const workflows=['reconciliation','preparation'];if(coordination&&!['current','waiting','paused','retired'].includes(coordination.status))workflows.push('coordination');
  const requiredStages=workflows.map(workflow=>({workflow,period:input.origin==='manual'?`manual:${input.cycleId}`:workflow==='coordination'?`coordination:${input.cycleId}`:periodFor(workflow,slot,policies[workflow])}));
  await db.prepare("INSERT INTO operating_cycles(id,state,assignment,required_stages,trigger,scheduled_slot,origin,created_by,created_at,updated_at) VALUES(?,'running',?,?,?,?,?,?,?,?)").bind(input.cycleId,stableJson(input.assignment),stableJson(requiredStages),input.trigger,slot,input.origin,actor(identity),now,now).run();return operatingCycleDetail(db,input.cycleId);
