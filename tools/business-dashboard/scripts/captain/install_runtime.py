@@ -51,7 +51,15 @@ def updates(company, source):
     dashboard=company.parents[1]/'dashboard-tools'
     for relative in ('scripts/dashboard-client.mjs','scripts/dashboard-request.mjs','src/access.js'):
         changes[dashboard/relative]=(source/relative).read_bytes()
-    changes[company/'API.md']=(source/'API.md').read_bytes()
+    api=(source/'API.md').read_text()
+    installed_api=(company/'API.md').read_text()
+    heading='## Observed verification-only closeout limitation, December 1, 2026'
+    if heading in installed_api and heading not in api:
+        start=installed_api.index(heading)
+        end=installed_api.find('\n## ',start+len(heading))
+        historical=installed_api[start:end if end>=0 else None].strip()
+        api=api.rstrip()+'\n\n'+historical+'\n'
+    changes[company/'API.md']=api.encode()
     changes[company/'OPERATING-HANDOFF-API.md']=(source/'OPERATING-HANDOFF-API.md').read_bytes()
     return changes
 
