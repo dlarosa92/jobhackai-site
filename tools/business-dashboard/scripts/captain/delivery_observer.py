@@ -243,6 +243,9 @@ class TranscriptReader:
             target = payload.get('turn_id') == turn
         if not target:
             return
+        metadata = record.get('metadata') or {}
+        if not isinstance(metadata, dict) or metadata.get('client_authored') is True:
+            return
         at = timestamp(record.get('timestamp'))
         if at < timestamp(self.binding['notBefore']):
             return
@@ -250,15 +253,19 @@ class TranscriptReader:
         if kind == 'response_item':
             if payload.get('role') != 'assistant' or payload.get('phase') != 'final_answer' or payload.get('status') != 'completed':
                 return
-            if record.get('metadata', {}).get('client_authored') is True:
-                return
             text = content_text(payload.get('content'), 'output_text')
             message_id = payload.get('id')
             if not isinstance(message_id, str) or not message_id or text is None:
                 return
-            retained = record.get('metadata', {}).get('retained_source')
-            if retained and (retained.get('complete') is not True or retained.get('id', {}).get('message_id') != message_id or retained.get('id', {}).get('turn_id') != turn or retained.get('id', {}).get('role') != 'assistant'):
-                return
+            retained = metadata.get('retained_source')
+            if retained:
+                identity = retained.get('id') if isinstance(retained, dict) else None
+                if not isinstance(identity, dict) or identity.get('message_id') != message_id or identity.get('turn_id') != turn or identity.get('role') != 'assistant':
+                    return
+            # Retention projection completeness is not native message completion.
+            # Acceptance still requires all three full-text witnesses in match().
+            if retained:
+                provenance['retainedSourceComplete'] = retained.get('complete')
             self._store_candidate(self.responses, message_id, text, provenance)
         elif payload.get('type') == 'item_completed':
             item = payload.get('item', {})
@@ -268,8 +275,9 @@ class TranscriptReader:
             if text is not None and isinstance(item.get('id'), str):
                 self._store_candidate(self.items, item['id'], text, provenance)
         elif payload.get('type') == 'task_complete':
-            if payload.get('root_turn_id', turn) != turn:
-                return
+            # turn_id above identifies this completion; root_turn_id can name an ancestor.
+            if isinstance(payload.get('root_turn_id'), str):
+                provenance['rootTurnId'] = payload['root_turn_id']
             text = payload.get('last_agent_message')
             if isinstance(text, str) and self._matches(text):
                 self.terminals.append({'text': text, **provenance})
