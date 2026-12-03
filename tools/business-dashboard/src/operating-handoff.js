@@ -63,6 +63,27 @@ function validateSources(input,now){
  if(evidence.workflows.some(w=>w.outcome==='blocked')&&!input.hasBlocks)fail('A blocked workflow must remain visibly blocked.');
  return evidence;
 }
+function reportReviewReferences(markdown){
+ const references=new Set();
+ // Match exact identifiers, never another item's prefix or a word in a URL host/path.
+ const urls=/https?:\/\//gi;let plain='',cursor=0,match;
+ while((match=urls.exec(markdown))){
+  plain+=markdown.slice(cursor,match.index)+' ';
+  // Balanced parentheses belong to the URL; an unmatched close ends a Markdown/wrapped link.
+  let depth=0,end=urls.lastIndex;for(;end<markdown.length;end++){const char=markdown[end];if(/[\s<>]/.test(char))break;if(char==='(')depth++;else if(char===')'){if(!depth)break;depth--;}}
+  const address=markdown.slice(match.index,end).replace(/[.,;:!?]+$/,'');
+  try{const url=new URL(address);if(['https://dashboard.jobhackai.io','https://dashboard-dev.jobhackai.io','https://dashboard-qa.jobhackai.io'].includes(url.origin)&&url.pathname==='/'&&!url.search&&!url.username&&!url.password&&/^#review-[a-z0-9][a-z0-9_-]{0,127}$/.test(url.hash))references.add(url.hash.slice(8));}catch{}
+  cursor=end;urls.lastIndex=end;
+ }
+ plain+=markdown.slice(cursor);
+ for(const token of plain.match(/[A-Za-z0-9_-]+/g)||[]){
+  references.add(token);
+  // Item IDs start with an alphanumeric; balanced leading underscores are emphasis.
+  const emphasis=token.match(/^(_+)([A-Za-z0-9][A-Za-z0-9_-]*)$/);
+  if(emphasis&&emphasis[2].endsWith(emphasis[1]))references.add(emphasis[2].slice(0,-emphasis[1].length));
+ }
+ return references;
+}
 async function prepareReport(db,input,identity,now){
  key(input.cycleId);version(input.expectedVersion);version(input.decisionSnapshotVersion);if(typeof input.hasBlocks!=='boolean')fail('Explicit blocked state is required.');
  const markdown=normalizeReportText(text(input.markdown,'owner update',100000)),evidence=validateSources(input,now),digest=await contentDigest(markdown);
@@ -72,7 +93,8 @@ async function prepareReport(db,input,identity,now){
  for(const expected of cycle.requiredStages){const binding=cycle.stageBindings.find(b=>b.workflow===expected.workflow);if(!binding||!outcomes.some(o=>o.runId===binding.run_id))fail('Required operating stage is missing or belongs to another assignment.',409);}
  for(const o of outcomes){key(o.runId,'workflow run');if(!['advanced','checked','blocked','failed'].includes(o.outcome))fail('Invalid stage outcome.');const r=await db.prepare('SELECT * FROM workflow_runs WHERE id=?').bind(o.runId).first();if(!r||r.status!==o.outcome||!r.finished_at||r.started_at<cycle.createdAt)fail('Stage outcome is missing, stale, or does not match the durable run.',409);if(['blocked','failed'].includes(r.status)&&!input.hasBlocks)fail('Failed or blocked stages require a blocked owner update.');}
  if(input.decisionSnapshotVersion!==current.decisionSnapshotVersion)fail('Production decisions changed. Refresh the report.',409);
- for(const review of current.productionReviews.filter(x=>x.needsOwnerDecision)){if(!markdown.includes(review.itemId))fail(`The update omits production review ${review.itemId}.`);}
+ const mentionedReviews=reportReviewReferences(markdown);
+ for(const review of current.productionReviews.filter(x=>x.needsOwnerDecision)){if(!mentionedReviews.has(review.itemId))fail(`The update omits production review ${review.itemId}.`);}
  const saved=current.currentReport;
  if(saved&&saved.digest===digest&&saved.decisionSnapshotVersion===input.decisionSnapshotVersion&&stableJson(saved.sourceEvidence)===stableJson(evidence)&&stableJson(saved.requiredWorkflowOutcomes)===stableJson(outcomes)&&saved.hasBlocks===input.hasBlocks)return {...current,replayed:true};
  if(cycle.version!==input.expectedVersion||terminal.includes(cycle.state))fail('Operating cycle changed. Reload before preparing the update.',409);
