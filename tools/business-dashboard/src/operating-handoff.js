@@ -43,7 +43,7 @@ async function start(db,input,identity,now,env){
  if(prior){if(prior.id!==input.cycleId||prior.assignment!==stableJson(input.assignment)||prior.trigger!==input.trigger||prior.origin!==input.origin||prior.scheduled_slot!==slot)fail('The cycle slot already has a different assignment.',409);return operatingCycleDetail(db,prior.id);}
  const policies=workflowPolicyOverrides(env.DASHBOARD_WORKFLOW_POLICIES),health=await workflowStatus(db,new Date(slot),policies),coordination=health.workflows.find(w=>w.id==='coordination');
  const workflows=['reconciliation','preparation'];if(coordination&&!['current','waiting','paused','retired'].includes(coordination.status))workflows.push('coordination');
- const requiredStages=workflows.map(workflow=>({workflow,period:input.origin==='manual'?`manual:${input.cycleId}`:periodFor(workflow,slot,policies[workflow])}));
+ const requiredStages=workflows.map(workflow=>({workflow,period:input.origin==='manual'?`manual:${input.cycleId}`:workflow==='coordination'?`coordination:${input.cycleId}`:periodFor(workflow,slot,policies[workflow])}));
  await db.prepare("INSERT INTO operating_cycles(id,state,assignment,required_stages,trigger,scheduled_slot,origin,created_by,created_at,updated_at) VALUES(?,'running',?,?,?,?,?,?,?,?)").bind(input.cycleId,stableJson(input.assignment),stableJson(requiredStages),input.trigger,slot,input.origin,actor(identity),now,now).run();return operatingCycleDetail(db,input.cycleId);
 }
 async function bindStage(db,input,identity,now){
