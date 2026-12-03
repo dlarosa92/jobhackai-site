@@ -100,7 +100,7 @@ export function periodFor(workflow,now,policy) {
 }
 async function retirementPreflight(db,overrides) {
   if(overrides.preparation?.mode!=='retired')return;
-  const open=await db.prepare("SELECT 1 AS found FROM work_handoffs h JOIN work_items w ON w.id=h.item_id WHERE h.status IN ('pending','claimed','blocked') AND w.native_state NOT IN ('sent','published','closed','scheduled') LIMIT 1").first();
+  const open=await db.prepare("SELECT 1 AS found FROM work_handoffs h JOIN work_items w ON w.id=h.item_id WHERE h.status IN ('pending','claimed','blocked') AND w.native_state NOT IN ('sent','published','closed','scheduled') AND NOT EXISTS(SELECT 1 FROM work_receipts r WHERE r.item_id=w.id AND r.stage='qa_verified') LIMIT 1").first();
   if(open)fail('Preparation cannot be retired while actionable owner handoffs remain. Keep it paused or active until the handoffs are resolved through their existing owner.',500);
 }
 async function start(db,input,identity,now,overrides={}) {
@@ -233,7 +233,7 @@ async function handoff(db,input,identity,now) {
   if(await db.prepare("SELECT 1 AS found FROM work_receipts WHERE item_id=? AND stage='qa_verified'").bind(row.item_id).first())fail('This draft handoff is historical after accepted QA. Use its separate production review.',409);
   if(input.action==='claim'){
     if(row.status==='claimed'&&row.lease_until>now&&row.claimed_by!==run.id)fail('Another run holds this handoff.',409);
-    const saved=await db.prepare("UPDATE work_handoffs SET status='claimed',version=version+1,claimed_by=?,lease_until=?,updated_at=? WHERE decision_id=? AND version=?")
+    const saved=await db.prepare("UPDATE work_handoffs SET status='claimed',version=version+1,claimed_by=?,lease_until=?,updated_at=? WHERE decision_id=? AND version=? AND NOT EXISTS(SELECT 1 FROM work_receipts r WHERE r.item_id=work_handoffs.item_id AND r.stage='qa_verified')")
       .bind(run.id,run.lease_until,now,row.decision_id,row.version).run();
     if(!saved.meta?.changes)fail('Handoff changed.',409);
   } else {
@@ -254,7 +254,7 @@ async function handoff(db,input,identity,now) {
       result.resolution=input.resolution;result.snapshotRevision=item.snapshot_revision;status='completed';
     } else fail('Invalid handoff operation.');
     const saved=await db.prepare(`UPDATE work_handoffs SET status=?,version=version+1,result=?,next_check_at=?,lease_until=NULL,updated_at=?
-      WHERE decision_id=? AND version=? AND claimed_by=? AND (? IS NULL OR EXISTS(SELECT 1 FROM work_items WHERE id=work_handoffs.item_id AND version=?))`)
+      WHERE decision_id=? AND version=? AND claimed_by=? AND NOT EXISTS(SELECT 1 FROM work_receipts r WHERE r.item_id=work_handoffs.item_id AND r.stage='qa_verified') AND (? IS NULL OR EXISTS(SELECT 1 FROM work_items WHERE id=work_handoffs.item_id AND version=?))`)
       .bind(status,JSON.stringify(result),next,now,row.decision_id,row.version,run.id,itemVersion,itemVersion).run();
     if(!saved.meta?.changes)fail('Handoff changed.',409);
   }
