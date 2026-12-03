@@ -275,7 +275,9 @@ export async function workflowStatus(db,now=new Date(),overrides={}) {
     const override=overrides[savedSpec.id],spec={...savedSpec,max_age_minutes:override?.maxAgeMinutes??savedSpec.max_age_minutes};
     const schedule=expectedWorkflowSlot(override,now);
     const run=runs.results.find(r=>r.workflow===spec.id),result=parse(run?.result);
-    const lastFinished=runs.results.find(r=>r.workflow===spec.id&&!r.period.startsWith('manual:')&&['advanced','checked'].includes(r.status)&&(spec.id!=='reconciliation'||completeReconciliation(parse(r.result))));
+    const dueCoordinationPeriod=spec.id==='coordination'?periodFor('coordination',schedule?.expectedSlotAt||stamp):null;
+    const lastFinished=runs.results.find(r=>r.workflow===spec.id&&!r.period.startsWith('manual:')&&['advanced','checked'].includes(r.status)&&(spec.id!=='reconciliation'||completeReconciliation(parse(r.result)))&&
+      (spec.id!=='coordination'||(parse(r.baseline)?.coordinationPeriod||r.period)===dueCoordinationPeriod));
     // Keep immutable run history, but a subsequent audit failure supersedes its health claim.
     const disputedSources=spec.id==='reconciliation'&&run?health.results.filter(h=>reconciliationSources.includes(h.source)&&h.status!=='current'&&h.checked_at>=run.started_at).map(h=>h.source):[];
     let status='waiting';
