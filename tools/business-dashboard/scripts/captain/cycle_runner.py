@@ -157,12 +157,12 @@ def validate_evidence(evidence, at=None):
             if not isinstance(row.get(field),str) or not row[field].strip():
                 raise ValueError('Missing '+field+' for '+row['workflow'])
         refs = row.get('evidence')
-        if not isinstance(refs,list) or not refs:
+        if not isinstance(refs,list) or (not refs and row['outcome']!='blocked'):
             raise ValueError('Each outcome needs actual source evidence')
         for ref in refs:
             if not ref.get('reference') or not ref.get('fact') or iso(ref['observedAt']) > at:
                 raise ValueError('Missing, undated, or future source evidence')
-        if row['outcome']=='blocked' and not row.get('blocker'):
+        if row['outcome']=='blocked' and (not isinstance(row.get('blocker'),str) or not row['blocker'].strip()):
             raise ValueError('A block needs its observed reason')
         if row['outcome']=='not_due' and (not row.get('nextDue') or iso(row['nextDue'])<=at):
             raise ValueError('Not due requires the actual future due time')

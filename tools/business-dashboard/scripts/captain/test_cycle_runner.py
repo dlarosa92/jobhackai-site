@@ -16,7 +16,7 @@ class EvidenceAndAssignmentTests(unittest.TestCase):
                               'whatChanged':'A supported result.','nextAction':'Check the next applicable result.',
                               'evidence':[{'reference':'native:receipt-1','fact':'The actual source result.','observedAt':'2026-12-03T12:00:00Z'}]}
                              for name in runner.WORKFLOWS],
-                'requiredWorkflowOutcomes':[{'runId':'native-run','outcome':'completed'}]}
+                'requiredWorkflowOutcomes':[{'runId':'native-run','outcome':'advanced'}]}
 
     def envelope(self):
         return {'error':None,'turn_status':'completed','ephemeral':True,
@@ -36,6 +36,43 @@ class EvidenceAndAssignmentTests(unittest.TestCase):
         with self.assertRaises(ValueError):runner.validate_evidence(evidence)
         evidence['workflows'][0]['blocker']='Actual provider sign-in is unavailable.'
         runner.validate_evidence(evidence)
+
+    def test_unreadable_source_can_be_reported_blocked_without_invented_facts(self):
+        evidence=self.evidence()
+        evidence['workflows'][0].update(outcome='blocked',evidence=[],
+            blocker='The provider read returned sign-in required; the sign-in handoff remains pending.')
+        evidence['requiredWorkflowOutcomes'][0]['outcome']='blocked'
+        result=runner.validate_evidence(evidence)
+        self.assertEqual(result['workflows'][0]['outcome'],'blocked')
+        self.assertEqual(result['workflows'][0]['evidence'],[])
+        self.assertIn('Blocked: The provider read returned sign-in required',runner.render(result,[]))
+
+    def test_empty_source_evidence_does_not_support_nonblocked_outcomes(self):
+        for outcome in ('progressed','preserved','not_due'):
+            with self.subTest(outcome=outcome):
+                evidence=self.evidence()
+                evidence['workflows'][0].update(outcome=outcome,evidence=[],nextDue='2099-01-01T00:00:00Z')
+                with self.assertRaisesRegex(ValueError,'actual source evidence'):
+                    runner.validate_evidence(evidence)
+
+    def test_empty_blocked_source_still_requires_meaningful_reason_and_native_receipt(self):
+        for reason in ('','   ',None):
+            with self.subTest(reason=reason):
+                evidence=self.evidence()
+                evidence['workflows'][0].update(outcome='blocked',evidence=[],blocker=reason)
+                with self.assertRaisesRegex(ValueError,'observed reason'):
+                    runner.validate_evidence(evidence)
+        evidence['workflows'][0]['blocker']='Observed sign-in requirement.'
+        evidence['requiredWorkflowOutcomes']=[]
+        with self.assertRaisesRegex(ValueError,'Native source/work stage receipts'):
+            runner.validate_evidence(evidence)
+
+    def test_blocked_source_cannot_bypass_source_dates_when_evidence_is_supplied(self):
+        evidence=self.evidence()
+        evidence['workflows'][0].update(outcome='blocked',blocker='Observed sign-in requirement.')
+        evidence['workflows'][0]['evidence'][0]['observedAt']='2099-01-01T00:00:00Z'
+        with self.assertRaisesRegex(ValueError,'future source evidence'):
+            runner.validate_evidence(evidence)
 
     def test_overdue_work_cannot_be_marked_not_due(self):
         evidence=self.evidence();evidence['workflows'][0].update(outcome='not_due',nextDue='2026-12-01T15:00:00Z')
