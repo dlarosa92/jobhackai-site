@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {readFileSync} from 'node:fs';
+import {spawnSync} from 'node:child_process';
 import {operatingApi,requiredOperatingWorkflows,normalizeReportText,contentDigest,productionReviewState} from './src/operating-handoff.js';
 import {monthlyReportStatus} from './src/monthly-report-status.js';
 import {allowed} from './src/access.js';
@@ -228,4 +229,32 @@ for(const reference of ['product_one_','_product_one__','__product_one___'])test
 });
 test('Markdown emphasis never removes an underscore belonging to a longer real identifier',async()=>{
  const f=await ready();f.seed('product_one');f.seed('product_one_');const report=await f.report({markdown:'Pending product-one and _product_one__.'});assert.equal(report.status,400);assert.match(report.body.error,/omits production review product_one\./);
+});
+
+for(const reference of ['https://example.com/(product-one)','[external record](https://example.com/(product-one))','https://dashboard.jobhackai.io/#review-other(product-one)'])test(`a parenthesized URL cannot substitute for an omitted item: ${reference}`,async()=>{
+ const f=await ready(),report=await f.report({markdown:`Only ${reference} is supplied.`});assert.equal(report.status,400);assert.match(report.body.error,/omits production review product-one\./);const current=(await f.api('operating-cycles/cycle-one')).body;assert.equal(current.currentReport,null);assert.equal(current.deliveryObservation,null);assert.equal(current.cycle.state,'running');
+});
+for(const reference of ['https://dashboard.jobhackai.io/#review-product-one.','https://dashboard.jobhackai.io/#review-product-one,','https://dashboard.jobhackai.io/#review-product-one;','(https://dashboard.jobhackai.io/#review-product-one).'])test(`exact review URL retains coverage with sentence punctuation: ${reference}`,async()=>{
+ const f=await ready(),report=await f.report({markdown:`Pending ${reference}`});assert.equal(report.status,200,JSON.stringify(report.body));
+});
+test('a closed review link preserves the next separately named pending item',async()=>{
+ const f=await ready();f.seed('product-two');const report=await f.report({markdown:'Pending [first](https://dashboard.jobhackai.io/#review-product-one),product-two.'});assert.equal(report.status,200,JSON.stringify(report.body));
+});
+
+test('actual Captain renderer passes every current review state through the native report gate',async()=>{
+ const f=fixture(),statuses=['needs_packet','pending','source_changed','changes_requested','approved','declined','production_recorded'];
+ for(const status of statuses){
+  const id=`review-${status}`,packet={...f.seed(id),title:`Candidate ${status}`},doc=JSON.parse(f.sql.prepare('SELECT document FROM work_items WHERE id=?').get(id).document);f.sql.prepare('UPDATE work_items SET document=? WHERE id=?').run(JSON.stringify({...doc,title:packet.title}),id);
+  if(status!=='needs_packet')assert.equal((await f.api('production-reviews/prepare',{itemId:id,expectedVersion:0,packet})).status,200);
+  const action={changes_requested:'changes',approved:'approve',declined:'decline'}[status];if(action)assert.equal((await f.api('production-reviews/decide',{itemId:id,expectedVersion:1,action,note:'Saved exact owner disposition.'},owner)).status,200);
+  if(status==='source_changed'){f.sql.prepare('INSERT INTO work_snapshots VALUES(?,?,?,?)').run(id,'changed-source',JSON.stringify({text:`Changed source for ${packet.productionReviewHead}`,complete:true}),now);f.sql.prepare('UPDATE work_items SET snapshot_revision=? WHERE id=?').run('changed-source',id);}
+  if(status==='production_recorded')f.sql.prepare('INSERT INTO work_receipts VALUES(?,?,?,?,?,?,?,?)').run('production-done',id,packet.productionReviewHead,'production_verified','https://example.com/production','Previously verified production execution.',now,now);
+ }
+ await f.start();await f.stage();const state=(await f.api('operating-cycles/cycle-one')).body;assert.deepEqual(state.productionReviews.map(r=>r.status).sort(),[...statuses].sort());
+ const evidence={summary:'Saved source outcomes checked. Open decisions remain visible.',checkedAt:now,workflows:requiredOperatingWorkflows.map(workflow=>({workflow,scope:'Core and Local',outcome:'preserved',whatChanged:'Saved native evidence retained.',evidence:[{reference:'https://example.com/source',fact:'The saved outcome was checked.',observedAt:now}],blocker:null,nextAction:'Continue the assigned work.'}))};
+ const rendered=spawnSync('python3.12',['-B','-c','import json,sys; import cycle_runner; data=json.load(sys.stdin); print(cycle_runner.render(data["evidence"],data["reviews"]),end="")'],{cwd:new URL('./scripts/captain/',import.meta.url),input:JSON.stringify({evidence,reviews:state.productionReviews}),encoding:'utf8'});assert.equal(rendered.status,0,rendered.stderr||String(rendered.error));const markdown=rendered.stdout;
+ const required=state.productionReviews.filter(r=>r.needsOwnerDecision);assert.equal(required.length,4);for(const row of required)assert.ok(markdown.includes(`[Full decision record](https://dashboard.jobhackai.io/#review-${row.itemId}).`));for(const row of state.productionReviews.filter(r=>!r.needsOwnerDecision))assert.ok(!markdown.includes(row.itemId));
+ const before={receipts:f.sql.prepare('SELECT * FROM work_receipts').all(),decisions:f.sql.prepare('SELECT * FROM production_review_decisions').all()};const result=await f.report({markdown,sourceEvidence:evidence});assert.equal(result.status,200,JSON.stringify(result.body));assert.equal(result.body.cycle.state,'awaiting_delivery');assert.equal(result.body.currentReport.markdown,markdown);assert.equal(result.body.deliveryObservation,null);
+ for(const row of required){const omitted=await f.report({markdown:markdown.replaceAll(row.itemId,`${row.itemId}-longer`),sourceEvidence:evidence});assert.equal(omitted.status,400);assert.ok(omitted.body.error.includes(`omits production review ${row.itemId}.`));}
+ assert.equal((await f.api('operating-cycles/cycle-one')).body.currentReport.reportRevision,1);assert.deepEqual(f.sql.prepare('SELECT * FROM work_receipts').all(),before.receipts);assert.deepEqual(f.sql.prepare('SELECT * FROM production_review_decisions').all(),before.decisions);
 });
