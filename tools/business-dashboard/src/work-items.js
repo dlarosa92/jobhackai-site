@@ -1,3 +1,4 @@
+import {productionReviewState} from './operating-handoff.js';
 import { digest, OWNER } from './outreach-policy.js';
 import { workflowStatus, workflowPolicyOverrides, verifyRunWrite, recordRunWrite } from './workflow.js';
 import { saveReceipt, applyReceipts } from './work-receipts.js';
@@ -205,7 +206,11 @@ export async function workRecords(db, base, now=new Date(),workflowPolicies) {
       complete.add(item.id);advanced=true;
     }
   }}
+  const production=await productionReviewState(db);
   for(const item of items){
+    item.productionReview=production.productionReviews.find(r=>r.itemId===item.id)||null;
+    const productionNext={approved:'Owner approved this production candidate. Team must verify release prerequisites before release.',declined:'Owner declined this production candidate. Keep this candidate unreleased.',needs_packet:'Team must prepare the exact production review packet.',source_changed:'Team must verify the changed source and refresh the production review packet.',changes_requested:'Team must address the owner requested changes and prepare a revised production review packet.'}[item.productionReview?.status];
+    if(productionNext)item.nextAction=productionNext;
     item.unfinishedDependencies=item.dependencies.filter(id=>!complete.has(id));
     item.canApprove=!item.receipts?.length && !!item.workId && !item.handoff && !['outreach','gmail','directory'].includes(item.source) && !!item.snapshot && item.fresh && item.preparation==='ready' && item.nativeState==='draft' && !item.unfinishedDependencies.length && item.decision?.action!=='approve' && !['changes','decline'].includes(item.decision?.action);
     item.boardLane=boardLane(item);
@@ -215,7 +220,7 @@ export async function workRecords(db, base, now=new Date(),workflowPolicies) {
   // Topological order within the backlog; dependencies remain before their dependents.
   const ordered=[],seen=new Set(),visiting=new Set();const byId=new Map(items.map(i=>[i.id,i]));
   const visit=item=>{if(seen.has(item.id)||visiting.has(item.id))return;visiting.add(item.id);for(const id of item.dependencies)if(byId.has(id))visit(byId.get(id));visiting.delete(item.id);seen.add(item.id);ordered.push(item);};items.forEach(visit);
-  return {...base,items:ordered,sources:freshness,workflow,progress:{trackedSince:movement.results.map(m=>m.tracked_since).sort()[0]||null},coordination:runs.results.map(r=>({...r,document:parse(r.document)}))};
+  return {...base,...production,items:ordered,sources:freshness,workflow,progress:{trackedSince:movement.results.map(m=>m.tracked_since).sort()[0]||null},coordination:runs.results.map(r=>({...r,document:parse(r.document)}))};
 }
 function completedWork(item) {
   return ['sent','published','closed','handled'].includes(item.state) ||
@@ -223,6 +228,8 @@ function completedWork(item) {
       !item.blocker && !item.staleSource && (!item.sourceHealth || item.sourceHealth.status==='current') && !item.unfinishedDependencies?.length);
 }
 export function boardLane(item) {
+  if(item.productionReview?.status==='pending')return 'ready';
+  if(item.productionReview?.status==='declined')return 'completed';
   if(item.staleSource)return 'blocked';
   if(['sending','uncertain'].includes(item.deliveryState)||item.feedback?.action==='changes'||(item.source==='outreach'&&item.issues?.length&&item.feedback?.action!=='decline'))return 'blocked';
   if(completedWork(item)||item.decision?.action==='decline')return 'completed';
@@ -328,9 +335,18 @@ export async function workApi(request,env,identity,loadBoard) {
       if(!['hourly','daily','weekly','lesson'].includes(input.cadence))fail('Invalid cadence.');
       const document={assessments:list(input.assessments,3),worked:text(input.worked||'',6000,false),failed:text(input.failed||'',6000,false),adjustments:text(input.adjustments),evidence:list(input.evidence).map(url)};
       if(['daily','weekly'].includes(input.cadence)&&(!departments.every(d=>document.assessments.some(a=>a.department===d&&typeof a.summary==='string'&&a.summary.trim()))||document.assessments.length!==3))fail('All three department assessments are required.');
-      const id=key(input.id),period=text(input.period,100);
+      const id=key(input.id),period=text(input.period,100),cycle=run?parse(run.baseline):null;
+      if(cycle?.operatingCycleId&&input.cadence==='daily'&&period!==cycle.coordinationPeriod)fail('Daily assessment must use this cycle stage logical Eastern date.',409);
       const result=await db.prepare('INSERT INTO coordination_runs(id,cadence,period,document,created_at) VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING').bind(id,input.cadence,period,JSON.stringify(document),now).run();
-      if(!result.meta?.changes){const old=await db.prepare('SELECT document FROM coordination_runs WHERE cadence=? AND period=?').bind(input.cadence,period).first();if(old?.document!==JSON.stringify(document))fail('This coordination period already has a different record.',409);}
+      if(!result.meta?.changes){const old=await db.prepare('SELECT id,document,created_at FROM coordination_runs WHERE cadence=? AND period=?').bind(input.cadence,period).first();if(old?.document!==JSON.stringify(document))fail('This coordination period already has a different record.',409);
+        // Explicitly re-read the exact existing daily artifact after an interrupted finish or a manual check.
+        // Preserve its one logical daily identity and source time; this is checked evidence, never new output.
+        if(cycle?.operatingCycleId&&input.cadence==='daily'){
+          if(id!==old.id)fail('Revalidate the exact saved daily assessment ID.',409);
+          const prior=await db.prepare("SELECT 1 AS found FROM workflow_run_writes WHERE run_id=? AND kind='coordination' AND reference=?").bind(run.id,id).first();
+          if(!prior)await recordRunWrite(db,run,'coordination',id,1,{cadence:input.cadence,period,revalidated:true,originalCreatedAt:old.created_at},now);
+        }
+      }
       else await recordRunWrite(db,run,'coordination',id,1,{cadence:input.cadence,period},now);
       return reply({saved:true});
     }

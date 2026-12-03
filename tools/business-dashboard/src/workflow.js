@@ -1,3 +1,4 @@
+import {monthlyReportStatus} from './monthly-report-status.js';
 import { businessHoursElapsed, monthlyReportPeriod } from './operating-policy.js';
 import {notificationsEnabled,urgentStatements,notificationStatus,flushOwnerNotifications} from './owner-notifications.js';
 // Receipts and deadlines are separate from source freshness and external release authority.
@@ -52,6 +53,8 @@ const parse = value => value ? JSON.parse(value) : null;
 function fail(message, status=400) { throw Object.assign(new Error(message), {status}); }
 function text(value,max=4000) { if(typeof value!=='string'||!value.trim()||value.length>max)fail('A bounded, nonempty explanation is required.');return value; }
 function key(value) { if(typeof value!=='string'||!/^[a-z0-9][a-z0-9_-]{0,127}$/.test(value))fail('Invalid reference.');return value; }
+// Cycle identities share the operating API format, including bootstrap's UTC T/Z markers.
+function cycleKey(value) { if(typeof value!=='string'||!/^[a-zA-Z0-9][a-zA-Z0-9_:.-]{0,159}$/.test(value))fail('Invalid operating cycle reference.');return value; }
 function future(value,now) { const time=Date.parse(value);if(!Number.isFinite(time)||time<=Date.parse(now)||time>Date.parse(now)+7*86400000)fail('A next checkpoint within seven days is required.');return new Date(time).toISOString(); }
 function evidence(input) {
   if(!Array.isArray(input)||!input.length||input.length>30)fail('Independent source evidence is required.');
@@ -67,10 +70,15 @@ async function readBody(request) {
 const actor = identity => identity.id || (identity.role==='owner'?'owner':'unknown');
 function canRun(identity,workflow) { return Object.hasOwn(policies,workflow)&&(identity.role==='owner'||identity.capabilities?.includes(policies[workflow])); }
 function preparationWork(board) {
-  return board.items.filter(i=>i.workId&&['up_next','in_progress','ready','blocked'].includes(i.preparation)&&
-    !(i.preparation==='blocked'&&i.blocker?.trim())&&
-    i.boardLane!=='ready'&&!i.handoff&&!i.unfinishedDependencies?.length&&
-    !['sent','published','closed','scheduled'].includes(i.nativeState)&&!['approve','decline'].includes(i.decision?.action));
+  return board.items.filter(i=>{
+    if(!i.workId||i.unfinishedDependencies?.length||['sent','published','closed','scheduled'].includes(i.nativeState))return false;
+    if(i.productionReview?.status==='declined')return false;
+    // Accepted QA has a separate preparation task; old draft approval is not production readiness.
+    if(['needs_packet','source_changed','changes_requested'].includes(i.productionReview?.status))
+      return !i.productionReview.productionRecorded&&!i.blocker?.trim();
+    return ['up_next','in_progress','ready','blocked'].includes(i.preparation)&&
+      !(i.preparation==='blocked'&&i.blocker?.trim())&&i.boardLane!=='ready'&&!i.handoff&&!['approve','decline'].includes(i.decision?.action);
+  });
 }
 function preparationQueue(board) {
   const items=preparationWork(board);
@@ -86,28 +94,43 @@ async function baseline(db) {
   ]);
   return {items:items.results,sources:sources.results,handoffs:handoffs.results,coordination:runs.results.map(r=>r.id)};
 }
-function periodFor(workflow,now,policy) {
+export function periodFor(workflow,now,policy) {
   if (workflow!=='coordination' && policy?.dailySlots) return `slot:${expectedWorkflowSlot({...policy,graceMinutes:0},new Date(now)).expectedSlotAt}`;
   if(workflow==='reconciliation')return `${now.slice(0,14)}${Number(now.slice(14,16))<30?'00':'30'}`;
   return workflow==='coordination'?new Intl.DateTimeFormat('en-CA',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(now)):now.slice(0,13);
 }
 async function retirementPreflight(db,overrides) {
   if(overrides.preparation?.mode!=='retired')return;
-  const open=await db.prepare("SELECT 1 AS found FROM work_handoffs h JOIN work_items w ON w.id=h.item_id WHERE h.status IN ('pending','claimed','blocked') AND w.native_state NOT IN ('sent','published','closed','scheduled') LIMIT 1").first();
+  const open=await db.prepare("SELECT 1 AS found FROM work_handoffs h JOIN work_items w ON w.id=h.item_id WHERE h.status IN ('pending','claimed','blocked') AND w.native_state NOT IN ('sent','published','closed','scheduled') AND NOT EXISTS(SELECT 1 FROM work_receipts r WHERE r.item_id=w.id AND r.stage='qa_verified') LIMIT 1").first();
   if(open)fail('Preparation cannot be retired while actionable owner handoffs remain. Keep it paused or active until the handoffs are resolved through their existing owner.',500);
 }
 async function start(db,input,identity,now,overrides={}) {
   if(!canRun(identity,input.workflow))fail('Workflow capability required.',403);
   if(input.workflow==='preparation')await retirementPreflight(db,overrides);
   if(overrides[input.workflow]&&overrides[input.workflow].mode!=='active')fail('This workflow is paused or retired. Follow its recorded replacement instead of restarting it.',409);
-  const workflow=input.workflow,period=periodFor(workflow,now,overrides[workflow]);
-  let old=await db.prepare('SELECT id,actor,status,lease_until FROM workflow_runs WHERE workflow=? AND period=?').bind(workflow,period).first();
+  const workflow=input.workflow;let cycle=null;
+  if(input.cycleId){cycle=await db.prepare('SELECT * FROM operating_cycles WHERE id=?').bind(cycleKey(input.cycleId)).first();if(!cycle||cycle.created_by!==actor(identity)||cycle.state!=='running'||!parse(cycle.required_stages).some(s=>s.workflow===workflow))fail('Workflow is not assigned to this operating cycle.',409);}
+  const logicalPeriod=cycle?parse(cycle.required_stages).find(s=>s.workflow===workflow).period:periodFor(workflow,now,overrides[workflow]);let period=logicalPeriod,retryOf=null;
+  if(input.retryOf!==undefined){key(input.retryOf);if(!cycle)fail('Explicit stage retry requires its persisted operating cycle.',409);}
+  let old=cycle?await db.prepare("SELECT id,actor,status,lease_until,baseline,period FROM workflow_runs WHERE workflow=? AND json_extract(baseline,'$.operatingCycleId')=? ORDER BY rowid DESC LIMIT 1").bind(workflow,cycle.id).first():await db.prepare('SELECT id,actor,status,lease_until,baseline,period FROM workflow_runs WHERE workflow=? AND period=?').bind(workflow,period).first();
   // Preserve an hourly receipt created before the cadence change in its actual half-hour slot.
-  if(!old&&workflow==='reconciliation'&&!overrides[workflow]?.dailySlots)old=await db.prepare(`SELECT id,actor,status,lease_until FROM workflow_runs
+  if(!cycle&&!old&&workflow==='reconciliation'&&!overrides[workflow]?.dailySlots)old=await db.prepare(`SELECT id,actor,status,lease_until FROM workflow_runs
     WHERE workflow=? AND period=? AND started_at>=? AND started_at<?`)
     .bind(workflow,now.slice(0,13),`${period}:00.000Z`,new Date(Date.parse(`${period}:00.000Z`)+30*60000).toISOString()).first();
-  if(old){if(old.actor!==actor(identity))fail('This period is owned by another executor.',409);return {...old,reused:true};}
-  const id=crypto.randomUUID(),lease=new Date(Date.parse(now)+60*60000).toISOString(),before=await baseline(db);
+  if(old){
+    if(cycle&&parse(old.baseline)?.operatingCycleId!==cycle.id)fail('Existing period belongs to a different assignment.',409);
+    if(old.actor!==actor(identity))fail('This period is owned by another executor.',409);
+    const reused=()=>{const {baseline:storedBaseline,...saved}=old;return {...saved,...(parse(storedBaseline)?.coordinationPeriod?{coordinationPeriod:parse(storedBaseline).coordinationPeriod}:{}),reused:true};};
+    if(input.retryOf===undefined)return reused();
+    if(old.id!==input.retryOf){if(parse(old.baseline)?.retryOf===input.retryOf)return reused();fail('Retry must reference the latest exact operating attempt.',409);}
+    if(old.status!=='running'||old.lease_until>now)fail('Only an expired inspected running stage can be retried.',409);
+    const recovery=await db.prepare('SELECT * FROM workflow_recoveries WHERE run_id=?').bind(old.id).first();
+    if(!recovery||!['no_external_action','verified_side_effects'].includes(recovery.resolution))fail('Inspect actual side effects and acknowledge exact native recovery before retrying.',409);
+    const binding=await db.prepare('SELECT run_id FROM operating_stage_bindings WHERE cycle_id=? AND workflow=? ORDER BY rowid DESC LIMIT 1').bind(cycle.id,workflow).first();
+    if(binding?.run_id!==old.id)fail('Bind the original started attempt before retrying it.',409);
+    retryOf=old.id;period=`${logicalPeriod}:retry:${old.id}`;
+  }else if(input.retryOf!==undefined)fail('No owned operating attempt exists to retry.',409);
+  const id=crypto.randomUUID(),lease=new Date(Date.parse(now)+60*60000).toISOString(),before=await baseline(db);if(cycle){before.operatingCycleId=cycle.id;if(retryOf)before.retryOf=retryOf;if(workflow==='coordination')before.coordinationPeriod=periodFor('coordination',cycle.scheduled_slot);}
   // Check and insert atomically: a slow previous check must not overlap the next slot.
   const result=await db.prepare(`INSERT INTO workflow_runs(id,workflow,period,actor,started_at,lease_until,baseline)
     SELECT ?,?,?,?,?,?,? WHERE NOT EXISTS(
@@ -115,7 +138,7 @@ async function start(db,input,identity,now,overrides={}) {
     ) ON CONFLICT DO NOTHING`)
     .bind(id,workflow,period,actor(identity),now,lease,JSON.stringify(before),workflow,now).run();
   if(!result.meta?.changes)fail('Another run already owns this period or this workflow is still running. Read workflow status and wait for the next scheduled check.',409);
-  return {id,workflow,period,status:'running',startedAt:now,leaseUntil:lease};
+  return {id,workflow,period,...(retryOf?{retryOf}:{}),...(before.coordinationPeriod?{coordinationPeriod:before.coordinationPeriod}:{}),status:'running',startedAt:now,leaseUntil:lease};
 }
 async function activeRun(db,id,identity,now) {
   const run=await db.prepare('SELECT * FROM workflow_runs WHERE id=?').bind(key(id)).first();
@@ -180,9 +203,9 @@ async function finish(db,input,identity,now,loadBoard,env) {
   result.checkedSources=latestSources.filter(w=>w.result.checked&&w.result.status==='current').map(w=>w.reference);
   if(run.workflow==='reconciliation')result.coverage=sourceCoverage(writes);
   result.checkedItems=refs('item',r=>r.checked);
-  result.coordination=refs('coordination',r=>r.cadence==='daily'&&r.period===run.period);
+  result.coordination=refs('coordination',r=>r.cadence==='daily'&&r.period===(parse(run.baseline)?.coordinationPeriod||run.period));
   result.completedHandoffs=(await db.prepare("SELECT decision_id FROM work_handoffs WHERE claimed_by=? AND status='completed' AND updated_at>=?").bind(run.id,run.started_at).all()).results.map(h=>h.decision_id);
-  const handoffs=(await db.prepare("SELECT h.* FROM work_handoffs h JOIN work_items w ON w.id=h.item_id WHERE h.status IN ('pending','claimed','blocked') AND w.native_state NOT IN ('sent','published','closed','scheduled')").all()).results;
+  const handoffs=(await db.prepare("SELECT h.* FROM work_handoffs h JOIN work_items w ON w.id=h.item_id WHERE h.status IN ('pending','claimed','blocked') AND w.native_state NOT IN ('sent','published','closed','scheduled') AND NOT EXISTS(SELECT 1 FROM work_receipts r WHERE r.item_id=w.id AND r.stage='qa_verified')").all()).results;
   if(input.outcome==='advanced'&&!result.advancedItems.length&&!result.completedHandoffs.length)fail('No saved work changed. A run cannot claim advancement without an artifact.');
   if(run.workflow!=='coordination'&&['advanced','checked'].includes(input.outcome)&&!result.checkedSources.length&&!result.checkedItems.length)fail('Record fresh source or item checks owned by this run before reporting success.');
   if(run.workflow==='reconciliation'&&['advanced','checked'].includes(input.outcome)&&!result.coverage.complete)fail(`Reconciliation source coverage is incomplete. Missing: ${result.coverage.missing.join(', ')||'none'}. Unsuccessful: ${result.coverage.unsuccessful.join(', ')||'none'}. Record fresh source-health observations owned by this run or finish blocked/failed with the actual obstacle.`);
@@ -208,9 +231,10 @@ async function handoff(db,input,identity,now) {
   if(run.workflow!=='preparation')fail('The preparation owner handles decision follow-up.',403);
   const row=await db.prepare('SELECT * FROM work_handoffs WHERE decision_id=?').bind(key(input.decisionId)).first();
   if(!row||row.version!==input.expectedVersion||!openStates.includes(row.status))fail('Handoff changed. Reload it.',409);
+  if(await db.prepare("SELECT 1 AS found FROM work_receipts WHERE item_id=? AND stage='qa_verified'").bind(row.item_id).first())fail('This draft handoff is historical after accepted QA. Use its separate production review.',409);
   if(input.action==='claim'){
     if(row.status==='claimed'&&row.lease_until>now&&row.claimed_by!==run.id)fail('Another run holds this handoff.',409);
-    const saved=await db.prepare("UPDATE work_handoffs SET status='claimed',version=version+1,claimed_by=?,lease_until=?,updated_at=? WHERE decision_id=? AND version=?")
+    const saved=await db.prepare("UPDATE work_handoffs SET status='claimed',version=version+1,claimed_by=?,lease_until=?,updated_at=? WHERE decision_id=? AND version=? AND NOT EXISTS(SELECT 1 FROM work_receipts r WHERE r.item_id=work_handoffs.item_id AND r.stage='qa_verified')")
       .bind(run.id,run.lease_until,now,row.decision_id,row.version).run();
     if(!saved.meta?.changes)fail('Handoff changed.',409);
   } else {
@@ -231,7 +255,7 @@ async function handoff(db,input,identity,now) {
       result.resolution=input.resolution;result.snapshotRevision=item.snapshot_revision;status='completed';
     } else fail('Invalid handoff operation.');
     const saved=await db.prepare(`UPDATE work_handoffs SET status=?,version=version+1,result=?,next_check_at=?,lease_until=NULL,updated_at=?
-      WHERE decision_id=? AND version=? AND claimed_by=? AND (? IS NULL OR EXISTS(SELECT 1 FROM work_items WHERE id=work_handoffs.item_id AND version=?))`)
+      WHERE decision_id=? AND version=? AND claimed_by=? AND NOT EXISTS(SELECT 1 FROM work_receipts r WHERE r.item_id=work_handoffs.item_id AND r.stage='qa_verified') AND (? IS NULL OR EXISTS(SELECT 1 FROM work_items WHERE id=work_handoffs.item_id AND version=?))`)
       .bind(status,JSON.stringify(result),next,now,row.decision_id,row.version,run.id,itemVersion,itemVersion).run();
     if(!saved.meta?.changes)fail('Handoff changed.',409);
   }
@@ -246,8 +270,8 @@ export async function workflowStatus(db,now=new Date(),overrides={}) {
   const stamp=now.toISOString();
   const [specs,runs,handoffs,alerts,health,unfinished,recoveryCandidates]=await Promise.all([
     db.prepare('SELECT * FROM workflow_policies ORDER BY id').all(),
-    db.prepare(`SELECT workflow_runs.*,(SELECT json_object('actor',actor,'resolution',resolution,'summary',summary,'evidence',json(evidence),'recordedAt',recorded_at) FROM workflow_recoveries WHERE run_id=workflow_runs.id) AS recovery FROM workflow_runs WHERE id IN (SELECT id FROM (SELECT id,ROW_NUMBER() OVER(PARTITION BY workflow ORDER BY started_at DESC) AS n FROM workflow_runs) WHERE n<=8) ORDER BY started_at DESC`).all(),
-    db.prepare("SELECT h.*,w.document FROM work_handoffs h JOIN work_items w ON w.id=h.item_id WHERE h.status IN ('pending','claimed','blocked') AND w.native_state NOT IN ('sent','published','closed','scheduled') ORDER BY h.due_at").all(),
+    db.prepare(`SELECT workflow_runs.*,(SELECT json_object('actor',actor,'resolution',resolution,'summary',summary,'evidence',json(evidence),'recordedAt',recorded_at) FROM workflow_recoveries WHERE run_id=workflow_runs.id) AS recovery FROM workflow_runs WHERE id IN (SELECT id FROM (SELECT id,ROW_NUMBER() OVER(PARTITION BY workflow ORDER BY started_at DESC) AS n FROM workflow_runs) WHERE n<=8) OR id IN (SELECT id FROM (SELECT id,ROW_NUMBER() OVER(PARTITION BY workflow ORDER BY started_at DESC) AS n FROM workflow_runs WHERE period NOT LIKE 'manual:%') WHERE n<=8) ORDER BY started_at DESC`).all(),
+    db.prepare("SELECT h.*,w.document FROM work_handoffs h JOIN work_items w ON w.id=h.item_id WHERE h.status IN ('pending','claimed','blocked') AND w.native_state NOT IN ('sent','published','closed','scheduled') AND NOT EXISTS(SELECT 1 FROM work_receipts r WHERE r.item_id=w.id AND r.stage='qa_verified') ORDER BY h.due_at").all(),
     db.prepare('SELECT * FROM workflow_alerts WHERE resolved_at IS NULL ORDER BY first_seen_at').all(),
     db.prepare('SELECT source,status,checked_at FROM source_health').all(),
     db.prepare("SELECT workflow,COUNT(*) AS count,SUM(CASE WHEN lease_until<=? THEN 1 ELSE 0 END) AS stalled,MIN(started_at) AS oldest FROM workflow_runs WHERE status='running' AND NOT EXISTS(SELECT 1 FROM workflow_recoveries WHERE run_id=workflow_runs.id) GROUP BY workflow").bind(stamp).all(),
@@ -257,7 +281,9 @@ export async function workflowStatus(db,now=new Date(),overrides={}) {
     const override=overrides[savedSpec.id],spec={...savedSpec,max_age_minutes:override?.maxAgeMinutes??savedSpec.max_age_minutes};
     const schedule=expectedWorkflowSlot(override,now);
     const run=runs.results.find(r=>r.workflow===spec.id),result=parse(run?.result);
-    const lastFinished=runs.results.find(r=>r.workflow===spec.id&&['advanced','checked'].includes(r.status)&&(spec.id!=='reconciliation'||completeReconciliation(parse(r.result))));
+    const dueCoordinationPeriod=spec.id==='coordination'&&schedule?.expectedSlotAt?periodFor('coordination',schedule.expectedSlotAt):null;
+    const lastFinished=runs.results.find(r=>r.workflow===spec.id&&!r.period.startsWith('manual:')&&['advanced','checked'].includes(r.status)&&(spec.id!=='reconciliation'||completeReconciliation(parse(r.result)))&&
+      (!dueCoordinationPeriod||(parse(r.baseline)?.coordinationPeriod||r.period)===dueCoordinationPeriod));
     // Keep immutable run history, but a subsequent audit failure supersedes its health claim.
     const disputedSources=spec.id==='reconciliation'&&run?health.results.filter(h=>reconciliationSources.includes(h.source)&&h.status!=='current'&&h.checked_at>=run.started_at).map(h=>h.source):[];
     let status='waiting';
@@ -273,13 +299,13 @@ export async function workflowStatus(db,now=new Date(),overrides={}) {
     if(override&&override.mode!=='active'&&!['running','stalled'].includes(status))status=override.mode;
     const retirementConflict=spec.id==='preparation'&&override?.mode==='retired'&&handoffs.results.length>0;
     if(retirementConflict)status='retirement_conflict';
-    return {...spec,status,mode:override?.mode||'active',policyReason:override?.reason||null,scheduleLabel:override?.scheduleLabel||defaultScheduleLabels[spec.id],schedule,outstandingAttempts:outstanding?{count:outstanding.count,stalled:outstanding.stalled,oldestStartedAt:outstanding.oldest}:null,disputedSources,requiredSources:spec.id==='reconciliation'?reconciliationSources:[],lastRun:run?{id:run.id,status:run.status,startedAt:run.started_at,finishedAt:run.finished_at,result,recovery:parse(run.recovery)}:null,lastSuccessAt:lastFinished?.finished_at||null};
+    return {...spec,scope:'workflow_stage_only',ownerUpdateCompletion:'See operating cycle delivery state',status,mode:override?.mode||'active',policyReason:override?.reason||null,scheduleLabel:override?.scheduleLabel||defaultScheduleLabels[spec.id],schedule,outstandingAttempts:outstanding?{count:outstanding.count,stalled:outstanding.stalled,oldestStartedAt:outstanding.oldest}:null,disputedSources,requiredSources:spec.id==='reconciliation'?reconciliationSources:[],lastRun:run?{id:run.id,status:run.status,startedAt:run.started_at,finishedAt:run.finished_at,result,recovery:parse(run.recovery)}:null,lastSuccessAt:lastFinished?.finished_at||null};
   });
   const jobs=handoffs.results.map(h=>{const {document,...rest}=h;return {...rest,title:parse(document).title,nextAction:handoffNextAction(h),overdue:(h.status==='blocked'?h.next_check_at:h.due_at)<=stamp};});
   // Derive immediately on reads as well as persisting on cron; a late cron cannot make stale work green.
   const active=[...workflows.filter(w=>['missing','stalled','failed','blocked','overdue','incomplete','retirement_conflict'].includes(w.status)).map(w=>({id:`workflow-${w.id}`,immediate:!!w.lastRun?.result?.escalation,detail:`${w.label}: ${w.status}. ${w.status==='retirement_conflict'?'Actionable owner handoffs require preparation. Restore its reviewed active executor and policy before claiming those handoffs; do not discard them. ':''}${w.outstandingAttempts?.stalled?`${w.outstandingAttempts.stalled} unfinished attempt(s) have expired leases; oldest started ${w.outstandingAttempts.oldestStartedAt}. Inspect side effects before recovery.`:w.status==='missing'&&w.schedule?.expectedSlotAt?`No completed run began at or after the expected ${w.schedule.expectedSlotAt} slot; its ${w.schedule.graceMinutes}-minute grace has elapsed.`:w.disputedSources.length?`Later source checks invalidate the saved success: ${w.disputedSources.join(', ')}.`:w.status==='incomplete'?'The saved run did not verify all required sources.':w.lastRun?.result?.blocker||w.lastRun?.result?.summary||'No completed run receipt within the expected interval.'}`})),
     ...jobs.filter(h=>h.overdue).map(h=>({id:`handoff-${h.decision_id}`,detail:`${h.title}: ${h.department} follow-up is overdue. ${h.nextAction}`}))];
-  return {checkedAt:stamp,workflows,handoffs:jobs,recoveryCandidates:recoveryCandidates.results.slice(0,50),recoveryCandidatesTruncated:recoveryCandidates.results.length>50,monthlyReport:monthlyReportPeriod(now),alerts:active.map(a=>{const firstSeenAt=alerts.results.find(old=>old.id===a.id)?.first_seen_at||stamp;return {...a,firstSeenAt,notificationDue:a.immediate||businessHoursElapsed(firstSeenAt,now.getTime())};})};
+  return {checkedAt:stamp,workflows,handoffs:jobs,recoveryCandidates:recoveryCandidates.results.slice(0,50),recoveryCandidatesTruncated:recoveryCandidates.results.length>50,monthlyReport:await monthlyReportStatus(db,now),alerts:active.map(a=>{const firstSeenAt=alerts.results.find(old=>old.id===a.id)?.first_seen_at||stamp;return {...a,firstSeenAt,notificationDue:a.immediate||businessHoursElapsed(firstSeenAt,now.getTime())};})};
 }
 export async function checkWorkflowDeadlines(env,now=new Date()) {
   const db=env.DASHBOARD_DB,status=await workflowStatus(db,now,workflowPolicyOverrides(env.DASHBOARD_WORKFLOW_POLICIES)),stamp=now.toISOString();
