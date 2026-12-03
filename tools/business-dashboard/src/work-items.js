@@ -1,6 +1,7 @@
 import { digest, OWNER } from './outreach-policy.js';
 import { workflowStatus, workflowPolicyOverrides, verifyRunWrite, recordRunWrite } from './workflow.js';
 import { saveReceipt, applyReceipts } from './work-receipts.js';
+import { saveVerification, applyVerifications } from './work-verifications.js';
 
 export const departments = ['marketing', 'sales', 'product'];
 const idPattern = /^[a-z0-9][a-z0-9_-]{0,127}$/;
@@ -155,15 +156,16 @@ export async function workRecords(db, base, now=new Date(),workflowPolicies) {
     const cached=await db.prepare("SELECT * FROM source_cache WHERE source='directory'").first();
     if(cached)base={...base,items:[...base.items,...parse(cached.payload).map(i=>({...i,staleSource:true}))],directorySource:{...base.directorySource,lastSuccessfulCheckAt:cached.checked_at}};
   }
-  const [rows,snapshots,decisions,health,contributions,runs,movement,receipts]=await Promise.all([
+  const [rows,snapshots,decisions,health,contributions,runs,movement,receipts,verifications]=await Promise.all([
     db.prepare('SELECT * FROM work_items ORDER BY priority,id').all(),
     db.prepare('SELECT s.* FROM work_snapshots s JOIN work_items w ON w.id=s.item_id AND w.snapshot_revision=s.revision').all(),
     db.prepare('SELECT d.* FROM work_decisions d JOIN work_items w ON w.id=d.item_id AND w.snapshot_revision=d.revision ORDER BY d.created_at,d.id').all(),
     db.prepare('SELECT * FROM source_health ORDER BY source').all(),
     db.prepare('SELECT * FROM work_contributions ORDER BY item_id,department').all(),
     db.prepare('SELECT * FROM coordination_runs ORDER BY created_at DESC LIMIT 8').all(),
-    db.prepare("SELECT reference, MIN(recorded_at) AS tracked_since, MAX(CASE WHEN json_extract(result,'$.advanced')=1 THEN recorded_at END) AS moved_at FROM workflow_run_writes WHERE kind='item' AND json_extract(result,'$.progressBasis')='deliverable-v1' GROUP BY reference").all(),
+    db.prepare("SELECT reference, MIN(recorded_at) AS tracked_since, MAX(CASE WHEN json_extract(result,'$.advanced')=1 THEN recorded_at END) AS moved_at FROM workflow_run_writes WHERE kind='item' AND json_extract(result,'$.progressBasis') IN ('deliverable-v1','verification-v1') GROUP BY reference").all(),
     db.prepare('SELECT * FROM work_receipts ORDER BY rowid').all(),
+    db.prepare('SELECT * FROM work_verifications ORDER BY rowid').all(),
   ]);
   const freshness=health.results.map(row=>({...row,status:row.status==='current'&&now.getTime()-Date.parse(row.last_success_at)>row.max_age_minutes*60000?'stale':row.status}));
   const itemMap=new Map(base.items.map(item=>[`${item.source||'campaign'}:${item.source==='outreach'?item.outreachId:item.source==='gmail'?item.id.replace(/^gmail-/,''):item.id}`,item]));
@@ -189,7 +191,7 @@ export async function workRecords(db, base, now=new Date(),workflowPolicies) {
     item.handoff=workflow.handoffs.find(h=>h.item_id===row.id)||null;
     if(item.handoff&&!['sent','published','closed','scheduled'].includes(nativeState))item.nextAction=item.handoff.nextAction;
     if(decision?.action==='approve' && nativeState==='draft')item.state='approved';
-    return applyReceipts(item,receipts.results.filter(r=>r.item_id===row.id));
+    return applyVerifications(applyReceipts(item,receipts.results.filter(r=>r.item_id===row.id)),verifications.results.filter(v=>v.item_id===row.id));
   });
   const items=[...work,...itemMap.values()].map(item=>({...item,
     department:item.department||(['gmail','outreach','directory'].includes(item.source)||/Stan|Email|Outreach/i.test(item.channel)?'sales':'marketing'),
@@ -266,6 +268,7 @@ export async function workApi(request,env,identity,loadBoard) {
     if(request.method!=='POST')return reply({error:'Method not allowed'},405);
     const input=await body(request);
     const run=await verifyRunWrite(db,input,identity,now);
+    if(path==='/api/work-items/verification')return reply(await saveVerification(db,input,now,run));
     if(path==='/api/work-items/receipt'){
       const result=await saveReceipt(db,input,now,run);
       return reply(result);
