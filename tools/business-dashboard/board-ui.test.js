@@ -83,7 +83,7 @@ test('money warnings explain missing verification; test counts stay neutral; Str
  assert.doesNotMatch(text(cards[2]),/Needs attention/);
  assert.match(text(cards[3]),/Includes staff and test interviews/);
  const stripe=view.nodes.get('source-health').children.find(c=>c.attributes['data-disclosure-key']==='Stripe');
- assert.match(text(stripe),/Next: compare the saved payments and current paid accounts with Stripe/);
+ assert.match(text(stripe),/Team: compare the saved payments and current paid accounts with Stripe/);
  assert.doesNotMatch(text(stripe),/Checked|Last attempt|Oct 31/);
  walk(cards[0]).find(n=>n.tag==='a').listeners.click();
  assert.equal(view.nodes.get('data-health').open,true);
@@ -113,7 +113,7 @@ test('background failures explain the next step without creating a fake owner de
  const view=ui();const state=data([]);
  state.workflow={alerts:[{id:'workflow-preparation',detail:'Preparation failed.'}],workflows:[{id:'preparation',status:'failed',lastRun:{result:{summary:'No saved work changed.'}}}]};
  view.render(state);
- assert.equal(view.nodes.get('data-summary').textContent,'Needs attention: 1 background job');
+ assert.equal(view.nodes.get('data-summary').textContent,'Team checks: 1 background job');
  assert.match(text(view.nodes.get('data-brief')),/Prepare work: The last run failed.*Fix the error/s);
  assert.match(text(view.nodes.get('workflow-runs')),/Needs attention.*Fix the error.*No saved work changed/s);
  assert.equal(view.nodes.get('attention-title').textContent,'Nothing ready for your approval');
@@ -321,7 +321,7 @@ test('the source-check panel names missing Marblism coverage even when a run not
  render(state);
  assert.match(text(nodes.get('workflow-runs')),/Every 30 minutes/);
  assert.match(text(nodes.get('workflow-runs')),/Verified in the last run: github/);
- assert.match(text(nodes.get('workflow-runs')),/Still unverified: marblism, campaign, gmail, directory/);
+ assert.match(text(nodes.get('workflow-runs')),/Unverified in that run: marblism, campaign, gmail, directory/);
  assert.doesNotMatch(text(nodes.get('workflow-runs')),/Check completed/);
 });
 
@@ -368,4 +368,52 @@ for(const [status,next] of [['approved','Team must verify approved release prere
  const packet={before:'Original field',after:'Verified field',recommendation:'Review exact candidate',qaCandidate:'a'.repeat(40),productionReviewHead:'b'.repeat(40),sourceCheckedAt:'2026-12-03T12:00:00Z',requestedAt:null,requestTimeBasis:'Original request time unknown',lineage:{summary:'Saved exact adaptation',evidence:[]},evidence:[]};
  const release=item('resolved-production','Product','hold',{workId:'resolved-production',department:'product',nativeState:'draft',boardLane:status==='approved'?'in_progress':'completed',nextAction:'QA checks passed. A separate exact production review and owner decision are still required before release.',receipts:[{stage:'qa_verified',summary:'QA accepted',evidence_url:'https://example.com/qa'}],productionReview:{status,needsOwnerDecision:false,productionRecorded:false,packet,decision:{action:status==='approved'?'approve':'decline',note:'Exact saved owner decision.'}}}),before=JSON.stringify(release),view=ui();view.render(data([release]));
  assert.equal(view.run('nextStep(boardData.items[0])'),next);view.run('openReview(boardData.items[0])');const nextBox=walk(view.nodes.get('review-content')).find(n=>n.className==='review-next');assert.match(text(nextBox),new RegExp(next));assert.doesNotMatch(text(nextBox),/owner decision.*required|Review production change/);assert.equal(view.nodes.get('review-actions').children.length,0);assert.match(text(view.nodes.get('review-content')),/Owner decision:.*Exact saved owner decision/);assert.equal(JSON.stringify(release),before);
+});
+
+test('new native reads supersede an old source-access warning without completing its blocked run',()=>{
+ const view=ui(),state=data([]),old='2026-12-04T05:03:33Z',fresh='2026-12-04T06:35:42Z';
+ const run={id:'reconciliation',status:'blocked',requiredSources:['marblism','campaign'],lastRun:{status:'blocked',finishedAt:old,result:{summary:'Old Marblism sign-in handoff',coverage:{verified:[],missing:[],unsuccessful:['marblism','campaign']}}}};
+ state.workflow={workflows:[run],alerts:[{id:'workflow-reconciliation',detail:'Old Marblism sign-in handoff'}]};
+ state.sources=['marblism','campaign'].map(source=>({source,status:'current',checked_at:fresh,last_success_at:fresh,detail:'Tasks and calendar read, no publishing.'}));
+ view.render(state);
+ assert.match(text(view.nodes.get('workflow-alerts')),/Historical block: newer source reads succeeded.*not a new sign-in request or a completed cycle.*Original alert, retained as history.*Old Marblism/s);
+ assert.match(text(view.nodes.get('workflow-runs')),/Team follow-up.*Unverified in that run.*Historical run notes.*Old Marblism/s);
+ assert.equal(run.lastRun.status,'blocked');
+ assert.equal(view.nodes.get('attention-title').textContent,'Nothing ready for your approval');
+ const before=text(view.nodes.get('source-health'));
+ state.asOf='2026-12-05T08:00:00Z';view.render(state);
+ assert.equal(text(view.nodes.get('source-health')),before,'board fetch time cannot refresh source evidence');
+ assert.match(before,/Last successful source read/);assert.match(before,/Content calendar/);assert.match(before,/Tasks and calendar read, no publishing/);
+});
+
+test('old successes, stale reads and later failures cannot resolve a current source block',()=>{
+ const view=ui(),state=data([]);
+ state.workflow={workflows:[{id:'reconciliation',status:'blocked',lastRun:{status:'blocked',finishedAt:'2026-12-04T06:00:00Z',result:{coverage:{unsuccessful:['marblism']}}}}],alerts:[{id:'workflow-reconciliation',detail:'Cannot read current tasks'}]};
+ const source={source:'marblism',status:'current',checked_at:'2026-12-04T05:00:00Z',last_success_at:'2026-12-04T05:00:00Z'};state.sources=[source];
+ for(const status of ['current','stale','unavailable']){source.status=status;view.render(state);assert.doesNotMatch(text(view.nodes.get('workflow-alerts')),/newer source reads succeeded/);}
+ source.last_success_at='2026-12-04T07:00:00Z';source.checked_at='2026-12-04T08:00:00Z';source.status='unavailable';view.render(state);
+ assert.doesNotMatch(text(view.nodes.get('workflow-alerts')),/newer source reads succeeded/);
+ assert.match(text(view.nodes.get('source-health')),/Last successful source read/);
+ source.status='current';view.render(state);assert.match(text(view.nodes.get('workflow-alerts')),/newer source reads succeeded/);
+ state.workflow.workflows[0].lastRun.finishedAt='2026-12-04T09:00:00Z';view.render(state);assert.doesNotMatch(text(view.nodes.get('workflow-alerts')),/newer source reads succeeded/);
+});
+
+test('partial source recovery retains team checks for the unfinished cycle',()=>{
+ const view=ui(),state=data([]);
+ state.workflow={workflows:[{id:'reconciliation',status:'blocked',lastRun:{status:'blocked',finishedAt:'2026-12-04T06:00:00Z',result:{coverage:{missing:['campaign'],unsuccessful:['marblism']}}}}],alerts:[{id:'workflow-reconciliation',detail:'Two pages unavailable'}]};
+ state.sources=[{source:'marblism',status:'current',checked_at:'2026-12-04T07:00:00Z',last_success_at:'2026-12-04T07:00:00Z'}];view.render(state);
+ assert.match(text(view.nodes.get('workflow-alerts')),/Newer source reads succeeded: marblism\..*verify remaining checks/s);
+ assert.equal(view.nodes.get('data-summary').textContent,'Team checks: 1 background job');
+});
+
+test('a newer connector check does not refresh the daily report or verify customer growth',()=>{
+ const view=ui(),state=data([]);
+ state.analytics={status:'current',report:{checkedAt:'2026-12-04T05:03:24Z',coverage:{internalTrafficExcluded:false,attributionVerified:false},events:[],notes:'Raw events only'}};
+ state.sources=[{source:'analytics',status:'current',checked_at:'2026-12-04T06:40:00Z',last_success_at:'2026-12-04T06:40:00Z',detail:'Six event rows read. Staff classification unverified.'}];view.render(state);
+ const card=name=>text(view.nodes.get('source-health').children.find(c=>c.attributes['data-disclosure-key']===name));
+ assert.match(card('Website analytics'),/Last successful report read.*Team: verify staff exclusions/s);
+ assert.match(card('Analytics connector'),/Up to date.*scoped connector query succeeded.*does not complete measurement acceptance/s);
+ view.run("overviewData={stripe:{status:'unavailable',checkedAt:'2026-12-04T06:35:00Z',detail:'UNAUTHORIZED. Reconnect the app.'}};renderHealth()");
+ assert.match(card('Stripe'),/Needs you: reconnect the existing Stripe connection in Codex/);
+ assert.equal(view.nodes.get('attention-title').textContent,'Nothing ready for your approval');
 });
