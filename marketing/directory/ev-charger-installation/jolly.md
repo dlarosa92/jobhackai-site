@@ -36,7 +36,7 @@ Cincinnati and Northern Kentucky.
 
 **How to get a quote**
 
-Unknown in the checked sources. Ask the provider to confirm in writing.
+For EV charger installation, use the provider service-request form, or call Cincinnati (513) 202-3065 or Northern Kentucky (859) 781-7500. Confirm installation scope and pricing directly.
 
 **Published installation scope**
 
@@ -49,6 +49,8 @@ Unknown in the checked sources. Ask the provider to confirm in writing.
 ## Sources and check dates
 
 -   [Provider service page](https://jollyplumbing.com/electrical/electric-vehicle-charging-station-installation/?utm_source=jobhackai_local&utm_medium=referral&utm_campaign=directory_ev_charger_installation_nky_2026_09&utm_content=jolly_profile_source), checked 2026-10-11
+-   [EV service-request route and contact numbers](https://jollyplumbing.com/electrical/electric-vehicle-charging-station-installation/?utm_source=jobhackai_local&utm_medium=referral&utm_campaign=directory_ev_charger_installation_nky_2026_09&utm_content=jolly_profile_source), checked 2026-12-03
+-   [Service-request form and regional phone numbers](https://jollyplumbing.com/contact/?utm_source=jobhackai_local&utm_medium=referral&utm_campaign=directory_ev_charger_installation_nky_2026_09&utm_content=jolly_profile_source), checked 2026-12-03
 
 [Suggest a correction for review](https://jobhackai.io/directory/get-listed?category=ev-charger-installation)
 
