@@ -432,3 +432,11 @@ test('accepted measurement checks no longer ask the team to repeat completed acc
  state.analytics.report.coverage.internalTrafficExcluded=false;view.render(state);
  assert.match(card('Website analytics'),/Team: verify staff/);
 });
+
+test('current source failures are not described as carried historical blocks',()=>{
+ const view=ui(),state=data([]);
+ state.sources=[{source:'marblism',status:'unavailable',checked_at:'2026-12-04T08:00:00Z',last_success_at:'2026-12-04T06:00:00Z',detail:'Fresh attempt failed: native task page requires sign-in.'}];view.render(state);
+ const card=view.nodes.get('source-health').children.find(c=>c.attributes['data-disclosure-key']==='Marblism');
+ assert.match(text(card),/latest recorded outcome.*scope can differ from the earlier successful read.*Fresh attempt failed/s);
+ assert.doesNotMatch(text(card),/carried-forward block|is historical|Up to date/);
+});
