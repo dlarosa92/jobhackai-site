@@ -440,3 +440,17 @@ test('current source failures are not described as carried historical blocks',()
  assert.match(text(card),/latest recorded outcome.*scope can differ from the earlier successful read.*Fresh attempt failed/s);
  assert.doesNotMatch(text(card),/carried-forward block|is historical|Up to date/);
 });
+
+
+test('later analytics failure cannot inherit passed wording from earlier coverage',()=>{
+ const view=ui(),state=data([]);
+ state.analytics={status:'incomplete',detail:'Latest connector read failed after earlier acceptance.',report:{checkedAt:'2026-12-04T05:03:24Z',coverage:{internalTrafficExcluded:true,attributionVerified:true,purchasesReconciled:true,campaignBreakdownComplete:true,kitActionBreakdownComplete:true},events:[]}};
+ for(const status of ['incomplete','unavailable','failed']){
+  state.analytics.status=status;view.render(state);
+  const card=text(view.nodes.get('source-health').children.find(c=>c.attributes['data-disclosure-key']==='Website analytics'));
+  assert.match(card,/resolve the latest source or measurement check/);
+  assert.match(card,/Latest connector read failed after earlier acceptance/);
+  assert.doesNotMatch(card,/saved report passed measurement checks|All required checks passed/);
+  assert.match(card,/Last successful report read/);
+ }
+});
