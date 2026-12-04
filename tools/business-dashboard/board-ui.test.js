@@ -417,3 +417,18 @@ test('a newer connector check does not refresh the daily report or verify custom
  assert.match(card('Stripe'),/Needs you: reconnect the existing Stripe connection in Codex/);
  assert.equal(view.nodes.get('attention-title').textContent,'Nothing ready for your approval');
 });
+
+test('accepted measurement checks no longer ask the team to repeat completed acceptance',()=>{
+ const view=ui(),state=data([]);
+ state.analytics={status:'current',report:{checkedAt:'2026-12-04T05:03:24Z',coverage:{internalTrafficExcluded:true,attributionVerified:true,purchasesReconciled:true,campaignBreakdownComplete:true,kitActionBreakdownComplete:true},events:[]}};
+ state.sources=[{source:'analytics',status:'current',checked_at:'2026-12-04T06:40:00Z',last_success_at:'2026-12-04T06:40:00Z'}];view.render(state);
+ const card=name=>text(view.nodes.get('source-health').children.find(c=>c.attributes['data-disclosure-key']===name));
+ assert.match(card('Website analytics'),/All required checks passed for this saved report/);
+ assert.doesNotMatch(card('Website analytics'),/Team: verify staff|not fully verified|Finish the checks/);
+ assert.doesNotMatch(card('Analytics connector'),/finish separate attribution/);
+ state.analytics.status='stale';view.render(state);
+ assert.match(card('Website analytics'),/Team: refresh it before relying on current totals/);
+ assert.doesNotMatch(card('Website analytics'),/Team: verify staff/);
+ state.analytics.report.coverage.internalTrafficExcluded=false;view.render(state);
+ assert.match(card('Website analytics'),/Team: verify staff/);
+});
