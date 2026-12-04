@@ -598,3 +598,22 @@ test('recovery of an old attempt cannot hide a newer stalled attempt or rewrite 
  const completed=c.sql.prepare('SELECT * FROM workflow_runs WHERE id=?').get(second.id);
  assert.equal((await c.flow('recover',{...input,id:second.id,expectedActor:completed.actor,expectedStartedAt:completed.started_at,expectedLeaseUntil:completed.lease_until},owner,new Date(later.getTime()+7200000))).status,409);
 });
+
+test('a saved preparation hold survives earlier deployment receipts and stays out of executable work',async()=>{
+ const c=fixture(),id='held-candidate';
+ await c.work('prepare',{id,source:'github',sourceId:'example/repo/pull/1',expectedVersion:0,document:{...doc,department:'product',preparation:'in_progress'}});
+ const receipt={id,expectedVersion:1,eventId:'held-dev',candidate:'exact-old-candidate',stage:'dev_deployed',evidenceUrl:'https://example.com/dev',summary:'Earlier candidate deployed only in development.',occurredAt:c.now.toISOString()};
+ assert.equal((await c.work('receipt',receipt)).status,200);
+ let item=(await c.board()).items.find(i=>i.id===id);
+ const held={...doc,department:'product',preparation:'blocked',blocker:'Earlier candidate superseded; corrected candidate is separate.',nextAction:'Continue the corrected candidate; keep this earlier receipt historical.'};
+ assert.equal((await c.work('prepare',{id,source:'github',sourceId:'example/repo/pull/1',expectedVersion:item.version,document:held})).status,200);
+ item=(await c.board()).items.find(i=>i.id===id);
+ assert.equal(item.preparation,'blocked');assert.equal(item.nextAction,held.nextAction);assert.equal(item.receipts.length,1);assert.equal(item.nativeState,'draft');
+ let response=await workflowApi(new Request('https://dashboard.jobhackai.io/api/workflow'),c.env,machine,c.now,c.board);
+ assert.equal((await response.json()).preparationQueue.eligibleCount,0);
+ const before=c.sql.prepare('SELECT * FROM work_receipts').all();
+ await c.work('prepare',{id,source:'github',sourceId:'example/repo/pull/1',expectedVersion:item.version,document:{...held,preparation:'in_progress',blocker:''}});
+ response=await workflowApi(new Request('https://dashboard.jobhackai.io/api/workflow'),c.env,machine,c.now,c.board);
+ assert.equal((await response.json()).preparationQueue.eligibleCount,1);
+ assert.deepEqual(c.sql.prepare('SELECT * FROM work_receipts').all(),before);
+});

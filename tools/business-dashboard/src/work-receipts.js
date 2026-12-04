@@ -43,6 +43,7 @@ export function applyReceipts(item,receipts) {
   item.receipts=receipts;
   if(!receipts.length)return item;
   const latest=receipts.at(-1);
+  const held=item.preparation==='blocked'&&!!item.blocker?.trim(),heldNextAction=item.nextAction;
   item.priorDecision=item.decision;
   item.decision=null;
   item.handoff=null;
@@ -55,6 +56,6 @@ export function applyReceipts(item,receipts) {
   if(terminal.includes(latest.stage)){
     item.state=item.nativeState=latest.stage==='production_verified'?'closed':latest.stage;
     item.preparation='complete';item.blocker='';item.staleSource=false;item.handoff=null;
-  }else {item.state='hold';item.nativeState='draft';item.preparation='in_progress';}
+  }else {item.state='hold';item.nativeState='draft';item.preparation=held?'blocked':'in_progress';if(held)item.nextAction=heldNextAction;}
   return item;
 }
