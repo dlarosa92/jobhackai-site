@@ -156,6 +156,9 @@ jobs:
       - name: Durable deletion recovery (real SQLite)
         run: node --test app/functions/_lib/__tests__/account-deletion-recovery.test.mjs app/functions/_lib/__tests__/account-deletion-admission.test.mjs app/functions/_lib/__tests__/account-operation-scope.test.mjs app/functions/_lib/__tests__/account-creation-fence.test.mjs app/functions/_lib/__tests__/account-webhook-scope.test.mjs
 
+      - name: User record sync and identity reconciliation (real SQLite)
+        run: node --test app/functions/_lib/__tests__/user-record-sync.test.mjs app/functions/_lib/__tests__/identity-reconcile.test.mjs
+
       - name: Recoverable deletion request, Firebase reconciliation and pending UI
         run: node --test app/functions/_lib/__tests__/account-deletion-process.test.mjs app/functions/_lib/__tests__/account-inactivity-policy.test.mjs app/functions/_lib/__tests__/deletion-execution-reconcile.test.mjs app/functions/_lib/__tests__/account-operation-reconcile.test.mjs
 

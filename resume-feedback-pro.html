@@ -3082,7 +3082,7 @@
         }
       };
 
-      const token = localStorage.getItem('firebase-id-token');
+      const token = await getAuthToken().catch(() => null);
       if (!token) {
         if (callId !== window._rewriteCooldownCallId) return;
         clearExistingInterval();

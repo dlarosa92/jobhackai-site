@@ -26,7 +26,6 @@ function authScript(plan) {
       const data=JSON.stringify({...user,stsTokenManager:{accessToken:'fixture-token',expirationTime:Date.now()+3600000}});
       sessionStorage.setItem('firebase:authUser:fixture:[DEFAULT]',data);
       sessionStorage.setItem('user-authenticated','true'); localStorage.setItem('user-authenticated','true');
-      localStorage.setItem('firebase-id-token','fixture-token');
       localStorage.setItem('creditsByUid:'+user.uid,JSON.stringify({ats_free_lifetime:1}));
     } else { sessionStorage.setItem('user-authenticated','false'); }
     localStorage.setItem('user-plan',plan);

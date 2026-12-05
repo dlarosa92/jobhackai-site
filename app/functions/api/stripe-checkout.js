@@ -240,10 +240,11 @@ export async function onRequest(context) {
     // is persisted. Otherwise checkout depends on webhooks for linkage, making
     // billing state recovery fragile when webhooks are delayed or missed.
     try {
-      // Check if user exists before creating to determine if welcome email should be sent
+      // Check if user exists before creating to determine if welcome email should be sent.
+      // A record the API middleware created during this same request is new too.
       const db = getDb(env);
       const existingUser = db ? await db.prepare('SELECT id FROM users WHERE auth_id = ?').bind(uid).first() : null;
-      const wasNewUser = !existingUser;
+      const wasNewUser = context.data?.userRecordCreated === true || !existingUser;
       
       await getOrCreateUserByAuthId(env, uid, email);
       
