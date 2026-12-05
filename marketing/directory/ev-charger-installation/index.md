@@ -406,7 +406,7 @@ Cincinnati and Northern Kentucky.
 
 **How to get a quote**
 
-Unknown in the checked sources. Ask the provider to confirm in writing.
+For EV charger installation, use the provider service-request form, or call Cincinnati (513) 202-3065 or Northern Kentucky (859) 781-7500. Confirm installation scope and pricing directly.
 
 **Published installation scope**
 
