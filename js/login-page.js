@@ -9,6 +9,7 @@ console.log('🔧 login-page.js VERSION: fix-auth-cache-loop-v1 - ' + new Date()
 import authManager, { waitForAuthReady, AUTH_PENDING } from './firebase-auth.js';
 import { identifyUser } from './analytics.js';
 import { createAuthToolReturn } from './auth-tool-return.js';
+import { holdTermsAcceptance, releaseHeldTermsAcceptance, recordTermsAcceptance, retryPendingTermsAcceptance } from './terms-acceptance.js';
 
 const toolReturn = createAuthToolReturn(window.location);
 function authenticatedDestination() {
@@ -17,6 +18,17 @@ function authenticatedDestination() {
     return toolReturn.carryTo('/verify-email.html');
   }
   return toolReturn.destination();
+}
+
+// signInWithGoogle resolves the same way when the user closes the popup and
+// when it falls back to a full page redirect. Only a redirect keeps the held
+// terms acceptance for the page load that completes the sign in.
+function googleRedirectStarted() {
+  try {
+    return typeof authManager._isGoogleRedirectInProgress === 'function' && authManager._isGoogleRedirectInProgress();
+  } catch (_) {
+    return false;
+  }
 }
 
 function getResolvedStoredAuthFlagValue() {
@@ -342,6 +354,9 @@ document.addEventListener('DOMContentLoaded', async function() {
         }
         
         console.log(`[LOGIN] checkAuth: Authenticated as ${user.email}, redirecting to dashboard`);
+        // A Google redirect sign in completes here: record its held terms
+        // acceptance first. Nothing pending means no request and no delay.
+        await retryPendingTermsAcceptance(user);
         
         // EDGE CASE FIX: Try redirect with error handling
         try {
@@ -435,7 +450,9 @@ document.addEventListener('DOMContentLoaded', async function() {
       console.log('✅ Auth state changed: User authenticated, redirecting to dashboard');
       document.body.style.opacity = '0.7';
       document.body.style.transition = 'opacity 0.3s ease';
-      setTimeout(() => {
+      const pendingTerms = retryPendingTermsAcceptance(user);
+      setTimeout(async () => {
+        await pendingTerms;
         // Final check before redirect
         const finalLogoutIntent = sessionStorage.getItem('logout-intent');
         if (loginInProgress || finalLogoutIntent === '1') {
@@ -477,6 +494,9 @@ document.addEventListener('DOMContentLoaded', async function() {
     const originalText = this.textContent;
     this.textContent = 'Signing in...';
     this.disabled = true;
+    // Continuing past the notice accepts the Terms. Hold that acceptance until
+    // the account is known: a redirect sign in completes on a later page load.
+    holdTermsAcceptance('google.com');
     
     // Fallback redirect timeout - ensures user always gets redirected even if something fails
     let redirected = false;
@@ -496,11 +516,9 @@ document.addEventListener('DOMContentLoaded', async function() {
         redirected = true;
         clearTimeout(fallbackRedirectTimeout);
 
-        // Record Terms acceptance for OAuth (implicit via notice) before redirecting
-        // Fire-and-forget: don't block redirect on slow network calls
-        recordTermsAcceptance().catch(err => {
-          console.warn('Terms acceptance recording failed:', err);
-        });
+        // Record Terms acceptance for OAuth (implicit via notice) before redirecting.
+        // Waits at most 2 s; an unconfirmed acceptance stays pending and is retried.
+        const termsRecorded = recordTermsAcceptance(result.user || authManager.getCurrentUser());
 
         // Route based on selected plan (only if freshly selected from pricing page)
         let storedPlan = null;
@@ -524,7 +542,7 @@ document.addEventListener('DOMContentLoaded', async function() {
         this.textContent = 'Redirecting...';
 
         // Longer delay to ensure auth state is fully persisted
-        await new Promise(resolve => setTimeout(resolve, 500));
+        await Promise.all([termsRecorded, new Promise(resolve => setTimeout(resolve, 500))]);
 
         if (planRequiresPayment(plan)) {
           // Start server-driven checkout; trial requires card
@@ -555,18 +573,21 @@ document.addEventListener('DOMContentLoaded', async function() {
         }
       } else if (result.error) {
         clearTimeout(fallbackRedirectTimeout);
+        releaseHeldTermsAcceptance();
         // Show error (but not if user just closed popup)
         showError(loginError, result.error);
         this.textContent = originalText;
         this.disabled = false;
       } else {
         clearTimeout(fallbackRedirectTimeout);
-        // Silent failure (user closed popup)
+        // Silent failure (user closed popup), unless a redirect sign in started
+        if (!googleRedirectStarted()) releaseHeldTermsAcceptance();
         this.textContent = originalText;
         this.disabled = false;
       }
     } catch (error) {
       clearTimeout(fallbackRedirectTimeout);
+      releaseHeldTermsAcceptance();
       console.error('Google sign-in error:', error);
       showError(loginError, 'An unexpected error occurred. Please try again.');
       this.textContent = originalText;
@@ -603,11 +624,9 @@ document.addEventListener('DOMContentLoaded', async function() {
         redirected = true;
         clearTimeout(fallbackRedirectTimeout);
 
-        // Record Terms acceptance for OAuth (implicit via notice) before redirecting
-        // Fire-and-forget: don't block redirect on slow network calls
-        recordTermsAcceptance().catch(err => {
-          console.warn('Terms acceptance recording failed:', err);
-        });
+        // Record Terms acceptance for OAuth (implicit via notice) before redirecting.
+        // Waits at most 2 s; an unconfirmed acceptance stays pending and is retried.
+        const termsRecorded = recordTermsAcceptance(authManager.getCurrentUser() || result.user);
 
         // Route based on selected plan (only if freshly selected from pricing page)
         let storedPlan = null;
@@ -631,7 +650,7 @@ document.addEventListener('DOMContentLoaded', async function() {
         this.textContent = 'Redirecting...';
 
         // Longer delay to ensure auth state is fully persisted
-        await new Promise(resolve => setTimeout(resolve, 500));
+        await Promise.all([termsRecorded, new Promise(resolve => setTimeout(resolve, 500))]);
 
         if (planRequiresPayment(plan)) {
           // Start server-driven checkout; trial requires card
@@ -805,13 +824,10 @@ document.addEventListener('DOMContentLoaded', async function() {
       const result = await authManager.signUp(email, password, firstName, lastName);
       
       if (result.success) {
-        // Record Terms acceptance before redirecting
-        // Fire-and-forget: don't block redirect on slow network calls
-        recordTermsAcceptance().catch(err => {
-          console.warn('Terms acceptance recording failed:', err);
-        });
-
         const newUser = result.user || authManager.getCurrentUser();
+        // Record Terms acceptance before redirecting. Waits at most 2 s (below);
+        // an unconfirmed acceptance stays pending and verify-email retries it.
+        const termsRecorded = recordTermsAcceptance(newUser);
 
         // Fire GA4 sign_up event + tie GA session to Firebase UID. This is
         // the single most important conversion event for the funnel; gating
@@ -860,6 +876,7 @@ document.addEventListener('DOMContentLoaded', async function() {
             console.warn('Analytics flush before navigate failed (non-blocking):', flushErr);
           }
         }
+        await termsRecorded;
         window.location.href = toolReturn.carryTo(verifyUrl.href);
         return;
       } else {
@@ -1260,33 +1277,6 @@ document.addEventListener('DOMContentLoaded', async function() {
     return hasUppercase && hasLowercase && hasNumber;
   }
 
-  async function recordTermsAcceptance() {
-    try {
-      const user = authManager.getCurrentUser();
-      if (!user) return;
-      const idToken = typeof user.getIdToken === 'function' ? await user.getIdToken(true) : null;
-      if (!idToken) return;
-      const res = await fetch('/api/accept-terms', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${idToken}`
-        },
-        body: JSON.stringify({
-          termsVersion: '1.0',
-          privacyVersion: '2025-12-16'
-        })
-      });
-      if (res.ok) {
-        console.log('✅ Terms acceptance recorded');
-      } else {
-        console.warn('Could not record terms acceptance:', await res.text());
-      }
-    } catch (err) {
-      console.warn('Error recording terms acceptance:', err);
-    }
-  }
-  
   // ===== PASSWORD TOGGLE FUNCTIONALITY =====
   
   // Helper function to toggle password visibility

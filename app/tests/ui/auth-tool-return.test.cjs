@@ -142,12 +142,12 @@ function verificationSenderFixture() {
   `;
 }
 
-async function fixture(t, { query = '?redirect=%2Flinkedin-optimizer.html', existing = false, verified = true, storedPlan = null, returningEmail = false, initialPath = '/login.html', captureEmail = false } = {}) {
+async function fixture(t, { query = '?redirect=%2Flinkedin-optimizer.html', existing = false, verified = true, storedPlan = null, returningEmail = false, initialPath = '/login.html', captureEmail = false, termsStatuses = [], googleOutcome = 'popup' } = {}) {
   const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
   context.setDefaultTimeout(5000);
   t.after(async () => { await context.unrouteAll({ behavior: 'wait' }); await context.close(); });
   const requests = [], errors = [];
-  await context.addInitScript(({ existing, verified, storedPlan, returningEmail }) => {
+  await context.addInitScript(({ existing, verified, storedPlan, returningEmail, googleOutcome }) => {
     // A returning user's remembered email selects Login without clicking the
     // explicit form toggle, which deliberately clears an old plan selection.
     if (returningEmail) {
@@ -165,6 +165,7 @@ async function fixture(t, { query = '?redirect=%2Flinkedin-optimizer.html', exis
     const listeners = new Set();
     function signIn(provider = 'password', emailVerified = verified) {
       user = { uid: 'synthetic-auth-user', email: 'synthetic@example.test', emailVerified, provider,
+        providerData: [{ providerId: provider === 'google' ? 'google.com' : provider }],
         getIdToken: async () => 'synthetic-auth-token', reload: async () => { user.emailVerified = true; } };
       sessionStorage.setItem('__fixture_auth', JSON.stringify({ provider, emailVerified }));
       for (const listener of listeners) listener(user);
@@ -189,12 +190,19 @@ async function fixture(t, { query = '?redirect=%2Flinkedin-optimizer.html', exis
       onAuthStateChange: listener => { listeners.add(listener); return () => listeners.delete(listener); },
       signIn: async () => { recordAuthBoundary('login'); return signIn(); },
       signUp: async () => { recordAuthBoundary('signup'); return signIn('password', false); },
-      signInWithGoogle: async () => signIn('google', true),
+      signInWithGoogle: async () => {
+        // 'redirect' mirrors the SDK fallback: the popup failed and a full page
+        // redirect started, which resolves exactly like a closed popup.
+        if (googleOutcome === 'redirect') sessionStorage.setItem('google-redirect-in-progress', '1');
+        if (googleOutcome !== 'popup') return { success: false, error: null };
+        return signIn('google', true);
+      },
+      _isGoogleRedirectInProgress: () => sessionStorage.getItem('google-redirect-in-progress') === '1',
       signInWithLinkedIn: async () => signIn('linkedin', true),
       sendVerificationEmail: async () => { throw Error('Fixture must never send an email'); }
     };
     window.FirebaseAuthManager = window.__authFixture;
-  }, { existing, verified, storedPlan, returningEmail });
+  }, { existing, verified, storedPlan, returningEmail, googleOutcome });
   await context.route('**/*', async route => {
     const req = route.request(), url = new URL(req.url());
     // No Firebase network request is sent. These SDK boundaries record the
@@ -218,7 +226,10 @@ async function fixture(t, { query = '?redirect=%2Flinkedin-optimizer.html', exis
         return route.fulfill({ json: { ok: true, url: origin + '/fixture-checkout?plan=' + JSON.parse(req.postData()).plan } });
       }
       if (url.pathname === '/api/billing-status') return route.fulfill({ json: { ok: true, status: 'none' } });
-      if (url.pathname === '/api/accept-terms') return route.fulfill({ json: { ok: true } });
+      if (url.pathname === '/api/accept-terms') {
+        const status = termsStatuses.length ? termsStatuses.shift() : 200;
+        return route.fulfill({ status, json: { ok: status === 200 } });
+      }
       return route.fulfill({ status: 404, json: { error: 'Unexpected fixture API request' } });
     }
     if (url.pathname === '/js/firebase-auth.js') {
@@ -227,7 +238,7 @@ async function fixture(t, { query = '?redirect=%2Flinkedin-optimizer.html', exis
     }
     if (url.pathname === '/js/firebase-config.js') return route.fulfill({contentType:'application/javascript',body:'export const firebaseConfig={};'});
     if (url.pathname === '/js/analytics.js') return route.fulfill({ contentType: 'application/javascript', body: 'export function identifyUser(){}' });
-    if (url.pathname.startsWith('/js/') && !['/js/login-page.js', '/js/auth-tool-return.js', '/js/verify-email.js', '/js/auth-action.js'].includes(url.pathname)) {
+    if (url.pathname.startsWith('/js/') && !['/js/login-page.js', '/js/auth-tool-return.js', '/js/terms-acceptance.js', '/js/verify-email.js', '/js/auth-action.js'].includes(url.pathname)) {
       return route.fulfill({ contentType: 'application/javascript', body: '' });
     }
     if (!['/login.html', '/verify-email.html', '/auth/action'].includes(url.pathname) && !/^\/(css|js|assets)\//.test(url.pathname)) {
@@ -339,6 +350,48 @@ test('a restored unverified user verifies before the explicit paid checkout', as
   assert.equal(checkout.length, 1);
   assert.equal(JSON.parse(checkout[0].body).plan, 'monthly');
   assert.equal(checkout[0].authorization, 'Bearer synthetic-auth-token');
+  assert.deepEqual(errors, []);
+});
+
+const PENDING_TERMS_KEY = 'jobhackai:terms-acceptance-pending';
+const pendingTerms = page => page.evaluate(key => localStorage.getItem(key), PENDING_TERMS_KEY);
+
+test('an unconfirmed signup terms acceptance is retried on the verification page', async t => {
+  const { page, requests, errors } = await fixture(t, { query: '?mode=signup&redirect=%2Flinkedin-optimizer.html', termsStatuses: [503] });
+  for (const [id, value] of [['firstName', 'Synthetic'], ['lastName', 'Candidate'], ['signupEmail', 'synthetic@example.test'], ['signupPassword', 'SyntheticPass123']]) {
+    await page.locator('#' + id).fill(value);
+  }
+  await page.locator('#acceptTerms').check();
+  await page.locator('#signupContinueBtn').click();
+  await page.waitForURL('**/verify-email.html?*');
+  await page.waitForFunction(key => !localStorage.getItem(key), PENDING_TERMS_KEY);
+  const terms = requests.filter(r => r.path === '/api/accept-terms');
+  assert.equal(terms.length, 2, 'the failed confirmation is retried once, then cleared');
+  assert.ok(terms.every(r => r.authorization === 'Bearer synthetic-auth-token'));
+  assert.deepEqual(errors, []);
+});
+
+test('a Google redirect sign in records the held terms acceptance when it completes', async t => {
+  const { page, requests, errors } = await fixture(t, { googleOutcome: 'redirect' });
+  await page.locator('#googleSignIn').click();
+  await page.waitForFunction(key => !!localStorage.getItem(key), PENDING_TERMS_KEY);
+  assert.equal(JSON.parse(await pendingTerms(page)).uid, null, 'held until the account is known');
+  assert.equal(requests.length, 0);
+  // The provider returns to the login page with the session established.
+  await page.evaluate(() => sessionStorage.setItem('__fixture_auth', JSON.stringify({ provider: 'google', emailVerified: true })));
+  await page.reload();
+  await page.waitForURL(origin + target);
+  assert.deepEqual(requests.map(r => [r.path, r.authorization]), [['/api/accept-terms', 'Bearer synthetic-auth-token']]);
+  assert.equal(await pendingTerms(page), null);
+  assert.deepEqual(errors, []);
+});
+
+test('a closed Google popup leaves no terms acceptance behind', async t => {
+  const { page, requests, errors } = await fixture(t, { googleOutcome: 'closed' });
+  await page.locator('#googleSignIn').click();
+  await page.waitForFunction(() => !document.getElementById('googleSignIn').disabled);
+  assert.equal(await pendingTerms(page), null);
+  assert.deepEqual(requests, []);
   assert.deepEqual(errors, []);
 });
 

@@ -19,7 +19,7 @@ export async function onRequest(context) {
       return json({ ok: false, error: 'unauthorized' }, 401, origin, env);
     }
 
-    const { uid } = await verifyFirebaseIdToken(token, env.FIREBASE_PROJECT_ID);
+    const { uid, payload } = await verifyFirebaseIdToken(token, env.FIREBASE_PROJECT_ID);
     if (!uid) {
       return json({ ok: false, error: 'unauthorized' }, 401, origin, env);
     }
@@ -28,17 +28,19 @@ export async function onRequest(context) {
     const termsVersion = body.termsVersion || '1.0';
     const privacyVersion = body.privacyVersion || '2025-12-16';
 
+    // Report success only when the acceptance is stored. The client keeps an
+    // unconfirmed acceptance pending and retries it on the next signed in page.
     const db = getDb(env);
     if (!db) {
       console.warn('[ACCEPT-TERMS] D1 binding not available');
-      return json({ ok: true, message: 'Terms acceptance acknowledged (DB unavailable)' }, 200, origin, env);
+      return json({ ok: false, error: 'Terms acceptance could not be recorded' }, 503, origin, env);
     }
 
-    // Ensure user row exists before UPDATE (D1 user records are created on-demand)
-    const d1User = await getOrCreateUserByAuthId(env, uid, null);
+    // Ensure the user row exists before the UPDATE, with the Firebase email.
+    const d1User = await getOrCreateUserByAuthId(env, uid, payload?.email || null);
     if (!d1User) {
       console.warn('[ACCEPT-TERMS] Could not get or create user record');
-      return json({ ok: true, message: 'Terms acceptance acknowledged (DB unavailable)' }, 200, origin, env);
+      return json({ ok: false, error: 'Terms acceptance could not be recorded' }, 503, origin, env);
     }
 
     const now = new Date().toISOString();
@@ -85,7 +87,7 @@ export async function onRequest(context) {
       const msg = String(dbErr?.message || '').toLowerCase();
       if (msg.includes('no such column')) {
         console.warn('[ACCEPT-TERMS] Terms columns not found. Migration 019 may need to be run.');
-        return json({ ok: true, message: 'Terms acceptance acknowledged (DB schema not ready)' }, 200, origin, env);
+        return json({ ok: false, error: 'Terms acceptance could not be recorded' }, 503, origin, env);
       } else {
         console.error('[ACCEPT-TERMS] Database error:', dbErr);
         throw dbErr;

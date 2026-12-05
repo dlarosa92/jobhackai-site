@@ -43,6 +43,114 @@ export function getDb(env) {
   return null;
 }
 
+// Refuse recreation atomically with the insert. A separate tombstone read
+// (including the webhook's early check) can race deletion intent. Both tables
+// are required: missing schema must fail closed. Existing-row mutations still
+// require full request/webhook operation admission. Binds: auth_id, auth_id.
+const USER_CREATION_FENCE = `WHERE NOT EXISTS (
+  SELECT 1 FROM account_deletion_admissions WHERE auth_id = ?
+) AND NOT EXISTS (
+  SELECT 1 FROM deleted_auth_ids WHERE auth_id = ?
+)`;
+
+function hasEmail(value) {
+  return typeof value === 'string' && value.trim() !== '';
+}
+
+async function findUserByAuthId(db, authId) {
+  // First, try with plan column (new schema)
+  try {
+    return await db.prepare(
+      'SELECT id, auth_id, email, plan, created_at, updated_at FROM users WHERE auth_id = ?'
+    ).bind(authId).first();
+  } catch (planError) {
+    // If plan column doesn't exist, try without it (fallback for pre-migration state)
+    if (planError.message && planError.message.includes('no such column: plan')) {
+      console.warn('[DB] Plan column not found, using fallback query. Migration 007 may need to be run.');
+      const existing = await db.prepare(
+        'SELECT id, auth_id, email, created_at, updated_at FROM users WHERE auth_id = ?'
+      ).bind(authId).first();
+      // Add plan property with default value
+      if (existing) {
+        existing.plan = 'free';
+      }
+      return existing;
+    }
+    throw planError;
+  }
+}
+
+// Inserts the user behind the deletion fence. Returns null when nothing was
+// inserted: the fence refused creation, or a concurrent first request already
+// created the row (ON CONFLICT DO NOTHING). last_login_at is written only for
+// user initiated requests, so background creation never records a sign in.
+async function insertUserBehindDeletionFence(db, authId, email, recordLogin) {
+  const returning = 'RETURNING id, auth_id, email, created_at, updated_at';
+  if (recordLogin) {
+    try {
+      return await db.prepare(
+        `INSERT INTO users (auth_id, email, last_login_at)
+         SELECT ?, ?, datetime('now') ${USER_CREATION_FENCE}
+         ON CONFLICT(auth_id) DO NOTHING
+         ${returning}`
+      ).bind(authId, email, authId, authId).first();
+    } catch (insertErr) {
+      if (!/(?:no such column:|no column named) last_login_at\b/.test(insertErr.message || '')) {
+        throw insertErr;
+      }
+      console.warn('[DB] last_login_at column not yet migrated, inserting without it');
+    }
+  }
+  return db.prepare(
+    `INSERT INTO users (auth_id, email)
+     SELECT ?, ? ${USER_CREATION_FENCE}
+     ON CONFLICT(auth_id) DO NOTHING
+     ${returning}`
+  ).bind(authId, email, authId, authId).first();
+}
+
+/**
+ * Make sure the D1 user record exists for a verified Firebase identity and
+ * carries its Firebase email. The API middleware calls this for every
+ * authenticated request, inside account operation admission, so the record
+ * exists from the first verified sign in request onward.
+ *
+ * Writes only auth_id and email (exactly as Firebase records it). It never
+ * writes last_login_at, last_activity_at, terms, credits or interview data, so
+ * creating or repairing a record never manufactures user activity. A non blank
+ * email is never replaced here; email changes stay with getOrCreateUserByAuthId.
+ * The deletion fence applies to creation and to filling a blank email.
+ *
+ * @returns {Promise<{outcome: 'present'|'created'|'email_filled'|'blocked_by_deletion'|'unavailable'}>}
+ *   Database errors are thrown for the caller to log.
+ */
+export async function ensureUserIdentity(env, authId, email = null) {
+  const db = getDb(env);
+  if (!db || typeof authId !== 'string' || !authId) return { outcome: 'unavailable' };
+  const firebaseEmail = hasEmail(email) ? email : null;
+
+  const existing = await db.prepare('SELECT id, email FROM users WHERE auth_id = ?').bind(authId).first();
+  if (existing && (hasEmail(existing.email) || !firebaseEmail)) return { outcome: 'present' };
+
+  // One statement: create the row, or fill a blank email on a row created
+  // concurrently or earlier without one. Nothing else on an existing row changes.
+  const written = await db.prepare(
+    `INSERT INTO users (auth_id, email)
+     SELECT ?, ? ${USER_CREATION_FENCE}
+     ON CONFLICT(auth_id) DO UPDATE SET email = excluded.email, updated_at = datetime('now')
+       WHERE (users.email IS NULL OR TRIM(users.email) = '') AND excluded.email IS NOT NULL
+     RETURNING id`
+  ).bind(authId, firebaseEmail, authId, authId).first();
+  if (written) return { outcome: existing ? 'email_filled' : 'created' };
+
+  // Nothing written: a concurrent request already completed the row, or the
+  // deletion fence refused it. A row still missing, or still without the email
+  // we had, means the fence refused.
+  const current = await db.prepare('SELECT id, email FROM users WHERE auth_id = ?').bind(authId).first();
+  const complete = current && (hasEmail(current.email) || !firebaseEmail);
+  return { outcome: complete ? 'present' : 'blocked_by_deletion' };
+}
+
 /**
  * Get or create a user by Firebase auth ID
  * @param {Object} env - Cloudflare environment with DB binding
@@ -59,27 +167,7 @@ export async function getOrCreateUserByAuthId(env, authId, email = null, { updat
 
   try {
     // Try to find existing user
-    // First, try with plan column (new schema)
-    let existing;
-    try {
-      existing = await db.prepare(
-        'SELECT id, auth_id, email, plan, created_at, updated_at FROM users WHERE auth_id = ?'
-      ).bind(authId).first();
-    } catch (planError) {
-      // If plan column doesn't exist, try without it (fallback for pre-migration state)
-      if (planError.message && planError.message.includes('no such column: plan')) {
-        console.warn('[DB] Plan column not found, using fallback query. Migration 007 may need to be run.');
-        existing = await db.prepare(
-          'SELECT id, auth_id, email, created_at, updated_at FROM users WHERE auth_id = ?'
-        ).bind(authId).first();
-        // Add plan property with default value
-        if (existing) {
-          existing.plan = 'free';
-        }
-      } else {
-        throw planError;
-      }
-    }
+    const existing = await findUserByAuthId(db, authId);
 
     if (existing) {
       // Refresh last_login_at and clear any pending deletion warning for
@@ -165,35 +253,15 @@ export async function getOrCreateUserByAuthId(env, authId, email = null, { updat
       return existing;
     }
 
-    // Refuse recreation atomically with the insert. A separate tombstone
-    // read (including the webhook's early check) can race deletion intent.
-    // Both tables are required: missing schema must fail closed. Existing-row
-    // mutations still require full request/webhook operation admission.
-    const creationFence = `WHERE NOT EXISTS (
-      SELECT 1 FROM account_deletion_admissions WHERE auth_id = ?
-    ) AND NOT EXISTS (
-      SELECT 1 FROM deleted_auth_ids WHERE auth_id = ?
-    )`;
-    let result;
-    try {
-      result = await db.prepare(
-        `INSERT INTO users (auth_id, email, last_login_at)
-         SELECT ?, ?, datetime('now') ${creationFence}
-         RETURNING id, auth_id, email, created_at, updated_at`
-      ).bind(authId, email, authId, authId).first();
-    } catch (insertErr) {
-      if (/(?:no such column:|no column named) last_login_at\b/.test(insertErr.message || '')) {
-        console.warn('[DB] last_login_at column not yet migrated, inserting without it');
-        result = await db.prepare(
-          `INSERT INTO users (auth_id, email) SELECT ?, ? ${creationFence}
-           RETURNING id, auth_id, email, created_at, updated_at`
-        ).bind(authId, email, authId, authId).first();
-      } else {
-        throw insertErr;
-      }
-    }
-
+    const result = await insertUserBehindDeletionFence(db, authId, email, updateActivity);
     if (!result) {
+      // Nothing inserted: a concurrent first request created the row (ON
+      // CONFLICT DO NOTHING), or the fence refused creation. Only a row that is
+      // still missing means refusal. A concurrent row goes once more through the
+      // existing-row path above, so email and activity handling stay identical.
+      if (await findUserByAuthId(db, authId)) {
+        return getOrCreateUserByAuthId(env, authId, email, { updateActivity });
+      }
       throw new Error('account_creation_blocked_by_deletion');
     }
 
