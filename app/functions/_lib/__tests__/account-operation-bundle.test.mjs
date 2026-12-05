@@ -168,3 +168,32 @@ test('compiled managed voice route keeps its cutover gate, verifies JWT ownershi
   assert.equal(plan.status,200,await plan.clone().text());const planData=await plan.json();await flush();
   assert.equal(planData.voice.transport,'managed');assert.equal(planData.voice.freeSessionUsed,true);
 });
+
+test('compiled middleware creates the app record with the Firebase email at the first verified request, recording no activity',async t=>{
+  const originalFetch=globalThis.fetch;
+  t.after(()=>{globalThis.fetch=originalFetch;});
+  globalThis.fetch=async input=>{
+    const url=String(input instanceof Request?input.url:input);
+    assert.equal(url,'https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com','no live provider requests allowed');
+    return Response.json({keys:[jwk]});
+  };
+  const db=sqliteD1();t.after(()=>db.close());
+  for(const name of ['schema.sql','migrations/019_add_terms_acceptance.sql','migrations/028_account_deletion_recovery.sql']) {
+    db.exec(readFileSync(new URL('../../../db/'+name,import.meta.url),'utf8'));
+  }
+  const env={JOBHACKAI_DB:db,FIREBASE_PROJECT_ID:'fixture',ENVIRONMENT:'qa',ASSETS:{fetch:async()=>new Response('fixture asset')}};
+  const waits=[];
+  const context={waitUntil(p){waits.push(p);},passThroughOnException(){throw Error('fail open forbidden');}};
+  // A Google registrant's token, as on the first /api/plan/me after sign in.
+  const head=encode({alg:'RS256',kid:jwk.kid})+'.'+encode({sub:'registrant',user_id:'registrant',email:'Registrant@Example.test',
+    email_verified:true,aud:'fixture',iss:'https://securetoken.google.com/fixture',iat:now,exp:now+600});
+  const registrant=head+'.'+Buffer.from(await crypto.subtle.sign('RSASSA-PKCS1-v1_5',pair.privateKey,new TextEncoder().encode(head))).toString('base64url');
+  for(let request=0;request<2;request++) {
+    const response=await worker.fetch(new Request('https://qa.jobhackai.io/api/plan/me',{headers:{Authorization:'Bearer '+registrant}}),env,context);
+    assert.equal(response.status,200,await response.clone().text());
+  }
+  await Promise.all(waits);
+  assert.deepEqual((await db.prepare('SELECT auth_id,email,last_login_at,last_activity_at,terms_accepted_at FROM users').all()).results,
+    [{auth_id:'registrant',email:'Registrant@Example.test',last_login_at:null,last_activity_at:null,terms_accepted_at:null}]);
+  assert.equal(await db.prepare("SELECT COUNT(*) AS n FROM account_operation_claims WHERE auth_id='registrant' AND state='finished'").first('n'),2);
+});

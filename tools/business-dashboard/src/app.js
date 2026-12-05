@@ -117,12 +117,12 @@ function render(data){
 }
 function renderMetrics(){
   const period=overviewData?.business?.periods?.[selectedPeriod];
-  const metrics=period?.metrics||['customers','money','accounts','interviews'].map((id,i)=>({id,label:['Paying customers','Money collected','New accounts','Interviews finished'][i],value:null,change:null,previous:null,series:[],definition:'Waiting for the source.',note:'Data has not loaded.',source:'Not available'}));
+  const metrics=period?.metrics||['customers','money','accounts','interviews'].map((id,i)=>({id,label:['Paying customers','Money collected','App records created (first app use)','Interviews finished'][i],value:null,change:null,previous:null,series:[],definition:'Waiting for the source.',note:'Data has not loaded.',source:'Not available'}));
   $('period-dates').textContent=period?`${shortDate(period.start)}–${shortDate(period.end)} vs ${shortDate(period.previousStart)}–${shortDate(period.previousEnd)}. Eastern time. Today is still in progress.`:'The comparison dates have not loaded.';
   $('trends-period').textContent=`Last ${selectedPeriod} days`;
   const grid=$('kpi-grid'),definitions=$('metric-definitions');grid.replaceChildren();definitions.replaceChildren();
   for(const metric of metrics){
-    const card=element('article',undefined,'metric');const head=element('div',undefined,'metric-head');head.append(element('span',metric.id==='accounts'?'New accounts (raw)':metric.label),help(`${metric.definition} ${metric.note}`,`What ${metric.label.toLowerCase()} means`));
+    const card=element('article',undefined,'metric');const head=element('div',undefined,'metric-head');head.append(element('span',metric.label),help(`${metric.definition} ${metric.note}`,`What ${metric.label.toLowerCase()} means`));
     card.append(head,element('div',metric.value===null?(period||numbersFailed?'Unavailable':'Loading…'):metricValue(metric,metric.value),`metric-value${metric.value===null?' unknown':''}`));
     const bottom=element('div',undefined,'metric-bottom'),change=element('div');change.append(element('p',metricChange(metric),'metric-change'),element('p',metric.value===null?'No trusted count yet':metric.id==='customers'?'Current paid accounts':`vs prior ${selectedPeriod} days`,'metric-caption'));bottom.append(change);
     const chart=sparkline(metric.series,`${metric.label}: daily raw records from ${period?.start} to ${period?.end}. ${metric.series.map(p=>`${p.date}: ${metricValue(metric,p.value)}`).join('; ')}`);if(chart)bottom.append(chart);

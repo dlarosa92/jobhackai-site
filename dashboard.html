@@ -1424,6 +1424,11 @@
       // Continue with existing dashboard logic
       renderDashboard(user);
 
+      // Record a terms acceptance that sign in could not confirm (a Google
+      // redirect, or navigation before the response). No request when none is pending.
+      const signedInUser = window.FirebaseAuthManager?.getCurrentUser?.();
+      if (signedInUser) window.JobHackAITerms?.retryPendingTermsAcceptance?.(signedInUser, { timeoutMs: 0 });
+
       // Show welcome popup for first-time dashboard visitors (skip if already shown in ?paid=1 block)
       if (!welcomePopupScheduledInPaid1Block) {
         setTimeout(() => {
@@ -2412,7 +2417,9 @@
       // Render usage indicators using shared component
       (async function renderUsageIndicators() {
         try {
-          const token = localStorage.getItem('firebase-id-token');
+          // The token comes from the signed in user; no code ever wrote the old
+          // localStorage key, so this request never ran in production.
+          const token = await getFirebaseIdToken();
           if (!token) {
             console.warn('[DASHBOARD] No auth token available for usage fetch');
             return;
@@ -3576,6 +3583,7 @@
   </script>
   <!-- Load Firebase auth for token retrieval -->
   <script type="module" src="js/firebase-auth.js?v=20260207-2"></script>
+  <script type="module" src="js/terms-acceptance.js?v=20261205-1"></script>
   <!-- Load navigation system -->
   <script src="js/navigation.js?v=20261031-directory-nav-1"></script>
   <script src="js/stripe-integration.js"></script>

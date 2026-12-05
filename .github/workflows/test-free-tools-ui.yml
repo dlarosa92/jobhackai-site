@@ -11,6 +11,8 @@ on:
       - 'js/auth-tool-return.js'
       - 'js/login-page.js'
       - 'js/verify-email.js'
+      - 'js/terms-acceptance.js'
+      - 'dashboard.html'
       - 'js/auth-action.js'
       - 'js/linkedin-optimizer.js'
       - 'js/voice-cta.js'
@@ -24,6 +26,7 @@ on:
       - 'marketing/css/header.css'
       - 'app/functions/api/auth/linkedin/callback.js'
       - 'app/functions/_lib/__tests__/allowance-reset.test.mjs'
+      - 'app/functions/_lib/__tests__/terms-acceptance-client.test.mjs'
       - 'app/tests/ui/**'
       - 'app/package*.json'
       - '.github/workflows/test-free-tools-ui.yml'
@@ -45,16 +48,16 @@ jobs:
       # Candidate fixtures only: no deployed auth, billing, or email requests.
       - run: npx playwright install --with-deps chromium webkit
         working-directory: app
-      - run: node --test tests/ui/linkedin-preview.test.cjs tests/ui/auth-tool-return.test.cjs tests/ui/tool-preview.test.cjs tests/ui/tool-preview-telemetry.test.cjs
+      - run: node --test tests/ui/linkedin-preview.test.cjs tests/ui/auth-tool-return.test.cjs tests/ui/tool-preview.test.cjs tests/ui/tool-preview-telemetry.test.cjs tests/ui/dashboard-usage-token.test.cjs
         working-directory: app
-      - run: node --test tests/ui/linkedin-preview.test.cjs tests/ui/auth-tool-return.test.cjs tests/ui/tool-preview.test.cjs tests/ui/tool-preview-telemetry.test.cjs
+      - run: node --test tests/ui/linkedin-preview.test.cjs tests/ui/auth-tool-return.test.cjs tests/ui/tool-preview.test.cjs tests/ui/tool-preview-telemetry.test.cjs tests/ui/dashboard-usage-token.test.cjs
         working-directory: app
         env:
           LINKEDIN_TEST_BROWSER: webkit
           AUTH_TEST_BROWSER: webkit
           PREVIEW_TEST_BROWSER: webkit
           TOOL_TELEMETRY_TEST_BROWSER: webkit
-      - run: node --test app/functions/_lib/__tests__/allowance-reset.test.mjs
+      - run: node --test app/functions/_lib/__tests__/allowance-reset.test.mjs app/functions/_lib/__tests__/terms-acceptance-client.test.mjs
       - run: npm run test:ui:free-tools
         working-directory: app
       - run: npm run build

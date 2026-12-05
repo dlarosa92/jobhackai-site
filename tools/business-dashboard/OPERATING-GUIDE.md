@@ -56,6 +56,8 @@ The actor completing an authorized external action saves its original receipt im
 
 Daily checks use GA4, Clarity, campaign attribution, search/discovery and live financial evidence when due. Product verifies collection, reporting access, freshness and limits separately; Marketing retains final tagged URLs and native publication identity; Sales joins actual replies/provider feedback. Separate Core/Local, staff/tests, source timestamps and unknown attribution. Never export sensitive resume/interview content. AI-readable files alone do not prove live access, indexing, AI citations or traffic. Training-crawler permission differs from search discovery.
 
+Registration, sign in, app records and interview activity are separate measures. Registrations and sign ins come from Firebase Authentication. An app record (D1 `users`) is created at a person's first verified app request, so "App records created" counts first app use, not registration. Interview activity comes from `voice_sessions` and `mock_interview_sessions`. Never read `terms_accepted_at`, `last_login_at` or `users.created_at` as a registration date, and never create or backfill a record to make the numbers agree. Compare the sources by Firebase UID with `app/scripts/identity-reconcile.mjs` (read only unless a reviewed apply is requested); its Firebase only and blank email counts show whether app record sync needs attention.
+
 Classify execution failure, missing measurement, insufficient exposure and weak response separately. Lessons must change a later check/action and retain evidence of its outcome. Genuine free registrations are not paying customers; GA4 purchase events and unpaid invoices are not collected money.
 
 ## Run receipts and recovery
