@@ -7,6 +7,7 @@ import { sqliteD1 } from './sqlite-d1-helper.mjs';
 import { withAccountOperation, queueAccountWork, accountOperationEnv } from '../account-operation-scope.js';
 import { stripe } from '../billing-utils.js';
 import { beginDeletionAdmission, assertDeletionQuiescent } from '../account-deletion-admission.js';
+import { ensureUserIdentity } from '../db.js';
 if (!globalThis.crypto) globalThis.crypto = webcrypto;
 
 function deferred() {
@@ -32,7 +33,7 @@ function setup(t, path = '/api/stripe-checkout', token = 'valid', method = 'POST
 }
 function middleware() {
   const source = readFileSync(new URL('../../api/_middleware.js', import.meta.url), 'utf8');
-  const sandbox = { URL, Response, Set, withAccountOperation,
+  const sandbox = { URL, Response, Set, JSON, String, console, withAccountOperation, ensureUserIdentity,
     getBearer: request => request.headers.get('Authorization')?.replace(/^Bearer /, ''),
     verifyFirebaseIdToken: async token => {
       if (token !== 'valid') throw Error('private token diagnostic');

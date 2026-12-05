@@ -29,6 +29,7 @@ test('real SQLite history keeps refunds, test limitations, prior periods and mis
  const data=await businessMetrics(db,new Date('2026-10-27T18:00:00Z'));const get=id=>data.periods[7].metrics.find(m=>m.id===id);
  assert.equal(get('money').value,2000);assert.equal(get('money').previous,1000);assert.equal(get('money').change,1000);
  assert.equal(get('accounts').value,1);assert.equal(get('accounts').previous,1);assert.match(get('accounts').note,/test/);
+ assert.equal(get('accounts').label,'App records created (first app use)');assert.match(get('accounts').definition,/first verified app request, not at registration/);
  assert.equal(get('interviews').value,2);assert.equal(get('customers').value,null);assert.deepEqual(get('customers').series,[]);
  assert.equal(data.periods[28].metrics.find(m=>m.id==='money').value,3000);
 });
