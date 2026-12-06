@@ -2,9 +2,11 @@ name: E2E Tests
 
 # Secrets: TEST_EMAIL and TEST_PASSWORD (the shared test account) and, for the
 # main smoke, TEST_EMAIL_PROD and TEST_PASSWORD_PROD (falling back to the
-# shared pair). Optional: CF_ACCESS_CLIENT_ID and CF_ACCESS_CLIENT_SECRET, a
-# Cloudflare Access service token for the dev project's Preview URLs (see
-# POST DEPLOY RUN). Add them under Settings → Secrets and variables → Actions.
+# shared pair). Optional: TEST_EMAIL_POSTDEPLOY and TEST_PASSWORD_POSTDEPLOY,
+# a separate account for the POST DEPLOY RUN (see SHARED ACCOUNT), and
+# CF_ACCESS_CLIENT_ID and CF_ACCESS_CLIENT_SECRET, a Cloudflare Access service
+# token for the dev project's Preview URLs (see POST DEPLOY RUN). Add them
+# under Settings → Secrets and variables → Actions.
 #
 # PULL REQUESTS: the suite runs against the DEPLOYED environment of the base
 # branch (dev0 → dev.jobhackai.io, develop → qa.jobhackai.io, main → a prod
@@ -45,7 +47,15 @@ name: E2E Tests
 # sync-stripe-plan, resume upload and scoring, feedback emails to the team
 # inbox, and a new signup whose verification email goes to the TEST_EMAIL
 # mailbox (plus addressed). marketing-auth.spec.js browses the production
-# marketing site jobhackai.io unless MARKETING_BASE_URL is set.
+# marketing site jobhackai.io unless MARKETING_BASE_URL is set. CI retries a
+# failed test up to twice, which repeats its side effects.
+#
+# SHARED ACCOUNT: pull request runs, dev push runs and qa push runs are in
+# different concurrency groups, so they can overlap. On one shared account a
+# billing or plan test can then see state another run just changed and fail
+# for reasons unrelated to its code. TEST_EMAIL_POSTDEPLOY and
+# TEST_PASSWORD_POSTDEPLOY move push runs to their own account; dev and qa push
+# runs still share it.
 #
 # ARTIFACTS: this repository is public, so anyone signed in to GitHub can
 # download them. Playwright writes typed values, passwords included, into
@@ -101,7 +111,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '22'
       - run: node --test scripts/wait-for-pages-deploy.test.mjs
 
   e2e-tests:
@@ -219,19 +229,28 @@ jobs:
     steps:
       - name: Validate secrets are set
         env:
-          TEST_EMAIL: ${{ secrets.TEST_EMAIL }}
-          TEST_PASSWORD: ${{ secrets.TEST_PASSWORD }}
+          TEST_EMAIL_DEFAULT: ${{ secrets.TEST_EMAIL }}
+          TEST_PASSWORD_DEFAULT: ${{ secrets.TEST_PASSWORD }}
+          TEST_EMAIL_POSTDEPLOY: ${{ secrets.TEST_EMAIL_POSTDEPLOY }}
+          TEST_PASSWORD_POSTDEPLOY: ${{ secrets.TEST_PASSWORD_POSTDEPLOY }}
         run: |
-          if [ -z "$TEST_EMAIL" ] || [ -z "$TEST_PASSWORD" ]; then
+          if [ -n "$TEST_EMAIL_POSTDEPLOY" ] && [ -n "$TEST_PASSWORD_POSTDEPLOY" ]; then
+            echo "Push runs use the TEST_EMAIL_POSTDEPLOY account."
+          elif [ -n "$TEST_EMAIL_POSTDEPLOY$TEST_PASSWORD_POSTDEPLOY" ]; then
+            echo "::error::Set both TEST_EMAIL_POSTDEPLOY and TEST_PASSWORD_POSTDEPLOY, or neither"
+            exit 1
+          elif [ -z "$TEST_EMAIL_DEFAULT" ] || [ -z "$TEST_PASSWORD_DEFAULT" ]; then
             echo "::error::TEST_EMAIL and TEST_PASSWORD secrets must be configured in GitHub repository settings"
             exit 1
+          else
+            echo "No TEST_EMAIL_POSTDEPLOY account: this run shares TEST_EMAIL with pull request runs (see SHARED ACCOUNT)."
           fi
 
       - uses: actions/checkout@v4
 
       - uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '22'
           cache: 'npm'
           cache-dependency-path: app/package-lock.json
 
@@ -264,8 +283,8 @@ jobs:
         working-directory: app
         env:
           CI: true
-          TEST_EMAIL: ${{ secrets.TEST_EMAIL }}
-          TEST_PASSWORD: ${{ secrets.TEST_PASSWORD }}
+          TEST_EMAIL: ${{ secrets.TEST_EMAIL_POSTDEPLOY || secrets.TEST_EMAIL }}
+          TEST_PASSWORD: ${{ secrets.TEST_PASSWORD_POSTDEPLOY || secrets.TEST_PASSWORD }}
         run: npx playwright test --config tests/playwright.config.js --trace off --reporter=list
 
       # A push that deploys while the suite runs changes what it tests. Say so
