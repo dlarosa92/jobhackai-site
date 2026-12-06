@@ -1,6 +1,7 @@
 import { getBearer, verifyFirebaseIdToken } from '../_lib/firebase-auth.js';
 import { withAccountOperation } from '../_lib/account-operation-scope.js';
 import { ensureUserIdentity } from '../_lib/db.js';
+import { welcomeEmailWanted, queueWelcomeEmail } from '../_lib/welcome-email.js';
 
 const BILLING_PATHS = new Set([
   '/api/stripe-checkout', '/api/upgrade-plan', '/api/cancel-subscription',
@@ -25,19 +26,21 @@ function syncFailureReason(error) {
 // admitted operation so deletion cannot interleave. It carries the Firebase
 // email and records no activity. A failure never blocks the request: the
 // handler still runs and the next request retries. Changes and failures are
-// logged as one [USER-SYNC] line without the UID or email.
-async function syncUserIdentity(env, uid, email, path) {
+// logged as one [USER-SYNC] line without the UID or email. When the welcome
+// email is wanted, the same read returns its marker (welcomeEmail).
+async function syncUserIdentity(env, uid, email, path, welcomeEmail) {
   try {
-    const { outcome } = await ensureUserIdentity(env, uid, email);
+    const result = await ensureUserIdentity(env, uid, email, { welcomeEmail });
+    const { outcome } = result;
     if (outcome === 'created' || outcome === 'email_filled') {
       console.log('[USER-SYNC]', JSON.stringify({ outcome, path }));
     } else if (outcome !== 'present') {
       console.warn('[USER-SYNC]', JSON.stringify({ outcome, path }));
     }
-    return outcome;
+    return result;
   } catch (error) {
     console.warn('[USER-SYNC]', JSON.stringify({ outcome: 'failed', reason: syncFailureReason(error), path }));
-    return 'failed';
+    return { outcome: 'failed' };
   }
 }
 
@@ -59,11 +62,12 @@ export async function onRequest(context) {
   }
   try {
     return await withAccountOperation(context, uid, async () => {
-      // Lets a handler tell a record created by this very request from an
-      // existing one: checkout sends its welcome email only for a new record.
-      if (await syncUserIdentity(env, uid, payload?.email ?? null, path) === 'created' && context.data) {
-        context.data.userRecordCreated = true;
-      }
+      // The welcome email (once per verified account, never to an existing
+      // one) is background work of this operation. An account already
+      // welcomed costs no extra query: its marker comes with the identity read.
+      const welcome = welcomeEmailWanted(env, payload);
+      const { welcomeEmail } = await syncUserIdentity(env, uid, payload?.email ?? null, path, welcome);
+      if (welcome) queueWelcomeEmail(context, { uid, payload, state: welcomeEmail });
       return context.next();
     }, BILLING_PATHS.has(path) ? 'billing' : 'account');
   } catch (error) {

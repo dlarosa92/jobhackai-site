@@ -1,6 +1,8 @@
 // Project-pinned Admin client for recoverable deletion. It never persists a
-// user token or returns provider payloads/errors to the caller.
-export async function createFirebaseDeletionClient(saJson, expectedProjectId) {
+// user token or returns provider payloads/errors to the caller. timeoutMs
+// bounds each provider request (the welcome email uses a shorter budget).
+export async function createFirebaseDeletionClient(saJson, expectedProjectId, { timeoutMs = 10000 } = {}) {
+  const timeout = Number.isSafeInteger(timeoutMs) && timeoutMs > 0 && timeoutMs <= 10000 ? timeoutMs : 10000;
   let sa;
   try { sa = JSON.parse(saJson); } catch (_) { throw new Error('identity_configuration_invalid'); }
   if (typeof expectedProjectId !== 'string' || !/^[a-z][a-z0-9-]{4,61}[a-z0-9]$/.test(expectedProjectId) ||
@@ -28,7 +30,7 @@ export async function createFirebaseDeletionClient(saJson, expectedProjectId) {
       const response = await fetch('https://oauth2.googleapis.com/token',{method:'POST',
         headers:{'Content-Type':'application/x-www-form-urlencoded'},
         body:new URLSearchParams({grant_type:'urn:ietf:params:oauth:grant-type:jwt-bearer',assertion:signed}),
-        signal:AbortSignal.timeout(10000)});
+        signal:AbortSignal.timeout(timeout)});
       const body = await response.json();
       if (!response.ok || typeof body.access_token !== 'string' || !body.access_token) throw Error();
       token = body.access_token;return token;
@@ -40,7 +42,7 @@ export async function createFirebaseDeletionClient(saJson, expectedProjectId) {
     try {
       const response = await fetch(base+method,{method:'POST',
         headers:{'Content-Type':'application/json',Authorization:`Bearer ${authorization}`},
-        body:JSON.stringify({localId:method==='lookup'?[uid]:uid}),signal:AbortSignal.timeout(10000)});
+        body:JSON.stringify({localId:method==='lookup'?[uid]:uid}),signal:AbortSignal.timeout(timeout)});
       const body = await response.json();
       if (!response.ok || !body || typeof body !== 'object' || Array.isArray(body) || body.error) throw Error();
       return body;
@@ -67,6 +69,16 @@ export async function createFirebaseDeletionClient(saJson, expectedProjectId) {
       const user = await lookup(uid);
       if (!user) return null;
       return { lastLoginAt: loginTime(user.lastLoginAt), lastRefreshAt: refreshTime(user.lastRefreshAt) };
+    },
+    async createdAt(uid) {
+      // When the Firebase account was created, in epoch milliseconds, or null
+      // when it does not exist. A missing or malformed value is an error, so
+      // it can never make an existing account look new.
+      const user = await lookup(uid);
+      if (!user) return null;
+      const milliseconds = loginTime(user.createdAt);
+      if (milliseconds === null) throw new Error('identity_response_invalid');
+      return milliseconds;
     },
     async remove(uid) {
       // Even a nominal success is followed by a fresh lookup by the processor.
