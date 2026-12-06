@@ -1,6 +1,6 @@
 # Reconcile a stopped account operation
 
-Use this procedure when an `active` or `uncertain` operation claim prevents account deletion or exclusive maintenance after the originating invocation has stopped. The operator tool shares the private inspect/plan/apply/receipt workflow described in [deletion-execution-reconciliation.md](deletion-execution-reconciliation.md). Use `--operation=OPERATION_ID` instead of `--job`. These target modes are mutually exclusive. Production application remains held; no recovery mode is enabled by this draft.
+Use this procedure when an `active` or `uncertain` operation claim prevents account deletion or exclusive maintenance after the originating invocation has stopped. The operator tool shares the private inspect/plan/apply/receipt workflow described in [deletion-execution-reconciliation.md](deletion-execution-reconciliation.md). Use `--operation=OPERATION_ID` instead of `--job`. These target modes are mutually exclusive. Production application of this evidence procedure remains held; no recovery mode is enabled by this draft. The bulk release of stranded API claims below has its own production procedure.
 
 Every admitted operation now records its purpose and emits an opaque operation reference for correlation with the platform invocation. The receipt carries purpose/owner/event identifiers and evidence references; it contains no address, credential, transcript, campaign payload or provider response. A claim's age is never evidence that work stopped.
 
@@ -87,7 +87,7 @@ node app/scripts/stale-api-claim-release.mjs --env=qa
 node app/scripts/stale-api-claim-release.mjs --env=qa --apply --batch=qa-YYYYMMDD-1 --operator=NAME
 ```
 
-A production apply is refused (`production_release_held`) until the QA application has been reviewed; lifting the hold is a reviewed code change.
+Dev and QA apply without an approval. A production apply needs the owner's recorded approval; see [Production](#production) below.
 
 Use a new `--batch` for every run, so that a batch's receipts belong to one run. To review an apply:
 
@@ -104,4 +104,37 @@ SELECT COUNT(*) AS receipts,
 FROM account_operation_stale_releases r
 LEFT JOIN account_operation_claims c ON c.id = r.operation_id
 WHERE r.batch_ref = 'qa-YYYYMMDD-1';
+```
+
+### Production
+
+Production runs only after the release that ships this tool, and only with the owner's explicit approval. Every guard above applies unchanged: the minimum age of 24 hours, at most 500 receipts per atomic statement, the trigger's checks and the counts only output.
+
+A production preview needs no approval. A production apply also needs `--production-approval=REFERENCE`, where REFERENCE points to the owner's recorded approval in the ledger or an issue. It uses letters, digits and `:/._-` only and starts with a letter or digit, for example `issue-NNNN/comment-NNNN`; a `#` or a space is refused. Before any read, the tool refuses a production apply without it (`production_release_approval_required`) or with a malformed one (`production_release_approval_invalid`). Dev and QA refuse the argument (`production_release_approval_unexpected`). Every receipt of a production apply records the approval: its `operator_ref` is `NAME/approval:REFERENCE`, at most 200 characters in all.
+
+1. **Preview.** Migration 036 is applied to the production database at release, schema before code, with the owner's approval; the preview fails until it is. Run the preview and keep its output.
+2. **Owner approval.** The owner reviews the preview counts and records the approval, with those counts, in the ledger or an issue. The approval covers the apply in step 3 and the rerun in step 5. Pass that record's reference as REFERENCE.
+3. **Apply with the approval reference**, under a new batch. The output repeats the reference as `approval`.
+4. **Receipts check.** Review the apply output as above, and right after the apply run the query below for the batch. Every count except `receipts` must be `0`, and `receipts` must equal `receipts.released` from the apply output. Do not wait: once a released account completes deletion, its finished claims are removed, and their receipts then count as `not_finished` and `owner_mismatch`. Add the apply output and the check to the approval record.
+5. **Rerun after 24 hours.** A claim stranded less than 24 hours before step 1, such as one stranded just before the release, was counted as `held_too_recent` and is still active. At least 24 hours after the first apply, repeat steps 1, 3 and 4 with a new batch and the same REFERENCE. Any further production run needs a new approval.
+
+```sh
+# 1. Preview, read only (counts only). No approval needed.
+node app/scripts/stale-api-claim-release.mjs --env=prod
+
+# 3. Apply under the owner's approval. The rerun in step 5 uses a new batch name.
+node app/scripts/stale-api-claim-release.mjs --env=prod --apply --batch=prod-YYYYMMDD-1 \
+  --operator=NAME --production-approval=REFERENCE
+```
+
+```sql
+-- 4. Receipts check for one production batch: every count except receipts is 0.
+SELECT COUNT(*) AS receipts,
+  COUNT(CASE WHEN c.state IS NOT 'finished' THEN 1 END) AS not_finished,
+  COUNT(CASE WHEN julianday(r.created_at) - julianday(r.claim_created_at) < 1 THEN 1 END) AS under_24_hours,
+  COUNT(CASE WHEN c.auth_id IS NOT r.auth_id THEN 1 END) AS owner_mismatch,
+  COUNT(CASE WHEN r.operator_ref IS NOT 'NAME/approval:REFERENCE' THEN 1 END) AS approval_not_recorded
+FROM account_operation_stale_releases r
+LEFT JOIN account_operation_claims c ON c.id = r.operation_id
+WHERE r.batch_ref = 'prod-YYYYMMDD-1';
 ```
