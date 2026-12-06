@@ -9,7 +9,7 @@
     "build": "node scripts/build.mjs",
     "build:agents": "node scripts/build-agent-markdown.mjs",
     "check:agents": "node scripts/build-agent-markdown.mjs --check",
-    "test:agents": "node --test tests/agent-markdown.test.mjs"
+    "test:agents": "node --test tests/agent-markdown.test.mjs tests/blog-article-integration.test.mjs"
   },
   "devDependencies": {
     "cheerio": "1.2.0",

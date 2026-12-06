@@ -13,6 +13,27 @@
 
 window.BLOG_POSTS = [
   {
+  "slug": "questions-to-ask-the-interviewer",
+  "title": "Good Questions to Ask in an Interview: How to Prepare Yours",
+  "category": "Interview Prep",
+  "author": "JobHackAI",
+  "excerpt": "Prepare questions for the end of an interview by what you still need to learn, who can answer, and what the conversation has already covered.",
+  "sourceCheckedAt": "2026-12-04",
+  "readTime": 7,
+  "featured": false
+},
+  {
+  "slug": "dumpster-rental-or-junk-removal-cincinnati-nky",
+  "title": "Dumpster Rental or Junk Removal in Cincinnati and Northern Kentucky",
+  "category": "Local Services",
+  "author": "JobHackAI Local",
+  "excerpt": "Compare a rented container, a full-service haul and municipal pickup using published local rules and a practical quote worksheet.",
+  "sourceCheckedAt": "2026-11-27",
+  "readTime": 4,
+  "featured": false
+},
+
+  {
     "slug": "second-round-interview-preparation",
     "title": "How to Prepare for a Second Round Interview with Multiple Interviewers",
     "category": "Interview Prep",

@@ -225,7 +225,7 @@
   <script src="js/auth-persistence.js"></script>
   <script src="js/navigation.js?v=20261031-directory-nav-1"></script>
   <script src="js/universal-logout.js?v=20260208-1"></script>
-  <script src="js/blog-data.js?v=second-round-candidate-1"></script>
+  <script src="js/blog-data.js?v=article-integration-20261206"></script>
   <script>
     if (window.JobHackAINavigation && typeof window.JobHackAINavigation.initializeNavigation === 'function') {
       window.JobHackAINavigation.initializeNavigation();
@@ -258,6 +258,10 @@
           .replace(/'/g, '&#39;');
       }
 
+      function postDateLabel(post) {
+        return post.sourceCheckedAt ? 'Sources checked ' + formatDate(post.sourceCheckedAt) : formatDate(post.date);
+      }
+
       function formatDate(dateStr) {
         var d = new Date(dateStr + 'T00:00:00');
         return d.toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' });
@@ -277,7 +281,7 @@
               '<h2 class="blog-featured-title">' + escapeHtml(post.title) + '</h2>' +
               '<p class="blog-featured-excerpt">' + escapeHtml(post.excerpt) + '</p>' +
               '<div class="blog-featured-meta">' +
-                '<span>' + formatDate(post.date) + '</span>' +
+                '<span>' + postDateLabel(post) + '</span>' +
                 '<span class="separator">·</span>' +
                 '<span>' + post.readTime + ' min read</span>' +
                 '<span class="separator">·</span>' +
@@ -302,7 +306,7 @@
             '<h3 class="blog-card-title">' + escapeHtml(post.title) + '</h3>' +
             '<p class="blog-card-excerpt">' + escapeHtml(post.excerpt) + '</p>' +
             '<div class="blog-card-meta">' +
-              '<span>' + formatDate(post.date) + '</span>' +
+              '<span>' + postDateLabel(post) + '</span>' +
               '<span class="separator">·</span>' +
               '<span>' + post.readTime + ' min read</span>' +
             '</div>' +
