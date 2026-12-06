@@ -176,6 +176,8 @@ Blog
 
 Practical guides on resumes, LinkedIn, and interview prep — published weekly by the JobHackAI team.
 
+[Browse Local service guides](https://jobhackai.io/blog/local-services)
+
 [
 
 Featured

@@ -18,9 +18,9 @@
       "path": "/blog.md",
       "title": "JobHackAI Blog | Job Search Tips, Resume & LinkedIn Guides",
       "description": "Actionable job search tips, resume optimization guides, LinkedIn strategies, and interview prep from the JobHackAI team. Published weekly.",
-      "source_sha256": "25c41b6ec7ae913743b12ae71fe05514ae4e8ca6ab0f3262af9ce4c8dc89ce02",
-      "markdown_sha256": "717fdf8579bef3e9feb72fa613c501bcba58f26c6feeca085078c66ae532c618",
-      "bytes": 5090
+      "source_sha256": "deb7280633ee315eee852d5eaa53e1b92f9ff8dbc40047a17949a74b04b0fcd6",
+      "markdown_sha256": "0a42df5b632d8be3efd30b3a6b90f7cf1207f5b89fbd26435d330e7144e1ce86",
+      "bytes": 5163
     },
     {
       "url": "https://jobhackai.io/blog/68-5-days-response-gap-job-search-burnout",
@@ -111,6 +111,16 @@
       "source_sha256": "13a7951ab173012fa5de3ddcfc783d533c0823d3fbc6c698a2ad9dbfa813cde5",
       "markdown_sha256": "1ef4f6424c311bad4fe1aaf53d0a20c6e6c4c5302b737f6b9b277aafad3ebe87",
       "bytes": 7314
+    },
+    {
+      "url": "https://jobhackai.io/blog/local-services",
+      "markdown": "https://jobhackai.io/blog/local-services.md",
+      "path": "/blog/local-services.md",
+      "title": "Local Services in Cincinnati & Northern Kentucky | JobHackAI",
+      "description": "Explore local service directories and practical comparison guides for mobile detailing, junk removal and EV charger installation in Cincinnati and Northern Kentucky.",
+      "source_sha256": "dc004ea3b53abb6aa8d6d99dece2a1affaa51c3aff99da632e796443393b7617",
+      "markdown_sha256": "abb1b140862e0ffd5454b7f530af144d4b528f892a525451c4673878274ea91b",
+      "bytes": 3485
     },
     {
       "url": "https://jobhackai.io/blog/mock-interview-online",
