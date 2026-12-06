@@ -58,31 +58,3 @@ One guarded INSERT and trigger atomically record the evidence, settle exactly th
 ## Before activation
 
 Real SQLite tests and worker fixtures must verify each disposition, rollback, concurrent changes, no-resend fences and subsequent normal recovery. Then validate the reviewed candidate in QA with disposable authorized fixtures, including platform-log correlation and actual request termination. These tests do not establish real provider termination. Independent Firebase/Stripe writers, active voice-session handling, scheduled runtime bounds and final deployment review remain release gates.
-
-## Bulk release of stranded API claims
-
-Approved by the owner on 2026-12-06. Before PR #1309, a reload, a cancelled fetch or a closed tab between admission and settlement cancelled the request and stranded its claim as `active`. QA held 1,260 such claims and production 437 across 5 accounts. Their platform logs had aged out, so the evidence procedure above could not release them, and each one permanently blocked deletion and exclusive maintenance (retention, inactivity) for its account.
-
-This one class may be released in bulk, with one receipt per claim (migration 036, table `account_operation_stale_releases`):
-
-- kind `account`, purpose `api`, state `active`;
-- created at least 24 hours earlier. Cloudflare cancels a request's work no later than 30 seconds after its client disconnects, and since PR #1309 a cancelled request settles its own claim inside that window;
-- on an account with no voice provider call that is not `closed`;
-- on an account with no unfinished billing claim.
-
-Everything else stays on the evidence procedure above: billing, webhook, analytics, follow-up, retention, inactivity and maintenance claims, and every `uncertain` claim. An account with an unfinished billing claim keeps all of its API claims held until that billing claim is reconciled.
-
-The migration's trigger checks every condition again when each receipt is written and settles exactly that claim; any mismatch aborts the whole statement. A claim can be receipted only once.
-
-```sh
-# Apply the migration to the target database first.
-wrangler d1 execute jobhackai-qa-db --remote --file=app/db/migrations/036_stale_api_claim_releases.sql
-
-# Preview, read only: releasable claims and why the rest stay held (counts only).
-node app/scripts/stale-api-claim-release.mjs --env=qa
-
-# Apply: one receipt per released claim, at most 500 per atomic statement.
-node app/scripts/stale-api-claim-release.mjs --env=qa --apply --batch=qa-YYYYMMDD-1 --operator=NAME
-```
-
-A production apply is refused (`production_release_held`) until the QA application has been reviewed; lifting the hold is a reviewed code change. Afterwards the preview must show `releasable_claims: 0`, the batch receipts must equal the earlier releasable count, and the `held_*` counts must be unchanged.
