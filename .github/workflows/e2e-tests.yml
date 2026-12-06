@@ -43,6 +43,14 @@ name: E2E Tests
 # inbox, and a new signup whose verification email goes to the TEST_EMAIL
 # mailbox (plus addressed). marketing-auth.spec.js browses the production
 # marketing site jobhackai.io unless MARKETING_BASE_URL is set.
+#
+# ARTIFACTS: this repository is public, so anyone signed in to GitHub can
+# download them. Playwright writes typed values, passwords included, into
+# traces, into the failure page snapshot (error-context.md) and into the HTML
+# report's step titles (Fill "<value>"), even for passing tests. Every run
+# therefore uses --trace off and --reporter=list, the page snapshot is off
+# (PLAYWRIGHT_NO_COPY_PROMPT), and only app/test-results (screenshots and
+# videos of failures, password fields masked) is uploaded. Keep it that way.
 
 on:
   pull_request:
@@ -73,6 +81,10 @@ on:
 concurrency:
   group: ${{ github.event_name == 'push' && format('e2e-post-deploy-{0}', github.ref_name == 'dev0' && 'dev' || 'qa') || format('e2e-tests-{0}', github.event.pull_request.number || github.ref) }}
   cancel-in-progress: ${{ github.event_name != 'push' }}
+
+# No failure page snapshot: it records typed passwords (see ARTIFACTS).
+env:
+  PLAYWRIGHT_NO_COPY_PROMPT: '1'
 
 jobs:
   # Unit tests of the deployment wait, on every PR and push (no dependencies).
@@ -141,7 +153,7 @@ jobs:
           TEST_ENV: prod
           TEST_EMAIL: ${{ secrets.TEST_EMAIL_PROD || secrets.TEST_EMAIL }}
           TEST_PASSWORD: ${{ secrets.TEST_PASSWORD_PROD || secrets.TEST_PASSWORD }}
-        run: npx playwright test --config tests/playwright.config.js tests/e2e/full-app-check.spec.js tests/e2e/terms-checkpoints.spec.js tests/e2e/feedback-api.spec.js
+        run: npx playwright test --config tests/playwright.config.js --trace off --reporter=list tests/e2e/full-app-check.spec.js tests/e2e/terms-checkpoints.spec.js tests/e2e/feedback-api.spec.js
 
       - name: Run E2E tests (dev/qa full suite)
         if: github.event_name == 'pull_request' && github.base_ref != 'main'
@@ -151,7 +163,7 @@ jobs:
           TEST_ENV: ${{ github.base_ref == 'dev0' && 'dev' || 'qa' }}
           TEST_EMAIL: ${{ secrets.TEST_EMAIL }}
           TEST_PASSWORD: ${{ secrets.TEST_PASSWORD }}
-        run: npx playwright test --config tests/playwright.config.js
+        run: npx playwright test --config tests/playwright.config.js --trace off --reporter=list
       
       # Post-deploy validation of the CURRENT deployment of the chosen environment.
       - name: Run E2E tests (workflow_dispatch — authenticated UI smoke)
@@ -166,7 +178,7 @@ jobs:
         # then performs real resume-upload and ats-score requests.
         # Terms tests submit without accepting terms and expect client-side
         # rejection; accept-terms is observed, not mocked. Run after isolation.
-        run: npx playwright test --config tests/playwright.config.js tests/e2e/marketing-auth.spec.js tests/e2e/terms-checkpoints.spec.js
+        run: npx playwright test --config tests/playwright.config.js --trace off --reporter=list tests/e2e/marketing-auth.spec.js tests/e2e/terms-checkpoints.spec.js
 
       - name: Run E2E tests (workflow_dispatch — full suite, changes state)
         if: github.event_name == 'workflow_dispatch' && inputs.suite == 'full'
@@ -176,16 +188,15 @@ jobs:
           TEST_ENV: ${{ inputs.target_env }}
           TEST_EMAIL: ${{ secrets.TEST_EMAIL }}
           TEST_PASSWORD: ${{ secrets.TEST_PASSWORD }}
-        run: npx playwright test --config tests/playwright.config.js
+        run: npx playwright test --config tests/playwright.config.js --trace off --reporter=list
 
+      # Screenshots and videos only; never the HTML report (see ARTIFACTS).
       - name: Upload test results
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: playwright-report
-          path: |
-            app/test-results/
-            app/playwright-report/
+          name: playwright-test-results
+          path: app/test-results/
           retention-days: 7
 
   # Push to dev0 or develop: test the deployment that push produced, once it
@@ -252,14 +263,13 @@ jobs:
           CI: true
           TEST_EMAIL: ${{ secrets.TEST_EMAIL }}
           TEST_PASSWORD: ${{ secrets.TEST_PASSWORD }}
-        run: npx playwright test --config tests/playwright.config.js
+        run: npx playwright test --config tests/playwright.config.js --trace off --reporter=list
 
+      # Screenshots and videos only; never the HTML report (see ARTIFACTS).
       - name: Upload test results
         if: always() && steps.deploy.outputs.run_tests == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: playwright-report
-          path: |
-            app/test-results/
-            app/playwright-report/
+          name: playwright-test-results
+          path: app/test-results/
           retention-days: 7
