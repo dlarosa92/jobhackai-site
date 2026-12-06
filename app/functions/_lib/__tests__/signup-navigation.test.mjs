@@ -30,6 +30,7 @@ function harness({ fail = false, search = '', termsRetry = null } = {}) {
     signupPassword: 'Test-only-password-1', signupContinueBtn: '', acceptTerms: ''
   }).map(([id, value]) => [id, { value, checked: true, style: {}, textContent: 'Sign Up' }]));
   const user = { uid: 'staff-fixture', email: 'staff@example.test' };
+  let currentUser = user;
   const location = { search, replace: v => redirects.push(v) };
   Object.defineProperty(location, 'href', { get: () => 'https://app.jobhackai.io/login' + search, set: v => redirects.push(v) });
   const ctx = {
@@ -44,7 +45,7 @@ function harness({ fail = false, search = '', termsRetry = null } = {}) {
     waitForAuthReady: () => authReady.promise, AUTH_PENDING: Symbol('pending'),
     authManager: {
       onAuthStateChange: callback => { authListener = callback; return () => {}; },
-      getCurrentUser: () => user,
+      getCurrentUser: () => currentUser,
       isEmailPasswordUser: () => true,
       signUp: async () => {
         signups++;
@@ -69,7 +70,7 @@ function harness({ fail = false, search = '', termsRetry = null } = {}) {
   };
   vm.createContext(ctx);
   vm.runInContext(toolReturnSource + '\n' + section('const toolReturn =', 'function getResolvedStoredAuthFlagValue'), ctx);
-  vm.runInContext('let loginInProgress = false;\n' +
+  vm.runInContext(section('    let loginInProgress = false;', '    // Get DOM elements') +
     section('  const checkAuth = async () => {', '  // UX FIX: Run auth check') +
     section('  const unsubscribe = authManager.onAuthStateChange', '  // ===== FORM TOGGLING') +
     section('  signupForm?.addEventListener', '  // ===== FORGOT PASSWORD') +
@@ -79,8 +80,15 @@ function harness({ fail = false, search = '', termsRetry = null } = {}) {
     publishAuth: () => authListener(user),
     runTimers: () => timers.splice(0).forEach(fn => fn()),
     backgroundCheck: ctx.backgroundCheck,
+    // js/navigation.js logout(): intent first, then sign out, then clear the
+    // intent just before it navigates to /login.html.
+    startLogout: () => storage.setItem('logout-intent', '1'),
+    finishLogout: () => { currentUser = null; storage.removeItem('logout-intent'); },
+    body: ctx.document.body,
     get signups() { return signups; }, user };
 }
+
+const settle = () => new Promise(resolve => setImmediate(resolve));
 
 for (const search of ['', '?redirect=%2Flinkedin-optimizer.html']) test('signup owns navigation until account setup and analytics flush finish: ' + (search || 'default route'), async () => {
   const h = harness({ search });
@@ -113,6 +121,7 @@ test('failed signup unlocks retry and produces no signup conversion', async () =
   h.signup.resolve();
   await attempt;
   h.runTimers();
+  await settle(); // The queued passive redirect first awaits any held Terms acceptance.
   assert.deepEqual(h.redirects, []);
   assert.equal(h.events.filter(x => x[0] === 'sign_up').length, 0);
   assert.equal(h.fields.signupContinueBtn.disabled, false);
@@ -140,6 +149,7 @@ test('a restored sign in records held Terms acceptance before it redirects', asy
   terms.resolve();
   assert.equal(await check, true);
   assert.deepEqual(h.redirects, ['/dashboard.html']);
+  assert.deepEqual(h.events.filter(x => x[0] === 'terms-retry'), [['terms-retry', 'staff-fixture']]);
 });
 
 test('a signup started while held Terms acceptance is recorded keeps navigation', async () => {
@@ -157,6 +167,82 @@ test('a signup started while held Terms acceptance is recorded keeps navigation'
   await attempt;
   assert.equal(h.redirects.length, 1);
   assert.equal(new URL(h.redirects[0], 'https://app.jobhackai.io').pathname, '/verify-email.html');
+});
+
+test('a signup that finishes while held Terms acceptance is recorded keeps its own navigation', async () => {
+  const terms = deferred();
+  const h = harness({ termsRetry: terms });
+  const check = h.backgroundCheck();
+  h.authReady.resolve(h.user);
+  await settle();
+  const attempt = h.submit(); // Started and handed off before the record settles.
+  h.signup.resolve();
+  h.flush.resolve();
+  await attempt;
+  assert.equal(h.redirects.length, 1);
+  terms.resolve();
+  assert.equal(await check, false);
+  assert.equal(h.redirects.length, 1);
+  const destination = new URL(h.redirects[0], 'https://app.jobhackai.io');
+  assert.equal(destination.pathname, '/verify-email.html');
+  assert.equal(destination.searchParams.get('sent'), '1');
+});
+
+test('a logout started while held Terms acceptance is recorded keeps navigation', async () => {
+  const terms = deferred();
+  const h = harness({ termsRetry: terms });
+  const check = h.backgroundCheck();
+  h.authReady.resolve(h.user);
+  await settle();
+  h.startLogout();
+  terms.resolve();
+  assert.equal(await check, false);
+  assert.deepEqual(h.redirects, []);
+});
+
+test('a logout that finishes while held Terms acceptance is recorded keeps navigation', async () => {
+  const terms = deferred();
+  const h = harness({ termsRetry: terms });
+  const check = h.backgroundCheck();
+  h.authReady.resolve(h.user);
+  await settle();
+  h.startLogout();
+  h.finishLogout(); // Signed out and intent cleared, its own navigation already sent.
+  terms.resolve();
+  assert.equal(await check, false);
+  assert.deepEqual(h.redirects, []);
+});
+
+test('a passive redirect waits for held Terms acceptance', async () => {
+  const terms = deferred();
+  const h = harness({ termsRetry: terms });
+  h.publishAuth();
+  h.runTimers();
+  await settle();
+  assert.deepEqual(h.redirects, []); // Still recording the held acceptance.
+  terms.resolve();
+  await settle();
+  assert.deepEqual(h.redirects, ['/dashboard.html']);
+  assert.deepEqual(h.events.filter(x => x[0] === 'terms-retry'), [['terms-retry', 'staff-fixture']]);
+});
+
+test('a signup that finishes during a passive redirect wait keeps its own navigation and undims the page', async () => {
+  const terms = deferred();
+  const h = harness({ termsRetry: terms });
+  h.publishAuth();
+  assert.equal(h.body.style.opacity, '0.7');
+  h.runTimers();
+  await settle();
+  const attempt = h.submit();
+  h.signup.resolve();
+  h.flush.resolve();
+  await attempt;
+  assert.equal(h.redirects.length, 1);
+  terms.resolve();
+  await settle();
+  assert.equal(h.redirects.length, 1);
+  assert.equal(new URL(h.redirects[0], 'https://app.jobhackai.io').pathname, '/verify-email.html');
+  assert.equal(h.body.style.opacity, '');
 });
 
 function initialFormFor(search) {
