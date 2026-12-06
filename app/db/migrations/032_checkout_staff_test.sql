@@ -1,10 +1,15 @@
--- Record of migration 032, kept for history. Do not apply it again.
+-- Record of migration 032, kept for history. Do not apply it to a database
+-- that already has the column.
 --
--- The staff_test column already exists in the dev, QA and production D1
--- databases. ADD COLUMN is not idempotent: running this file a second time
--- fails with a duplicate column error. If a migrations ledger ever lists it as
--- pending, check PRAGMA table_info(checkout_attributions) first and record the
--- file instead of running it. Tests apply it to fresh in-memory databases only.
+-- Production code has written staff_test since 3216cc3d (#990). Read only
+-- schema reads on 2026-12-06 found the column, with exactly this definition,
+-- in the dev, QA and production D1 databases. ADD COLUMN is not idempotent:
+-- running this file where the column exists fails with a duplicate column
+-- error. Before applying it anywhere, check
+-- PRAGMA table_info(checkout_attributions). If staff_test is missing there,
+-- apply the file with the owner's approval (dev, then QA, then production).
+-- Fresh databases, such as the tests' in-memory ones, apply it in order with
+-- the other migrations.
 --
 -- Preserve the browser's explicit staff-validation classification through
 -- delayed purchase/refund delivery. This is not authorization or consent.
