@@ -72,6 +72,8 @@ This one class may be released in bulk, with one receipt per claim (migration 03
 
 Everything else stays on the evidence procedure above: billing, webhook, analytics, follow-up, retention, inactivity and maintenance claims, and every `uncertain` claim. An account with an unfinished billing claim keeps all of its API claims held until that billing claim is reconciled.
 
+The rule does not depend on when a claim was stranded. A claim stranded after PR #1309 (replayed through dev0 as #1314), by an isolate killed outright or by a handler still running 30 seconds after its client left, is released the same way once it meets every condition above.
+
 The migration's trigger checks every condition again when each receipt is written and settles exactly that claim; any mismatch aborts the whole statement. A claim can be receipted only once.
 
 ```sh
@@ -85,4 +87,21 @@ node app/scripts/stale-api-claim-release.mjs --env=qa
 node app/scripts/stale-api-claim-release.mjs --env=qa --apply --batch=qa-YYYYMMDD-1 --operator=NAME
 ```
 
-A production apply is refused (`production_release_held`) until the QA application has been reviewed; lifting the hold is a reviewed code change. Afterwards the preview must show `releasable_claims: 0`, the batch receipts must equal the earlier releasable count, and the `held_*` counts must be unchanged.
+A production apply is refused (`production_release_held`) until the QA application has been reviewed; lifting the hold is a reviewed code change.
+
+Use a new `--batch` for every run, so that a batch's receipts belong to one run. To review an apply:
+
+- Every receipt in the batch points to a claim that is now `finished`, with the same owner, receipted at least 24 hours after the claim was created: the query below returns `0` for `not_finished`, `under_24_hours` and `owner_mismatch`.
+- `receipts.released` is what the run released. It can be higher than `before.releasable_claims`, because the tool checks again before every round and also releases a claim that turns 24 hours old during the run.
+- `after.releasable_claims` is `0`, unless a claim turned 24 hours old after the last round.
+- The `held_*` counts are information only. Live requests, voice calls and billing claims change them during normal traffic, so a correct run does not leave them unchanged.
+
+```sql
+SELECT COUNT(*) AS receipts,
+  COUNT(CASE WHEN c.state IS NOT 'finished' THEN 1 END) AS not_finished,
+  COUNT(CASE WHEN julianday(r.created_at) - julianday(r.claim_created_at) < 1 THEN 1 END) AS under_24_hours,
+  COUNT(CASE WHEN c.auth_id IS NOT r.auth_id THEN 1 END) AS owner_mismatch
+FROM account_operation_stale_releases r
+LEFT JOIN account_operation_claims c ON c.id = r.operation_id
+WHERE r.batch_ref = 'qa-YYYYMMDD-1';
+```
