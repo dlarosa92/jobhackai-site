@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "description": "Declared exceptions for app/scripts/release-parity.mjs. Every entry needs a reason. Usage and format: docs/release-parity.md.",
+  "content": [
+    { "glob": "app/functions/api/directory-requests.js", "reason": "Directory listing request intake stays dev only (docs/directory-request-development.md: Do not migrate QA or production)." },
+    { "glob": "app/functions/_lib/directory-requests.js", "reason": "Directory listing request intake stays dev only (docs/directory-request-development.md: Do not migrate QA or production)." },
+    { "glob": "app/functions/api/admin/directory-notifications.js", "reason": "Directory listing request intake stays dev only (docs/directory-request-development.md: Do not migrate QA or production)." },
+    { "glob": "app/functions/_lib/__tests__/directory-requests.test.mjs", "reason": "Directory listing request intake stays dev only (docs/directory-request-development.md: Do not migrate QA or production)." },
+    { "glob": "app/db/migrations/030_directory_requests.sql", "reason": "Directory listing request intake stays dev only (docs/directory-request-development.md: Do not migrate QA or production)." },
+    { "glob": "app/db/migrations/031_directory_request_categories.sql", "reason": "Directory listing request intake stays dev only (docs/directory-request-development.md: Do not migrate QA or production)." },
+    { "glob": "docs/directory-request-development.md", "reason": "Directory listing request intake stays dev only (docs/directory-request-development.md: Do not migrate QA or production)." },
+    { "glob": "docs/directory-api-promotion-2026-09-22.md", "reason": "Directory listing request intake stays dev only (docs/directory-request-development.md: Do not migrate QA or production)." },
+    { "glob": "marketing/directory/get-listed.html", "reason": "Directory listing request intake stays dev only (docs/directory-request-development.md: Do not migrate QA or production)." },
+    { "glob": "marketing/directory/request-form.js", "reason": "Directory listing request intake stays dev only (docs/directory-request-development.md: Do not migrate QA or production)." },
+    { "glob": "marketing/directory/get-listed.md", "reason": "Generated agent Markdown of the dev only intake page marketing/directory/get-listed.html, which is noindex on dev and so has no Markdown twin there (docs/directory-request-development.md: Do not migrate QA or production)." },
+    { "glob": "marketing/tests/directory-request-form.test.mjs", "reason": "Directory listing request intake stays dev only (docs/directory-request-development.md: Do not migrate QA or production)." },
+    { "glob": "workers/voice-deadlines/tests/directory-requests.test.ts", "reason": "Directory listing request intake stays dev only (docs/directory-request-development.md: Do not migrate QA or production)." },
+    { "glob": ".github/workflows/test-directory-requests.yml", "reason": "Directory listing request intake stays dev only (docs/directory-request-development.md: Do not migrate QA or production)." }
+  ],
+  "schema": [
+    { "type": "table", "name": "directory_requests", "onlyIn": ["dev"], "reason": "Migrations 030 and 031 are applied to the dev database only (docs/directory-request-development.md: Do not migrate QA or production)." },
+    { "type": "index", "name": "directory_requests_abuse", "onlyIn": ["dev"], "reason": "Migration 030 is applied to the dev database only (docs/directory-request-development.md: Do not migrate QA or production)." },
+    { "type": "index", "name": "directory_requests_notifications", "onlyIn": ["dev"], "reason": "Migration 030 is applied to the dev database only (docs/directory-request-development.md: Do not migrate QA or production)." },
+    { "type": "index", "name": "directory_requests_category_created", "onlyIn": ["dev"], "reason": "Migration 031 is applied to the dev database only (docs/directory-request-development.md: Do not migrate QA or production)." }
+  ],
+  "served": [
+    { "glob": "marketing/directory/get-listed.html", "reason": "Directory listing request intake stays dev only (docs/directory-request-development.md: Do not migrate QA or production)." },
+    { "glob": "marketing/directory/request-form.js", "reason": "Directory listing request intake stays dev only (docs/directory-request-development.md: Do not migrate QA or production)." },
+    { "glob": "marketing/directory/get-listed.md", "reason": "Generated agent Markdown of the dev only intake page marketing/directory/get-listed.html, which is noindex on dev and so has no Markdown twin there (docs/directory-request-development.md: Do not migrate QA or production)." },
+    { "glob": "pricing-a.html", "reason": "app/functions/pricing-a.js answers /pricing-a with a redirect to /pricing, so this file is never served as itself." },
+    { "glob": "voice-connection-check.html", "envs": ["prod"], "reason": "app/functions/_middleware.js NON_PRODUCTION_ONLY_DEBUG_PATHS answers 404 for this page in production." },
+    { "glob": "voice-coaching-check.html", "envs": ["prod"], "reason": "app/functions/_middleware.js NON_PRODUCTION_ONLY_DEBUG_PATHS answers 404 for this page in production." },
+    { "glob": "text-model-check.html", "envs": ["prod"], "reason": "app/functions/_middleware.js NON_PRODUCTION_ONLY_DEBUG_PATHS answers 404 for this page in production." }
+  ]
+}
