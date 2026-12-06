@@ -8,6 +8,7 @@ import { withAccountOperation, queueAccountWork, accountOperationEnv } from '../
 import { stripe } from '../billing-utils.js';
 import { beginDeletionAdmission, assertDeletionQuiescent } from '../account-deletion-admission.js';
 import { ensureUserIdentity } from '../db.js';
+import { welcomeEmailWanted, queueWelcomeEmail } from '../welcome-email.js';
 if (!globalThis.crypto) globalThis.crypto = webcrypto;
 
 function deferred() {
@@ -34,6 +35,7 @@ function setup(t, path = '/api/stripe-checkout', token = 'valid', method = 'POST
 function middleware() {
   const source = readFileSync(new URL('../../api/_middleware.js', import.meta.url), 'utf8');
   const sandbox = { URL, Response, Set, JSON, String, console, withAccountOperation, ensureUserIdentity,
+    welcomeEmailWanted, queueWelcomeEmail,
     getBearer: request => request.headers.get('Authorization')?.replace(/^Bearer /, ''),
     verifyFirebaseIdToken: async token => {
       if (token !== 'valid') throw Error('private token diagnostic');

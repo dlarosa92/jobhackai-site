@@ -59,6 +59,14 @@ function hasEmail(value) {
   return typeof value === 'string' && value.trim() !== '';
 }
 
+// Before migration 037 the welcome email marker column does not exist.
+const WELCOME_MARKER_MISSING = /no such column: welcome_email_sent_at\b/;
+
+function selectIdentity(db, authId, withMarker) {
+  const columns = withMarker ? 'id, email, welcome_email_sent_at' : 'id, email';
+  return db.prepare(`SELECT ${columns} FROM users WHERE auth_id = ?`).bind(authId).first();
+}
+
 async function findUserByAuthId(db, authId) {
   // First, try with plan column (new schema)
   try {
@@ -123,16 +131,32 @@ async function insertUserBehindDeletionFence(db, authId, email, recordLogin) {
  * email is never replaced here; email changes stay with getOrCreateUserByAuthId.
  * The deletion fence applies to creation and to filling a blank email.
  *
- * @returns {Promise<{outcome: 'present'|'created'|'email_filled'|'blocked_by_deletion'|'unavailable'}>}
- *   Database errors are thrown for the caller to log.
+ * With { welcomeEmail: true } the same read also returns the welcome email
+ * state (migration 037's marker), so an account already welcomed costs the
+ * API middleware no extra query: 'due' (marker NULL), 'done', or 'unknown'
+ * while the column does not exist yet. A missing column never breaks the
+ * identity sync: the read falls back to the columns it always had.
+ *
+ * @returns {Promise<{outcome: 'present'|'created'|'email_filled'|'blocked_by_deletion'|'unavailable',
+ *   welcomeEmail?: 'due'|'done'|'unknown'}>} Database errors are thrown for the caller to log.
  */
-export async function ensureUserIdentity(env, authId, email = null) {
+export async function ensureUserIdentity(env, authId, email = null, { welcomeEmail = false } = {}) {
   const db = getDb(env);
   if (!db || typeof authId !== 'string' || !authId) return { outcome: 'unavailable' };
   const firebaseEmail = hasEmail(email) ? email : null;
 
-  const existing = await db.prepare('SELECT id, email FROM users WHERE auth_id = ?').bind(authId).first();
-  if (existing && (hasEmail(existing.email) || !firebaseEmail)) return { outcome: 'present' };
+  let withMarker = welcomeEmail === true;
+  let existing;
+  try {
+    existing = await selectIdentity(db, authId, withMarker);
+  } catch (error) {
+    if (!withMarker || !WELCOME_MARKER_MISSING.test(String(error?.message))) throw error;
+    withMarker = false;
+    existing = await selectIdentity(db, authId, false);
+  }
+  const welcome = row => welcomeEmail !== true ? {}
+    : { welcomeEmail: !withMarker ? 'unknown' : row?.welcome_email_sent_at == null ? 'due' : 'done' };
+  if (existing && (hasEmail(existing.email) || !firebaseEmail)) return { outcome: 'present', ...welcome(existing) };
 
   // One statement: create the row, or fill a blank email on a row created
   // concurrently or earlier without one. Nothing else on an existing row changes.
@@ -143,14 +167,15 @@ export async function ensureUserIdentity(env, authId, email = null) {
        WHERE (users.email IS NULL OR TRIM(users.email) = '') AND excluded.email IS NOT NULL
      RETURNING id`
   ).bind(authId, firebaseEmail, authId, authId).first();
-  if (written) return { outcome: existing ? 'email_filled' : 'created' };
+  // A record created here has no marker yet: due.
+  if (written) return { outcome: existing ? 'email_filled' : 'created', ...welcome(existing) };
 
   // Nothing written: a concurrent request already completed the row, or the
   // deletion fence refused it. A row still missing, or still without the email
   // we had, means the fence refused.
-  const current = await db.prepare('SELECT id, email FROM users WHERE auth_id = ?').bind(authId).first();
+  const current = await selectIdentity(db, authId, withMarker);
   const complete = current && (hasEmail(current.email) || !firebaseEmail);
-  return { outcome: complete ? 'present' : 'blocked_by_deletion' };
+  return complete ? { outcome: 'present', ...welcome(current) } : { outcome: 'blocked_by_deletion' };
 }
 
 /**

@@ -71,7 +71,9 @@ function normalizeAppOrigin(appOrigin) {
 }
 
 /**
- * Welcome email sent on first account creation
+ * Welcome email, sent once per account after its address is verified
+ * (welcome-email.js). Never sent to an account that existed before
+ * migration 037.
  */
 export function welcomeEmail(userName, appOrigin) {
   const name = escapeHtml(userName || 'there');

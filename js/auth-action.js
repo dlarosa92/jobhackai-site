@@ -36,6 +36,36 @@ const goToDashboardBtn = document.getElementById("goToDashboardBtn");
 const ROUTE_LOCK_KEY = 'jh_email_verification_route_lock';
 const ROUTE_LOCK_TTL_MS = 2 * 60 * 1000;
 
+// Applying the link verifies the address, but the cached ID token keeps
+// saying email_verified false until it is refreshed, and reload() does not
+// refresh it. The API sends the welcome email only for a verified token, so
+// the token is refreshed once as soon as the link is applied. Leaving the
+// page waits for that refresh for at most TOKEN_REFRESH_WAIT_MS, and usually
+// not at all. The paid route forces its own refresh before checkout.
+const TOKEN_REFRESH_WAIT_MS = 1500;
+let verifiedTokenRefresh = null;
+
+function refreshVerifiedToken() {
+  if (!verifiedTokenRefresh) {
+    verifiedTokenRefresh = (async () => {
+      try {
+        await auth.authStateReady?.();
+        await auth.currentUser?.getIdToken?.(true);
+      } catch (_) { /* a later refresh carries the verified claim */ }
+    })();
+  }
+  return verifiedTokenRefresh;
+}
+
+function waitForVerifiedToken() {
+  if (!verifiedTokenRefresh) return Promise.resolve();
+  let timer = null;
+  return Promise.race([
+    verifiedTokenRefresh,
+    new Promise(resolve => { timer = setTimeout(resolve, TOKEN_REFRESH_WAIT_MS); })
+  ]).finally(() => clearTimeout(timer));
+}
+
 // Password reset form elements
 const newPasswordInput = document.getElementById("newPassword");
 const confirmPasswordInput = document.getElementById("confirmPassword");
@@ -342,6 +372,8 @@ async function routeAfterVerification() {
         }
       }, 500);
     }
+    // Leave with the verified token (see refreshVerifiedToken).
+    await waitForVerifiedToken();
     // Use replace to avoid adding to browser history
     window.location.replace(toolReturn.destination());
   }
@@ -357,6 +389,7 @@ async function handleEmailVerification() {
     
     // Try to refresh current user session if available
     try { await auth.currentUser?.reload?.(); } catch (_) {}
+    refreshVerifiedToken();
     try { sessionStorage.setItem('emailJustVerified', '1'); } catch (_) {}
     try { localStorage.setItem('emailJustVerified', String(Date.now())); } catch (_) {}
     try {
@@ -461,6 +494,7 @@ async function handleEmailVerification() {
       // Verification succeeded despite the error — continue the normal success flow
       // Use same opener-tab handoff logic as success path to avoid double routing
       console.log('Email already verified despite applyActionCode error, continuing success flow');
+      refreshVerifiedToken();
       try { sessionStorage.setItem('emailJustVerified', '1'); } catch (_) {}
       try { localStorage.setItem('emailJustVerified', String(Date.now())); } catch (_) {}
       try {
@@ -646,13 +680,14 @@ async function initialize() {
     window.location.href = toolReturn.carryTo(loginUrl);
   });
   
-  goToDashboardBtn.addEventListener('click', (e) => {
+  goToDashboardBtn.addEventListener('click', async (e) => {
     const selectedPlan = getSelectedPlanFromStorage();
     if (planRequiresPayment(selectedPlan)) {
       e.preventDefault();
       routeAfterVerification();
       return;
     }
+    await waitForVerifiedToken();
     window.location.href = '/dashboard.html';
   });
   
