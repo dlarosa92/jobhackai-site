@@ -25,7 +25,7 @@ Migration 028 creates a job outside the users foreign-key tree. Its initial snap
 
 The storage helper has four phases: prepared, billing_verified, identity_removed and complete. Only the caller that has actually confirmed billing and Firebase results may advance it. A crash or timeout during identity deletion leaves billing_verified; recovery must reconcile the identity instead of inferring success. This phase record does not itself perform those provider operations or certify their outcome.
 
-For an identity-confirmed job, cleanup first makes its storage-key manifest durable and writes the authoritative deletion tombstone. It deletes each KV key without swallowing errors. A failed key leaves every D1 content reference and the job available for retry. A single D1 batch then removes content, the account, consent-owned campaign links and queued Analytics delivery, and records completion. A failed statement rolls back the entire batch. Payment/refund/ledger records remain financial history. Completion clears the recovery email and storage paths; the operational UID receipt and existing fraud-prevention tombstone remain.
+For an identity-confirmed job, cleanup first makes its storage-key manifest durable and writes the authoritative deletion tombstone. It deletes each KV key without swallowing errors. A failed key leaves every D1 content reference and the job available for retry. A single D1 batch then removes content, the account, consent-owned campaign links and queued Analytics delivery, and records completion. A failed statement rolls back the entire batch. Payment/refund/ledger records remain financial history. Completion clears the recovery email and storage paths; the operational UID receipt and existing fraud-prevention tombstone remain. The tombstone keeps only a one way hash of the normalized address.
 
 The final transaction checks UID/user-ID ownership again; a changed owner rolls back erasure. This is defense against stale recovery data, not an application-wide write lock. New requests, pending Checkouts and webhook races still require the integration below.
 
@@ -167,6 +167,10 @@ The inactive-account worker now runs an independent completion outbox pass befor
 Acceptance clears the address immediately. Unsent addresses become eligible for redaction at seven days and address-free terminal notification receipts for purging at 90 days, in batches of 100 each; expiry backlog is reported and fails an executing scheduled run until cleared. A late provider receipt can settle without restoring a redacted address. Audit remains read-only. Failure never reopens erasure or recreates user content, and completed recovery never restages a purged notice. These retention periods do not delete operational UID receipts or existing anti-abuse tombstones. No real email, migration or deployment was performed.
 
 December 6 update: audit is no longer read-only for notices. Redaction and receipt purging now run in every `INACTIVITY_MODE`, because these notices also follow user requested deletions. Sending has its own `DELETION_NOTICE_SENDING` setting (exact value `enabled` sends; anything else holds, and a value other than absent, empty or `held` also reports a failure). The [worker runbook](../workers/inactive-account-cleaner/README.md#completion-notice-settings) documents the counters and the release step.
+
+## Deletion tombstone hashing (December 6)
+
+The fraud-prevention tombstone no longer stores an address. `deleted_auth_ids.email` keeps a one way hash of the normalized address, the trial check matches that hash (and, until conversion completes everywhere, the raw value of older rows), and the inactive account cleaner converts older rows in bounded batches in every mode. See [deletion tombstone addresses](../workers/inactive-account-cleaner/README.md#deletion-tombstone-addresses).
 
 ## Interrupted deletion execution recovery (draft)
 

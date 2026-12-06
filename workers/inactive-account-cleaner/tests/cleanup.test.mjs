@@ -7,6 +7,7 @@ import { pathToFileURL } from 'node:url';
 import { sqliteD1 } from '../../../app/functions/_lib/__tests__/sqlite-d1-helper.mjs';
 import { admitAccountOperation,beginDeletionAdmission,assertDeletionQuiescent } from '../../../app/functions/_lib/account-deletion-admission.js';
 import { prepareDeletionRecovery,advanceDeletionRecovery } from '../../../app/functions/_lib/account-deletion-recovery.js';
+import { tombstoneEmailHash } from '../../../app/functions/_lib/tombstone-email.js';
 import { runInactiveAccountCleanup as runSource,default as sourceWorker } from '../src/index.js';
 if(!globalThis.crypto)globalThis.crypto=webcrypto;
 const compiled=process.env.JOBHACKAI_INACTIVE_BUNDLE;
@@ -199,6 +200,45 @@ test('scheduled retention backlog fails the tick in every mode and holds only th
   const cleared=await f.run();assert.equal(cleared.notifications.addresses_redacted,2);assert.equal(cleared.retention_failed,0);
   assert.equal(cleared.failed,0);assert.equal(cleared.cursor_advanced,true);
   assert.equal(await f.db.prepare('SELECT COUNT(*) AS n FROM account_deletion_notifications WHERE email IS NOT NULL').first('n'),0);assert.equal(f.sent().length,0);
+});
+const tombstoneEmail=(f,uid)=>f.db.prepare('SELECT email FROM deleted_auth_ids WHERE auth_id=?').bind(uid).first('email');
+function cleanerLogs(t) {
+  const lines=[];t.mock.method(console,'log',(...args)=>{if(String(args[0]).startsWith('[inactive-cleaner]'))lines.push(JSON.stringify(args));});
+  return lines;
+}
+test('scheduled retention converts raw tombstone emails in every mode and logs counts only',async t=>{
+  const f=setup(t),logs=cleanerLogs(t),kept=await tombstoneEmailHash('kept@example.test');
+  delete f.env.INACTIVITY_MODE;delete f.env.INACTIVITY_TEST_UID;f.state.refresh=new Date().toISOString();
+  f.db.exec(`INSERT INTO deleted_auth_ids(auth_id,email) VALUES('gone1',' Gone1@Example.TEST '),('gone2','${kept}')`);
+  const audit=await f.run();assert.equal(audit.mode,'audit');
+  assert.deepEqual(audit.tombstones,{converted:1,skipped:0,failed:0,remaining:0});assert.equal(audit.retention_failed,0);
+  assert.equal(await tombstoneEmail(f,'gone1'),await tombstoneEmailHash('gone1@example.test'));assert.equal(await tombstoneEmail(f,'gone2'),kept);
+  f.db.exec("INSERT INTO deleted_auth_ids(auth_id,email) VALUES('gone3','gone3@example.test')");
+  f.env.INACTIVITY_MODE='execute';f.env.INACTIVITY_TEST_UID='owner';
+  const scoped=await f.run();assert.deepEqual(scoped.tombstones,{converted:0,skipped:0,failed:0,remaining:0});
+  assert.equal(await tombstoneEmail(f,'gone3'),'gone3@example.test');
+  f.env.ENVIRONMENT='production';f.env.FRONTEND_URL='https://app.jobhackai.io';f.env.STRIPE_SECRET_KEY='sk_live_fixture_only';delete f.env.INACTIVITY_TEST_UID;
+  await f.tick();assert.equal(await tombstoneEmail(f,'gone3'),await tombstoneEmailHash('gone3@example.test'));
+  assert.equal(await f.db.prepare("SELECT COUNT(*) AS n FROM deleted_auth_ids WHERE email LIKE '%@%'").first('n'),0);
+  assert.ok(logs.length>=3);for(const line of logs)assert.doesNotMatch(line,/@|example\.test|sha256:|gone|owner/i);
+});
+test('scheduled retention tombstone conversion failure never stops notice handling or deletion work',async t=>{
+  const f=setup(t),logs=cleanerLogs(t);acceptedWarning(f);
+  f.env.ENVIRONMENT='production';f.env.FRONTEND_URL='https://app.jobhackai.io';f.env.STRIPE_SECRET_KEY='sk_live_fixture_only';delete f.env.INACTIVITY_TEST_UID;
+  f.db.exec(`INSERT INTO deleted_auth_ids(auth_id,email) VALUES('a-stuck','stuck@example.test');
+    CREATE TRIGGER deny_stuck BEFORE UPDATE ON deleted_auth_ids WHEN OLD.auth_id='a-stuck' BEGIN SELECT RAISE(ABORT,'fixture conversion failure'); END;`);
+  const first=await f.run();
+  assert.deepEqual(first.tombstones,{converted:0,skipped:0,failed:1,remaining:1});assert.equal(first.retention_failed,1);
+  assert.equal(first.completed,1);assert.equal(first.failed,0);assert.equal(first.cursor_advanced,true);assert.equal(f.deleted.has('owner'),true);
+  assert.equal(await tombstoneEmail(f,'owner'),await tombstoneEmailHash('owner@example.test'));
+  await assert.rejects(f.tick(),/inactivity_batch_requires_review/);
+  const notice=await f.notice();assert.equal(notice.state,'sent');assert.equal(notice.email,null);assert.equal(f.sent().length,1);
+  const db=f.db;f.env.JOBHACKAI_DB={prepare(sql){if(sql.includes('FROM deleted_auth_ids WHERE email IS NOT NULL'))throw Error('fixture conversion outage');return db.prepare(sql);},
+    batch:statements=>db.batch(statements),exec:script=>db.exec(script)};
+  const outage=await f.run();assert.deepEqual(outage.tombstones,{converted:0,skipped:0,failed:1,remaining:null});
+  assert.equal(outage.retention_failed,1);assert.equal(outage.failed,0);assert.equal(outage.notifications.sending,'enabled');assert.equal(outage.cursor_advanced,true);
+  assert.equal(await tombstoneEmail(f,'a-stuck'),'stuck@example.test');
+  for(const line of logs)assert.doesNotMatch(line,/@|example\.test|sha256:|stuck|owner|fixture conversion/i);
 });
 test('a missing address cannot be silently marked warned or deleted',async t=>{
   const f=setup(t);f.db.exec('UPDATE users SET email=NULL');await f.run();
