@@ -3,9 +3,9 @@ const path = require('path');
 const fs = require('fs');
 
 // Every page.waitForFunction call here passes its options as the third
-// argument. They used to be passed as the second (the page function's
-// argument), where Playwright ignores them, so the config's actionTimeout of
-// 20 s applied to every wait. WAIT_MS keeps that value.
+// argument. All but the score ring wait used to pass them as the second (the
+// page function's argument), where Playwright ignores them, so the config's
+// actionTimeout of 20 s applied to those waits. WAIT_MS keeps that value.
 const WAIT_MS = 20000;
 
 // The only storage this test clears: resume caches that could open the page on
@@ -156,8 +156,9 @@ test.describe('Resume Feedback', () => {
     // Upload + ATS scoring can exceed default 30s timeout; allow up to 2 minutes
     test.setTimeout(120000);
     
-    // CRITICAL: Intercept KV fetch to return null (simplest solution - prevents cached state from loading)
-    // This ensures the page always shows upload form, not cached results
+    // Defensive: this page does not request /api/ats-score-persist today (the
+    // dashboard does). If it ever does, answer with no cached score so the
+    // upload form shows instead of earlier results.
     await page.route('**/api/ats-score-persist', async route => {
       // Return empty response to prevent KV cache from loading
       await route.fulfill({
@@ -456,32 +457,30 @@ test.describe('Resume Feedback', () => {
         { timeout: 60000 }
       );
     } catch (error) {
-      console.log('⚠️ [TEST #15] ATS score API did not respond within 60s, skipping');
-      test.info().skip('ATS score API did not respond within 60s – backend may be degraded.');
-      return;
+      throw new Error('ATS score API did not respond within 60 s');
     }
     
     if (!atsResponse.ok()) {
-      const errorText = await atsResponse.text().catch(() => 'Unknown error');
+      const errorText = await atsResponse.text().catch(() => '');
       let errorCode = 'unparsed';
       try { errorCode = JSON.parse(errorText).error || 'none'; } catch (_) {}
-      // A free account has one lifetime ATS score (403 "Usage limit reached").
-      console.log(`⚠️ [TEST #15] ATS score API returned ${atsResponse.status()} (error: ${errorCode}), skipping the score check`);
-      test.info().skip(`ATS score API failed (${atsResponse.status()}): ${errorText}`);
-      return;
+      // A free account has one lifetime ATS score, so the shared test account
+      // gets 403 "Usage limit reached" once it has used it. That alone skips
+      // the score check; any other failure fails the test. Only the status and
+      // the error code are printed, never the body.
+      if (atsResponse.status() === 403 && errorCode === 'Usage limit reached') {
+        console.log('⚠️ [TEST #15] ATS score API returned 403 (Usage limit reached), skipping the score check');
+        test.info().skip('Free plan ATS score already used by the shared test account.');
+        return;
+      }
+      throw new Error(`ATS score API failed with status ${atsResponse.status()} (error: ${errorCode})`);
     }
     
     const atsData = await atsResponse.json().catch(() => null);
-    if (!atsData || typeof atsData.score !== 'number') {
-      test.info().skip('ATS score API response missing numeric score – skipping UI assertion.');
-      return;
+    if (!atsData || typeof atsData.score !== 'number' || !Number.isFinite(atsData.score)) {
+      throw new Error('ATS score API response has no numeric score');
     }
-    
-    const atsScoreValue = Number(atsData.score);
-    if (!Number.isFinite(atsScoreValue)) {
-      test.info().skip(`ATS score value was not numeric: ${atsData.score}`);
-      return;
-    }
+    const atsScoreValue = atsData.score;
     console.log('🔍 [TEST #15] ATS score response:', JSON.stringify(atsData, null, 2));
     
     await page.waitForFunction(expectedScore => {
