@@ -138,8 +138,11 @@ try {
   const kvKey = rawTextLocation;
   
   try {
-    // wrangler 4 spells the removed `kv:key get` as `kv key get`.
-    const kvResult = wrangler(['kv', 'key', 'get', kvKey, `--env=${environment}`]);
+    // Same arguments as before the pin. wrangler 4 has no `kv:key` command,
+    // so this step fails loudly, as it already did with wrangler 4 before
+    // the pin. Its replacement, `kv key get`, reads local storage unless it
+    // is given --remote and a namespace; choosing that is a separate change.
+    const kvResult = wrangler(['kv:key', 'get', kvKey, `--env=${environment}`]);
     
     if (!kvResult || kvResult.trim() === '') {
       console.log('⚠️  Resume text not found in KV (may have expired or been deleted)');
