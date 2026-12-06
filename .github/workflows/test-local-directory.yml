@@ -1,0 +1,23 @@
+name: Directory release checks
+on:
+  pull_request:
+    paths:
+      - 'marketing/directory/**'
+      - 'marketing/scripts/*directory*.mjs'
+      - 'marketing/data/directory/**'
+      - 'marketing/sitemap.xml'
+      - 'marketing/tests/directory*.test.mjs'
+      - 'app/functions/**/directory*'
+      - 'app/db/migrations/*directory*.sql'
+      - '.github/workflows/test-local-directory.yml'
+jobs:
+  directory:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm --prefix marketing ci --ignore-scripts
+      - run: node marketing/scripts/build-directory.mjs && git diff --exit-code -- marketing/directory marketing/sitemap.xml
+      - run: node --test app/functions/_lib/__tests__/directory-requests.test.mjs marketing/tests/directory*.test.mjs
