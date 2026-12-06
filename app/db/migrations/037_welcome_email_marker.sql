@@ -1,12 +1,14 @@
 -- Migration 037: welcome email marker, and the cutoff for existing accounts.
 --
--- The API middleware sends one welcome email per account once its address is
--- verified: an email signup after its verification link, a Google or LinkedIn
--- signup at its first authenticated request (app/functions/_lib/welcome-email.js,
--- docs/welcome-email.md). users.welcome_email_sent_at records it:
+-- The API middleware sends one welcome email per account in this database
+-- once its address is verified: an email signup after its verification link,
+-- a Google or LinkedIn signup at its first authenticated request
+-- (app/functions/_lib/welcome-email.js, docs/welcome-email.md).
+-- users.welcome_email_sent_at records it:
 --   NULL            due; only records created after the backfill below
 --   a timestamp     claimed right before sending, and kept once Resend accepted
 --                   the email or its outcome was ambiguous: never sent twice
+--                   from this database
 --   'rejected'      Resend rejected the request (400 or 422)
 --   'existing'      the Firebase account predates the cutoff; its record only
 --                   appeared later
@@ -19,18 +21,41 @@
 -- the sender reads the account's creation time from Firebase and marks it
 -- 'existing' instead of emailing it when it predates the cutoff.
 --
--- Operator order, each step with the owner's approval: apply to dev, then QA,
+-- The marker is per database, not per Firebase account. Dev and QA serve one
+-- Firebase project (js/firebase-config.js) but each has its own database, so
+-- an account used on both gets one welcome from each while the switch is on
+-- in both. Operator rule: while dev and QA share a Firebase project,
+-- WELCOME_EMAIL_ENABLED may be 'true' in at most one of the dev and QA Pages
+-- projects at a time. Turn it off in one, and wait until that deployment is
+-- live, before turning it on in the other. Step 2 below then moves the cutoff
+-- past the creation of every account the other environment could have
+-- welcomed, so no account gets a second welcome across dev and QA. Production
+-- has its own Firebase project and is independent.
+--
+-- Applying it, each step with the owner's approval: apply to dev, then QA,
 -- before the code that reads these is deployed there; apply to production
 -- right before the release merge into main. Run the statements one at a time,
 -- in this order. Code that runs before this migration sends nothing (with the
--- switch on, it logs schema_outdated once per isolate). WELCOME_EMAIL_ENABLED
--- stays unset (off) until the environment has been checked.
+-- switch on, it logs schema_outdated once per isolate).
 --
 -- The ALTER runs once per database (SQLite has no ADD COLUMN IF NOT EXISTS).
 -- Everything after it is safe to run again: it marks only records still NULL
--- and moves the cutoff forward. Run those statements again right before
--- turning WELCOME_EMAIL_ENABLED on, so every account created while it was off
--- (including any the old checkout email already welcomed) counts as existing.
+-- and moves the cutoff forward.
+--
+-- Turning WELCOME_EMAIL_ENABLED on, every time and in each environment, in
+-- this order:
+--   1. Deploy the release that no longer sends the welcome email from
+--      checkout, with WELCOME_EMAIL_ENABLED unset (off). Never turn it on in
+--      that release deployment itself. Once it is deployed, a later switch on
+--      starts at step 2.
+--   2. Once that deployment is live there (and, in dev or QA, once the switch
+--      is off in the other and that deployment is live too), run the backfill
+--      UPDATE and the cutoff INSERT below again, so every account created
+--      until then (including any the old checkout email already welcomed)
+--      counts as existing.
+--   3. Only then, once the environment has been checked, set
+--      WELCOME_EMAIL_ENABLED to true and redeploy: Pages variables apply at
+--      the next deployment.
 --
 -- Verify:
 --   npx wrangler d1 execute <db> --remote --command="SELECT COUNT(*) FROM users WHERE welcome_email_sent_at IS NULL;"
