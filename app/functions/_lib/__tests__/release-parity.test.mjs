@@ -67,15 +67,15 @@ function routed(databases) {
   return { issued, query };
 }
 
-// The three databases as they were when this tool was written: QA alone has
-// the 010 index; production lacks the 002 indexes, idx_first_snapshot_user_id
-// and migration 036, and alone has leads; dev alone has the directory request
-// intake (030, 031), which stays dev only.
+// The three databases before the parity steps of 2026-12-06: QA alone had the
+// 010 index; production lacked the 002 indexes, idx_first_snapshot_user_id and
+// migration 036, and alone had leads. The directory request intake (030, 031)
+// is in all three, identical, as the first run against D1 found.
+const INTAKE_MIGRATIONS = ['030_directory_requests.sql', '031_directory_request_categories.sql'];
 function realisticDatabases(t) {
-  const base = [repoFile('app/db/schema.sql'), ...SHARED_MIGRATIONS.map(migration)];
+  const base = [repoFile('app/db/schema.sql'), ...SHARED_MIGRATIONS.map(migration), ...INTAKE_MIGRATIONS.map(migration)];
   return {
-    dev: database(t, ...base, migration('030_directory_requests.sql'), migration('031_directory_request_categories.sql'),
-      migration('036_stale_api_claim_releases.sql')),
+    dev: database(t, ...base, migration('036_stale_api_claim_releases.sql')),
     qa: database(t, ...base, migration('010_add_unique_ats_score_usage.sql'), migration('036_stale_api_claim_releases.sql')),
     prod: database(t, ...base, 'DROP INDEX idx_feature_daily_usage_user_id', 'DROP INDEX idx_feature_daily_usage_feature',
       'DROP INDEX idx_feature_daily_usage_date', 'DROP INDEX idx_feature_daily_usage_user_feature_date',
@@ -86,7 +86,7 @@ function realisticDatabases(t) {
 const describeDifferences = list => list.map(item => `${item.status} ${item.type} ${item.name}` +
   (item.status === 'missing' ? ` in ${item.presentIn}` : '')).sort();
 
-test('schema reports each known gap per pair and allows only the dev only intake', async t => {
+test('schema reports each known gap per pair and excuses nothing', async t => {
   const { issued, query } = routed(realisticDatabases(t));
   const { code, report, text } = await runMain(['schema'], { query });
   assert.equal(code, 1);
@@ -99,9 +99,7 @@ test('schema reports each known gap per pair and allows only the dev only intake
   const pair = name => report.pairs.find(item => item.pair === name);
 
   assert.deepEqual(describeDifferences(pair('dev:qa').differences), ['missing index idx_usage_events_user_feature_unique in qa']);
-  const intake = ['missing index directory_requests_abuse in dev', 'missing index directory_requests_category_created in dev',
-    'missing index directory_requests_notifications in dev', 'missing table directory_requests in dev'];
-  assert.deepEqual(describeDifferences(pair('dev:qa').allowed), intake);
+  assert.deepEqual(pair('dev:qa').allowed, []);
 
   const productionGaps = ['missing index idx_feature_daily_usage_date in qa', 'missing index idx_feature_daily_usage_feature in qa',
     'missing index idx_feature_daily_usage_user_feature_date in qa', 'missing index idx_feature_daily_usage_user_id in qa',
@@ -113,8 +111,10 @@ test('schema reports each known gap per pair and allows only the dev only intake
   assert.deepEqual(pair('qa:prod').allowed, []);
   assert.deepEqual(describeDifferences(pair('dev:prod').differences),
     productionGaps.filter(item => !item.includes('idx_usage_events')).map(item => item.replace(/ in qa$/, ' in dev')).sort());
-  assert.deepEqual(describeDifferences(pair('dev:prod').allowed), intake);
-  assert.deepEqual(report.counts, { pairs: 3, differences: 22, allowed: 8, violations: 0 });
+  assert.deepEqual(pair('dev:prod').allowed, []);
+  assert.deepEqual(report.counts, { pairs: 3, differences: 22, allowed: 0, violations: 0 });
+  // The intake is compared like any other object: identical, so never listed.
+  assert.equal(/directory_requests/.test(JSON.stringify(report.pairs)), false);
   assert.deepEqual([report.violations, report.notes], [[], []]);
 
   // Missing objects carry their normalized definition.
@@ -336,14 +336,27 @@ test('the schema reader can send only the fixed SELECT statements', async () => 
     detail: { environment: 'dev', query: 'objects', cause: 'reconciliation_database_request_failed' } });
 });
 
+// A declared dev only object, for the onlyIn rules. The checked in allowlist
+// declares none.
+const DEV_ONLY_REASON = 'Example: declared dev only, so it must not exist in QA or production.';
+const DEV_ONLY_INTAKE = { version: 1, schema: [
+  { type: 'table', name: 'directory_requests', onlyIn: ['dev'], reason: DEV_ONLY_REASON },
+  { type: 'index', name: 'directory_requests_abuse', onlyIn: ['dev'], reason: DEV_ONLY_REASON },
+  { type: 'index', name: 'directory_requests_notifications', onlyIn: ['dev'], reason: DEV_ONLY_REASON },
+  { type: 'index', name: 'directory_requests_category_created', onlyIn: ['dev'], reason: DEV_ONLY_REASON }] };
+
 test('a dev only object outside dev is a violation, even when every environment has it', async t => {
-  const intake = [migration('030_directory_requests.sql'), migration('031_directory_request_categories.sql')];
+  const intake = INTAKE_MIGRATIONS.map(migration);
+  const devOnly = parseAllowlist(DEV_ONLY_INTAKE);
+  const allowFile = join(mkdtempSync(join(tmpdir(), 'release-parity-allow-')), 'dev-only.json');
+  t.after(() => rmSync(dirname(allowFile), { recursive: true, force: true }));
+  writeFileSync(allowFile, JSON.stringify(DEV_ONLY_INTAKE));
   const models = {
     dev: await readSchema('dev', queryOf(database(t, ...intake))),
     qa: await readSchema('qa', queryOf(database(t, ...intake))),
     prod: await readSchema('prod', queryOf(database(t)))
   };
-  const report = schemaReport({ envs: ['dev', 'qa', 'prod'], models, allowlist: defaultAllowlist() });
+  const report = schemaReport({ envs: ['dev', 'qa', 'prod'], models, allowlist: devOnly });
   assert.equal(report.ok, false);
   assert.deepEqual(describeDifferences(report.pairs[1].differences), ['missing index directory_requests_abuse in qa',
     'missing index directory_requests_category_created in qa', 'missing index directory_requests_notifications in qa',
@@ -353,21 +366,25 @@ test('a dev only object outside dev is a violation, even when every environment 
   const intakeObjects = ['index directory_requests_abuse', 'index directory_requests_category_created',
     'index directory_requests_notifications', 'table directory_requests'];
   assert.deepEqual(violations(report), intakeObjects.map(name => `present_outside_declared_environments ${name} qa`));
-  assert.ok(report.violations.every(item => canonicalJson(item.onlyIn) === '["dev"]' && item.reason.includes('Do not migrate QA or production')));
+  assert.ok(report.violations.every(item => canonicalJson(item.onlyIn) === '["dev"]' && item.reason === DEV_ONLY_REASON));
   assert.deepEqual([report.counts.violations, report.notes], [4, []]);
 
   // Migrated everywhere, the intake differs in no pair at all; the run must
   // still fail on it, from the CLI as well (exit 1), and for a qa and prod run.
   const everywhere = { dev: database(t, ...intake), qa: database(t, ...intake), prod: database(t, ...intake) };
-  const all = schemaReport({ envs: ['dev', 'qa', 'prod'], allowlist: defaultAllowlist(),
+  const all = schemaReport({ envs: ['dev', 'qa', 'prod'], allowlist: devOnly,
     models: { ...models, prod: await readSchema('prod', queryOf(everywhere.prod)) } });
   assert.deepEqual(all.pairs.map(pair => pair.differences.length + pair.allowed.length), [0, 0, 0]);
   assert.deepEqual([all.ok, all.counts.violations], [false, 4]);
   assert.deepEqual(violations(all), intakeObjects.map(name => `present_outside_declared_environments ${name} qa,prod`));
-  let run = await runMain(['schema'], { query: routed(everywhere).query });
+  let run = await runMain(['schema', `--allow=${allowFile}`], { query: routed(everywhere).query });
   assert.deepEqual([run.code, run.report.ok, run.report.counts], [1, false, { pairs: 3, differences: 0, allowed: 0, violations: 4 }]);
-  run = await runMain(['schema', '--envs=qa,prod'], { query: routed(everywhere).query });
+  run = await runMain(['schema', '--envs=qa,prod', `--allow=${allowFile}`], { query: routed(everywhere).query });
   assert.deepEqual([run.code, run.report.counts.violations, run.report.notes], [1, 4, []]);
+  // With the checked in allowlist, an intake that is everywhere and identical
+  // passes: it is not an exception.
+  run = await runMain(['schema'], { query: routed(everywhere).query });
+  assert.deepEqual([run.code, run.report.ok, run.report.counts], [0, true, { pairs: 3, differences: 0, allowed: 0, violations: 0 }]);
   // An entry without environments allows any difference of that object, and
   // an entry that matched nothing is reported.
   const allowlist = parseAllowlist({ version: 1, schema: [
@@ -407,21 +424,22 @@ test('SQL normalization drops formatting only', () => {
 
 test('the allowlist is explicit: every entry has a reason and nothing else is implied', () => {
   const parsed = defaultAllowlist();
-  assert.ok(parsed.content.length && parsed.schema.length && parsed.served.length);
-  const intake = ['app/functions/api/directory-requests.js', 'app/functions/_lib/directory-requests.js',
-    'app/functions/api/admin/directory-notifications.js', 'app/functions/_lib/__tests__/directory-requests.test.mjs',
-    'app/db/migrations/030_directory_requests.sql', 'app/db/migrations/031_directory_request_categories.sql',
-    'docs/directory-request-development.md', 'docs/directory-api-promotion-2026-09-22.md',
+  // No content or schema exception is declared. The directory request intake
+  // is live in every environment (its code is the same on dev0, develop and
+  // main, and its table is in all three databases), so it is compared.
+  assert.deepEqual([parsed.content, parsed.schema], [[], []]);
+  assert.deepEqual(parsed.served.map(entry => `${entry.glob} ${entry.envs ? entry.envs.join(',') : 'all'}`),
+    ['pricing-a.html all', 'voice-connection-check.html prod', 'voice-coaching-check.html prod', 'text-model-check.html prod']);
+  const compared = ['app/functions/api/directory-requests.js', 'app/functions/_lib/directory-requests.js',
+    'app/functions/api/admin/directory-notifications.js', 'app/db/migrations/030_directory_requests.sql',
+    'app/db/migrations/031_directory_request_categories.sql', 'docs/directory-request-development.md',
     'marketing/directory/get-listed.html', 'marketing/directory/get-listed.md', 'marketing/directory/request-form.js',
-    'marketing/tests/directory-request-form.test.mjs', 'workers/voice-deadlines/tests/directory-requests.test.ts',
-    '.github/workflows/test-directory-requests.yml'];
-  for (const path of intake) assert.ok(parsed.content.some(entry => entry.pattern.test(path)), path);
-  const compared = ['marketing/directory/index.html', 'marketing/directory/junk-removal/index.html', 'marketing/directory/directory.css',
-    'marketing/scripts/build-directory.mjs', 'marketing/tests/directory-consent.test.mjs', 'marketing/sitemap.xml',
-    'app/functions/api/directory-listings.js', 'app/db/migrations/036_stale_api_claim_releases.sql', 'docs/local-directory-pilot.md'];
-  for (const path of compared) assert.equal(parsed.content.some(entry => entry.pattern.test(path)), false, path);
+    'marketing/directory/index.html', 'marketing/scripts/build-directory.mjs', 'marketing/sitemap.xml',
+    'app/functions/api/directory-listings.js', 'app/db/migrations/036_stale_api_claim_releases.sql'];
+  for (const path of compared) {
+    assert.equal([...parsed.content, ...parsed.served].some(entry => entry.pattern.test(path)), false, path);
+  }
   for (const list of [parsed.content, parsed.schema, parsed.served]) for (const entry of list) assert.ok(entry.reason.length >= 10);
-  assert.ok(parsed.schema.every(entry => canonicalJson(entry.onlyIn) === '["dev"]'));
 
   const invalid = [null, [], { version: 2 }, { version: 1, extra: [] }, { version: 1, content: {} },
     { version: 1, content: [{ glob: 'a' }] }, { version: 1, content: [{ glob: 'a', reason: 'short' }] },
@@ -471,8 +489,15 @@ function gitRepository(t) {
   };
 }
 
-test('content compares trees, then lists changed paths beyond the declared intake exception', async t => {
+test('content compares trees, then lists changed paths beyond the declared exceptions', async t => {
   const repo = gitRepository(t);
+  // The checked in allowlist declares no content exception; this one does.
+  const allowFile = join(mkdtempSync(join(tmpdir(), 'release-parity-allow-')), 'content.json');
+  t.after(() => rmSync(dirname(allowFile), { recursive: true, force: true }));
+  writeFileSync(allowFile, JSON.stringify({ version: 1, content: [
+    { glob: 'app/functions/api/directory-requests.js', reason: 'Example: a declared exception for one file.' },
+    { glob: 'docs/directory-*.md', reason: 'Example: a declared exception for a group of files.' }] }));
+  const allow = `--allow=${allowFile}`;
   const base = repo.commit({ 'app/functions/api/usage.js': 'one\n', 'app/functions/api/directory-requests.js': 'intake one\n',
     'old.txt': 'old\n', 'docs/a b ü.md': 'a\n' });
   const sameTree = repo.commit({}, 'empty');
@@ -485,7 +510,14 @@ test('content compares trees, then lists changed paths beyond the declared intak
   assert.equal(run.report.from.tree, run.report.to.tree);
   assert.notEqual(run.report.from.commit, run.report.to.commit);
 
+  // Without a declared exception every changed path is a difference.
   run = await runMain(['content', `--from=${base}`, `--to=${changed}`], { cwd: repo.dir });
+  assert.equal(run.code, 1);
+  assert.deepEqual(run.report.differences.map(item => `${item.status} ${item.path}`), ['M app/functions/api/directory-requests.js',
+    'M app/functions/api/usage.js', 'M docs/a b ü.md', 'A docs/directory-request-development.md', 'D old.txt']);
+  assert.deepEqual([run.report.allowed, run.report.counts], [[], { changed: 5, differences: 5, allowed: 0 }]);
+
+  run = await runMain(['content', `--from=${base}`, `--to=${changed}`, allow], { cwd: repo.dir });
   assert.equal(run.code, 1);
   assert.deepEqual(run.report.differences, [{ status: 'M', path: 'app/functions/api/usage.js' },
     { status: 'M', path: 'docs/a b ü.md' }, { status: 'D', path: 'old.txt' }]);
@@ -493,10 +525,12 @@ test('content compares trees, then lists changed paths beyond the declared intak
     ['M app/functions/api/directory-requests.js', 'A docs/directory-request-development.md']);
   assert.deepEqual(run.report.counts, { changed: 5, differences: 3, allowed: 2 });
 
-  // Only intake changes: not identical, but nothing beyond the allowlist.
+  // Only declared changes: not identical, but nothing beyond the allowlist.
   const intakeOnly = repo.commit({ 'app/functions/api/directory-requests.js': 'intake three\n' });
-  run = await runMain(['content', `--from=${changed}`, `--to=${intakeOnly}`], { cwd: repo.dir });
+  run = await runMain(['content', `--from=${changed}`, `--to=${intakeOnly}`, allow], { cwd: repo.dir });
   assert.deepEqual([run.code, run.report.ok, run.report.identical], [0, true, false]);
+  run = await runMain(['content', `--from=${changed}`, `--to=${intakeOnly}`], { cwd: repo.dir });
+  assert.deepEqual([run.code, run.report.ok, run.report.counts], [1, false, { changed: 1, differences: 1, allowed: 0 }]);
 
   for (const [ref, error] of [['--output=/tmp/x', 'release_parity_ref_invalid'], ['HEAD@{1}', 'release_parity_ref_invalid'],
     [`${base}..${changed}`, 'release_parity_ref_invalid'], [`${base}^{tree}`, 'release_parity_ref_invalid'],
@@ -985,12 +1019,18 @@ test('a served comparison never passes on files that neither environment served'
   assert.deepEqual([run.code, run.report.counts.identical, run.report.counts.errors], [2, 0, 11]);
   assert.ok(errors(run.report).every(item => item.kind === 'unserved' && item.qa.status === 404 && item.prod.status === 404));
 
-  // A dev only page that neither qa nor production has is what its entry expects.
+  // A page that neither qa nor production serves is an error, unless an
+  // entry declares it; the checked in allowlist declares no such page.
   const intake = [{ site: 'marketing', path: 'marketing/directory/get-listed.html', url: '/directory/get-listed', html: true }];
   const absent = [{ path: intake[0].path, url: intake[0].url, status: 200, fallback: true, sha256: 'a', htmlSha256: 'b' }];
+  const declared = parseAllowlist({ version: 1, served: [{ glob: intake[0].path, reason: 'Example: declared absent on both sides.' }] });
   const intakeReport = compareServed({ files: intake, left: absent, right: absent, leftLabel: 'qa', rightLabel: 'prod',
-    allowlist: defaultAllowlist(), envs: ['qa', 'prod'] });
+    allowlist: declared, envs: ['qa', 'prod'] });
   assert.deepEqual([intakeReport.ok, intakeReport.allowed.map(item => item.kind), intakeReport.errors], [true, ['unserved'], []]);
+  const undeclared = compareServed({ files: intake, left: absent, right: absent, leftLabel: 'qa', rightLabel: 'prod',
+    allowlist: defaultAllowlist(), envs: ['qa', 'prod'] });
+  assert.deepEqual([undeclared.ok, undeclared.allowed, undeclared.errors.map(item => `${item.kind} ${item.path}`)],
+    [false, [], ['unserved marketing/directory/get-listed.html']]);
 
   // A Cloudflare challenge on one file is an error of that file, never an answer.
   const challenge = () => respond(403, '<!doctype html><title>Just a moment...</title>', { ...html, 'cf-mitigated': 'challenge' });
