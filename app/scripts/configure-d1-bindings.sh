@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Pinned, quiet wrangler: every call goes through wrangler_pinned.
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/wrangler-env.sh"
+
 # Helper script to configure D1 bindings in Cloudflare Pages
 # Since D1 bindings must be configured via Dashboard, this script provides
 # the exact steps and database IDs needed
@@ -19,9 +22,9 @@ echo -e "${BLUE}🔗 D1 Binding Configuration Helper${NC}\n"
 # Get database IDs
 echo -e "${YELLOW}Fetching database IDs...${NC}\n"
 
-DEV_DB_ID=$(wrangler d1 list 2>/dev/null | grep "jobhackai-dev-db" | awk '{print $1}' | head -1)
-QA_DB_ID=$(wrangler d1 list 2>/dev/null | grep "jobhackai-qa-db" | awk '{print $1}' | head -1)
-PROD_DB_ID=$(wrangler d1 list 2>/dev/null | grep "jobhackai-prod-db" | awk '{print $1}' | head -1)
+DEV_DB_ID=$(wrangler_pinned d1 list 2>/dev/null | grep "jobhackai-dev-db" | awk '{print $1}' | head -1)
+QA_DB_ID=$(wrangler_pinned d1 list 2>/dev/null | grep "jobhackai-qa-db" | awk '{print $1}' | head -1)
+PROD_DB_ID=$(wrangler_pinned d1 list 2>/dev/null | grep "jobhackai-prod-db" | awk '{print $1}' | head -1)
 
 if [ -z "$DEV_DB_ID" ] || [ -z "$QA_DB_ID" ] || [ -z "$PROD_DB_ID" ]; then
   echo -e "${YELLOW}⚠️  Some databases not found. Make sure you've run setup-d1.sh first.${NC}"

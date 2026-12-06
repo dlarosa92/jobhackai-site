@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -eo pipefail
 
+# Pinned, quiet wrangler: every call goes through wrangler_pinned.
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/wrangler-env.sh"
+
 # Script to reset a specific test account by deleting all KV and D1 data
 # Usage: ./reset-test-account.sh <API_TOKEN> [ACCOUNT_ID]
 #   API_TOKEN: Cloudflare API token (required)
@@ -38,7 +41,7 @@ CLOUDFLARE_ACCOUNT_ID="${2:-}"
 # Auto-detect account ID if not provided
 if [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
   echo -e "${YELLOW}Getting account ID from wrangler...${NC}"
-  CLOUDFLARE_ACCOUNT_ID=$(wrangler whoami 2>/dev/null | grep -oE '[a-f0-9]{32}' | head -1 || echo "")
+  CLOUDFLARE_ACCOUNT_ID=$(wrangler_pinned whoami 2>/dev/null | grep -oE '[a-f0-9]{32}' | head -1 || echo "")
   if [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
     echo -e "${RED}❌ Could not get account ID. Please provide it as second argument or run 'wrangler login'${NC}"
     exit 1
@@ -57,7 +60,7 @@ delete_d1_user_by_auth_id() {
   echo -e "${BLUE}  Deleting D1 records for auth_id: ${auth_id} in ${env_name}...${NC}"
   
   # First check if user exists
-  local check_result=$(wrangler d1 execute "$db_name" \
+  local check_result=$(wrangler_pinned d1 execute "$db_name" \
     --command="SELECT id, email FROM users WHERE auth_id = '${auth_id}';" \
     --json 2>/dev/null || echo "")
   
@@ -77,7 +80,7 @@ delete_d1_user_by_auth_id() {
   fi
   
   # Delete user (cascade will delete related records)
-  local delete_result=$(wrangler d1 execute "$db_name" \
+  local delete_result=$(wrangler_pinned d1 execute "$db_name" \
     --command="DELETE FROM users WHERE auth_id = '${auth_id}';" \
     --json 2>/dev/null || echo "")
   
@@ -89,22 +92,22 @@ delete_d1_user_by_auth_id() {
     local user_id=$(echo "$check_result" | jq -r '.results[0].id // empty' 2>/dev/null || echo "")
     if [ -n "$user_id" ] && [ "$user_id" != "null" ]; then
       # Delete from linkedin_runs
-      wrangler d1 execute "$db_name" \
+      wrangler_pinned d1 execute "$db_name" \
         --command="DELETE FROM linkedin_runs WHERE user_id = ${user_id};" \
         --json >/dev/null 2>&1 || true
       
       # Delete from cover_letter_history
-      wrangler d1 execute "$db_name" \
+      wrangler_pinned d1 execute "$db_name" \
         --command="DELETE FROM cover_letter_history WHERE user_id = ${user_id};" \
         --json >/dev/null 2>&1 || true
       
       # Delete from feature_daily_usage
-      wrangler d1 execute "$db_name" \
+      wrangler_pinned d1 execute "$db_name" \
         --command="DELETE FROM feature_daily_usage WHERE user_id = ${user_id};" \
         --json >/dev/null 2>&1 || true
       
       # Delete from cookie_consents
-      wrangler d1 execute "$db_name" \
+      wrangler_pinned d1 execute "$db_name" \
         --command="DELETE FROM cookie_consents WHERE user_id = ${user_id};" \
         --json >/dev/null 2>&1 || true
       

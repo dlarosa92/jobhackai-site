@@ -1,11 +1,10 @@
 #!/usr/bin/env node
 // Local operator tool; never imported by an HTTP route or scheduled worker.
-import { execFileSync } from 'node:child_process';
-import { readFileSync,writeFileSync,mkdtempSync,rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join,resolve } from 'node:path';
+import { readFileSync,writeFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { assertTarget } from './lib/deletion-execution-reconcile-core.mjs';
+import { d1Execute } from './lib/wrangler-exec.mjs';
 import * as jobs from './lib/deletion-execution-reconcile-core.mjs';
 import * as operations from './lib/account-operation-reconcile-core.mjs';
 import {calls as voiceCalls,legacy as voiceLegacy} from './lib/voice-closure-reconcile-core.mjs';
@@ -31,22 +30,12 @@ export function parseArgs(argv) {
   const selected=target(result);selected.core.inspectionSql(selected.id);
   return result;
 }
-export function d1Query(environment,sql,{execute=execFileSync}={}) {
-  const databaseId=assertTarget(environment),dir=mkdtempSync(join(tmpdir(),'jobhackai-reconcile-'));
-  try {
-    const config=join(dir,'wrangler.jsonc');
-    writeFileSync(config,JSON.stringify({name:'jobhackai-reconciliation-local',account_id:'fabf4409ef32f8c64354a1a099bef2a2',
-      d1_databases:[{binding:'RECOVERY_DB',database_name:'reconciliation-target',database_id:databaseId}]}),{mode:0o600});
-    // --file uses remote bulk import and returns import statistics, not SELECT
-    // rows. Execute one statement through the query path instead; argv is an
-    // array (no shell interpolation), and contains no credentials/content.
-    const output=execute('npx',['--yes','wrangler@4.135.0','d1','execute','RECOVERY_DB','--remote','--json','--config',config,'--command',sql],
-      {encoding:'utf8',stdio:['ignore','pipe','pipe'],maxBuffer:2*1024*1024,timeout:60000});
-    const parsed=JSON.parse(output);
-    if(!Array.isArray(parsed) || parsed.length!==1 || parsed[0].success!==true || !Array.isArray(parsed[0].results))throw Error();
-    return parsed[0].results;
-  } catch {throw Error('reconciliation_database_request_failed');}
-  finally {rmSync(dir,{recursive:true,force:true});}
+// Pinned, quiet wrangler (lib/wrangler-exec.mjs). execute is an injectable
+// execFileSync compatible executor; every failure keeps this fixed message.
+export function d1Query(environment,sql,{execute}={}) {
+  const databaseId=assertTarget(environment);
+  try {return d1Execute(databaseId,sql,{execute,timeout:60000,maxBuffer:2*1024*1024});}
+  catch {throw Error('reconciliation_database_request_failed');}
 }
 export async function run(args,{query=d1Query,now=Date.now}={}) {
   // Reserve a private output path before any possible remote write. Never

@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Pinned, quiet wrangler: every call goes through wrangler_pinned.
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/wrangler-env.sh"
+
 # Script to clear KV and D1 data for specific test email addresses
 # Usage: ./cleanup-test-users.sh
 
@@ -22,7 +25,7 @@ TEST_EMAILS=(
 # Try to get account ID from wrangler if not set
 if [ -z "${CLOUDFLARE_ACCOUNT_ID:-}" ]; then
   echo -e "${YELLOW}Getting account ID from wrangler...${NC}"
-  CLOUDFLARE_ACCOUNT_ID=$(wrangler whoami 2>/dev/null | grep -oE '[a-f0-9]{32}' | head -1 || echo "")
+  CLOUDFLARE_ACCOUNT_ID=$(wrangler_pinned whoami 2>/dev/null | grep -oE '[a-f0-9]{32}' | head -1 || echo "")
   if [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
     echo -e "${RED}❌ Could not get account ID. Please set CLOUDFLARE_ACCOUNT_ID or run 'wrangler login'${NC}"
     exit 1
@@ -81,7 +84,7 @@ fi
 get_d1_db_id() {
   local db_name=$1
   # Extract UUID from wrangler output (UUID is in first column, skip header lines)
-  wrangler d1 list 2>/dev/null | grep -i "$db_name" | grep -oE '[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}' | head -1
+  wrangler_pinned d1 list 2>/dev/null | grep -i "$db_name" | grep -oE '[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}' | head -1
 }
 
 # Get D1 database IDs
@@ -121,7 +124,7 @@ get_uids_from_d1() {
   echo -e "${BLUE}  Querying D1 database ${db_id} for email: ${email}${NC}" >&2
   
   # Query D1 for users with this email using database ID
-  local result=$(wrangler d1 execute "$db_id" \
+  local result=$(wrangler_pinned d1 execute "$db_id" \
     --command="SELECT auth_id FROM users WHERE email = '${email}';" \
     --json 2>/dev/null || echo "")
   
@@ -137,7 +140,7 @@ get_uids_from_d1() {
     fi
   else
     # Fallback: try without --json flag
-    local text_result=$(wrangler d1 execute "$db_id" \
+    local text_result=$(wrangler_pinned d1 execute "$db_id" \
       --command="SELECT auth_id FROM users WHERE email = '${email}';" 2>/dev/null || echo "")
     
     if [ -n "$text_result" ]; then
@@ -257,7 +260,7 @@ delete_d1_user_by_email() {
   echo -e "${BLUE}  Deleting D1 records for email: ${email} in ${db_name}...${NC}"
   
   # First check if user exists
-  local check_result=$(wrangler d1 execute "$db_id" \
+  local check_result=$(wrangler_pinned d1 execute "$db_id" \
     --command="SELECT id FROM users WHERE email = '${email}';" \
     --json 2>/dev/null || echo "")
   
@@ -275,7 +278,7 @@ delete_d1_user_by_email() {
   fi
   
   # Delete user (cascade will delete related records: resume_sessions, feedback_sessions, usage_events, interview_question_sets)
-  local delete_result=$(wrangler d1 execute "$db_id" \
+  local delete_result=$(wrangler_pinned d1 execute "$db_id" \
     --command="DELETE FROM users WHERE email = '${email}';" \
     --json 2>/dev/null || echo "")
   

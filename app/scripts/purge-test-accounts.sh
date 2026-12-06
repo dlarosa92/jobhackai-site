@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -eo pipefail
 
+# Pinned, quiet wrangler: every call goes through wrangler_pinned.
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/wrangler-env.sh"
+
 # Script to purge test accounts from D1 and KV storage
 # Usage: ./purge-test-accounts.sh
 #   Prompts for email/UID pairs interactively
@@ -70,7 +73,7 @@ fi
 
 if [ -z "${CLOUDFLARE_ACCOUNT_ID:-}" ]; then
   echo -e "${YELLOW}Getting account ID from wrangler...${NC}"
-  CLOUDFLARE_ACCOUNT_ID=$(wrangler whoami 2>/dev/null | grep -oE '[a-f0-9]{32}' | head -1 || echo "")
+  CLOUDFLARE_ACCOUNT_ID=$(wrangler_pinned whoami 2>/dev/null | grep -oE '[a-f0-9]{32}' | head -1 || echo "")
   if [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
     echo -e "${RED}❌ Could not get account ID. Please set CLOUDFLARE_ACCOUNT_ID or run 'wrangler login'${NC}"
     exit 1
@@ -81,7 +84,7 @@ fi
 # Try to auto-detect DEV DB ID
 get_d1_db_id() {
   local db_name=$1
-  wrangler d1 list 2>/dev/null | grep -i "$db_name" | grep -oE '[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}' | head -1
+  wrangler_pinned d1 list 2>/dev/null | grep -i "$db_name" | grep -oE '[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}' | head -1
 }
 
 echo -e "${YELLOW}Auto-detecting DEV database ID...${NC}"
@@ -105,7 +108,7 @@ delete_d1_user_by_auth_id() {
   echo -e "${BLUE}  Deleting D1 records for auth_id: ${auth_id} in ${db_name}...${NC}"
   
   # First check if user exists
-  local check_result=$(wrangler d1 execute "$db_id" \
+  local check_result=$(wrangler_pinned d1 execute "$db_id" \
     --command="SELECT id, email FROM users WHERE auth_id = '${auth_id}';" \
     --json 2>/dev/null || echo "")
   
@@ -125,7 +128,7 @@ delete_d1_user_by_auth_id() {
   fi
   
   # Delete user (cascade will delete related records)
-  local delete_result=$(wrangler d1 execute "$db_id" \
+  local delete_result=$(wrangler_pinned d1 execute "$db_id" \
     --command="DELETE FROM users WHERE auth_id = '${auth_id}';" \
     --json 2>/dev/null || echo "")
   
@@ -139,25 +142,25 @@ delete_d1_user_by_auth_id() {
     local user_id=$(echo "$check_result" | jq -r '.results[0].id // empty' 2>/dev/null || echo "")
 
     # Auth_id-keyed tables (use auth_id string, not integer user_id)
-    wrangler d1 execute "$db_id" \
+    wrangler_pinned d1 execute "$db_id" \
       --command="DELETE FROM linkedin_runs WHERE user_id = '${auth_id}';" \
       --json >/dev/null 2>&1 || true
 
-    wrangler d1 execute "$db_id" \
+    wrangler_pinned d1 execute "$db_id" \
       --command="DELETE FROM cover_letter_history WHERE user_id = '${auth_id}';" \
       --json >/dev/null 2>&1 || true
 
-    wrangler d1 execute "$db_id" \
+    wrangler_pinned d1 execute "$db_id" \
       --command="DELETE FROM role_usage_log WHERE user_id = '${auth_id}';" \
       --json >/dev/null 2>&1 || true
 
     # Integer user_id-keyed tables
     if [ -n "$user_id" ] && [ "$user_id" != "null" ]; then
-      wrangler d1 execute "$db_id" \
+      wrangler_pinned d1 execute "$db_id" \
         --command="DELETE FROM feature_daily_usage WHERE user_id = ${user_id};" \
         --json >/dev/null 2>&1 || true
 
-      wrangler d1 execute "$db_id" \
+      wrangler_pinned d1 execute "$db_id" \
         --command="DELETE FROM cookie_consents WHERE user_id = ${user_id};" \
         --json >/dev/null 2>&1 || true
     fi
