@@ -188,6 +188,9 @@ CREATE INDEX IF NOT EXISTS idx_mock_interview_usage_user_month ON mock_interview
 -- recreating rows when KV tombstone is unavailable.
 -- email column (migration 018) enables isTrialEligible to block
 -- trial re-use when a returning user registers under a new Firebase UID.
+-- It holds 'sha256:' + hex SHA-256 of the trimmed lowercase address
+-- (app/functions/_lib/tombstone-email.js), never the address itself.
+-- Older raw values are converted by the inactive account cleaner.
 -- ============================================================
 CREATE TABLE IF NOT EXISTS deleted_auth_ids (
   auth_id TEXT PRIMARY KEY,

@@ -2,7 +2,7 @@
 
 This draft replaces the old Firebase-first, best-effort cleanup. All environments default to `INACTIVITY_MODE="audit"`. The hourly schedule, configuration and migration 028 are not deployed. Do not enable execution until the remaining recovery/reconciliation and external-writer checks in `docs/account-deletion-recovery.md` pass.
 
-An audit reads at most five database candidates and reports `next_user_id`; pass `afterUserId` to inspect the next audit page. It does not call Firebase or Stripe, send inactivity warnings, mutate KV, claim operations, set warning flags or advance the stored cursor. A database candidate is not verified deletion eligibility. Completion notice retention and sending are not inactivity work: they run in every mode as described below.
+An audit reads at most five database candidates and reports `next_user_id`; pass `afterUserId` to inspect the next audit page. It does not call Firebase or Stripe, send inactivity warnings, mutate KV, claim operations, set warning flags or advance the stored cursor. A database candidate is not verified deletion eligibility. Completion notice retention and sending, and the conversion of deletion tombstone addresses, are not inactivity work: they run in every mode as described below.
 
 Execution resumes at most five saved requests and inspects at most five new candidates. Pending requests retain their stored user/inactivity origin. Active or uncertain operation claims and crashed execution tokens are excluded, never expired. Storage-only recovery can finish without provider credentials. Pending records rotate behind other queued work; unscoped candidate pages advance with a revision check and wrap. Scoped tests always start at the selected account.
 
@@ -22,7 +22,7 @@ Structured batch logs contain counts and cursor positions, not addresses, Fireba
 
 The completion outbox runs before recovery and selects at most five pending completed jobs per invocation. Dispatch requires both the job and matching admission to be complete, and owns a durable execution token before contacting Resend. A versioned, fixed payload uses `account-deletion/<job-id>` as its idempotency key. Definite rejections retry after one and four hours, at most three attempts; uncertain results and failed receipt writes never authorize another send. An accepted receipt immediately clears the address.
 
-Unsent addresses become eligible for redaction after seven days; each execution redacts at most 100 expired addresses and reports any remaining backlog. It also purges at most 100 sent/expired, address-free notification receipts older than 90 days. These limits require a functioning schedule and backlog monitoring; they are not a hard deletion deadline. Operational job/admission receipts and anti-abuse tombstones are preserved. Retention does not take over a sending token, and a late receipt cannot restore a redacted address.
+Unsent addresses become eligible for redaction after seven days; each invocation redacts at most 100 expired addresses and reports any remaining backlog. It also purges at most 100 sent/expired, address-free notification receipts older than 90 days. These limits require a functioning schedule and backlog monitoring; they are not a hard deletion deadline. Operational job/admission receipts and anti-abuse tombstones are preserved. Retention does not take over a sending token, and a late receipt cannot restore a redacted address.
 
 ### Completion notice settings
 
@@ -33,5 +33,13 @@ Completion notices follow user requested deletions as well as inactivity cleanup
 * While sending is not held, notice failures and uncertain outcomes are added to the batch's `failed` and `uncertain` counters in every mode, which makes the scheduled run fail. In execute mode they also hold the inactivity cursor, as before. An expired address backlog left after a redaction pass is reported as `retention_failed` in every mode (and still holds the execute cursor); `retention_failed` fails the scheduled run without moving or holding the cursor.
 
 Dev and QA hold sending: their configuration sets no `DELETION_NOTICE_SENDING` and no secrets. Production also holds until release. The release enables completion notices by adding `DELETION_NOTICE_SENDING = "enabled"` to `[env.production.vars]` and putting the `RESEND_API_KEY` secret on the production worker. Keep the hourly schedule running in every environment: an unsent notice's address expires seven days after the deletion completes, so a stopped schedule both delays redaction and lets notices expire unsent.
+
+### Deletion tombstone addresses
+
+To enforce a one time free trial, `deleted_auth_ids.email` keeps only `sha256:` followed by the lowercase hex SHA-256 of the trimmed, lowercased address (`app/functions/_lib/tombstone-email.js`), never the address itself. Both tombstone writers store that hash, and the trial check matches it, so the same address in another case or with surrounding spaces is still refused a second trial.
+
+Rows written before this change hold the raw address. D1 has no SQL hash function, so every invocation, in every mode, converts at most 100 of them in the worker: each row is hashed and written back with a compare and set on the value that was read, so a row changed by a concurrent writer is skipped, never overwritten. The batch reports `tombstones` as counts only (`converted`, `skipped`, `failed`, `remaining`). A failed row or step is counted in `retention_failed`, which fails the scheduled run but never stops notice handling or deletion work and never holds the cursor. Monitor `remaining` until it is 0.
+
+Until then the trial check also matches the raw address for unconverted rows. Remove that raw match (marked in `isTrialEligible` in `app/functions/_lib/db.js`) once every environment reports `tombstones.remaining` of 0.
 
 Stopped deletion-job executions have a separate [operator reconciliation procedure](../../docs/deletion-execution-reconciliation.md) with exact-attempt guards and an atomic evidence receipt. It never releases unfinished operation claims or infers completion from token age. This draft still requires the remaining recovery and QA gates before activation.

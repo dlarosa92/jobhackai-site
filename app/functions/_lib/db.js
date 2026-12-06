@@ -16,6 +16,7 @@ import { saveCookieConsent } from './consent-storage.js';
  */
 
 import { sanitizeRoleSpecificFeedback } from './feedback-validator.js';
+import { tombstoneEmailHash } from './tombstone-email.js';
 
 /**
  * Resolve the D1 binding from the environment.
@@ -573,8 +574,11 @@ export function buildResetUsageEventsStatement(db, authId, feature) {
 /**
  * Write a tombstone for a deleted user so delayed Stripe webhooks don't recreate the row.
  * D1 is authoritative; callers should also write to KV (deleted:${uid}) as best-effort cache.
+ * The email column keeps only a one way hash of the normalized address
+ * (tombstone-email.js), never the address itself.
  * @param {Object} env - Cloudflare environment with DB binding
  * @param {string} authId - Firebase UID
+ * @param {string|null} email Address to hash for trial protection
  * @returns {Promise<boolean>} True if tombstone was written, false on error
  */
 export async function writeDeletedTombstone(env, authId, email = null) {
@@ -585,14 +589,16 @@ export async function writeDeletedTombstone(env, authId, email = null) {
   }
   try {
     // Try with email column (migration 018)
+    const emailHash = await tombstoneEmailHash(email);
     await db.prepare(
       'INSERT OR REPLACE INTO deleted_auth_ids (auth_id, email, deleted_at) VALUES (?, ?, datetime(\'now\'))'
-    ).bind(authId, email || null).run();
+    ).bind(authId, emailHash).run();
     return true;
   } catch (error) {
-    // Fallback for pre-migration 018 environments where email column doesn't exist
+    // Fallback for pre-migration 018 environments where email column doesn't exist.
+    // SQLite reports a missing INSERT column as "has no column named email".
     const msg = String(error?.message || '').toLowerCase();
-    if (msg.includes('no such column') || msg.includes('unknown column') || msg.includes('no such')) {
+    if (msg.includes('no such column') || msg.includes('no column named') || msg.includes('unknown column') || msg.includes('no such')) {
       try {
         console.warn('[DB] Email column not found in deleted_auth_ids, using fallback query. Migration 018 may need to be run.');
         await db.prepare(
@@ -713,9 +719,15 @@ export async function isTrialEligible(env, authId, email = null) {
     // row from other API endpoints before checkout is reached.
     if (email) {
       try {
+        // Tombstones store a one way hash of the normalized address, so the
+        // same address in another case or with spaces still matches.
+        // REMOVE AFTER TOMBSTONE CONVERSION: the raw match (second value) only
+        // covers rows written before hashing. Drop it once the inactive account
+        // cleaner reports tombstones.remaining = 0 in every environment.
+        const emailHash = await tombstoneEmailHash(email);
         const deletedRow = await db.prepare(
-          'SELECT 1 FROM deleted_auth_ids WHERE email = ?'
-        ).bind(email).first();
+          'SELECT 1 FROM deleted_auth_ids WHERE email IN (?, ?)'
+        ).bind(emailHash, email).first();
         if (deletedRow) {
           // Email exists in deleted_auth_ids — user previously deleted account, not eligible for trial
           return false;
