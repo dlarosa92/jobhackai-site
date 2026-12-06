@@ -11,6 +11,9 @@
 
 set -e
 
+# Pinned, quiet wrangler: every call goes through wrangler_pinned.
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/wrangler-env.sh"
+
 MIGRATION_FILE="./app/db/migrations/009_role_templates.sql"
 
 if [ ! -f "$MIGRATION_FILE" ]; then
@@ -25,21 +28,21 @@ if [ -z "$CLOUDFLARE_API_TOKEN" ]; then
 fi
 
 echo "Applying migration to DEV database..."
-wrangler d1 execute jobhackai-dev-db --file="$MIGRATION_FILE" --remote || {
+wrangler_pinned d1 execute jobhackai-dev-db --file="$MIGRATION_FILE" --remote || {
   echo "Warning: DEV migration failed. You may need to run manually:"
   echo "  wrangler d1 execute jobhackai-dev-db --file=$MIGRATION_FILE --remote"
 }
 
 echo ""
 echo "Applying migration to QA database..."
-wrangler d1 execute jobhackai-qa-db --file="$MIGRATION_FILE" --remote || {
+wrangler_pinned d1 execute jobhackai-qa-db --file="$MIGRATION_FILE" --remote || {
   echo "Warning: QA migration failed. You may need to run manually:"
   echo "  wrangler d1 execute jobhackai-qa-db --file=$MIGRATION_FILE --remote"
 }
 
 echo ""
 echo "Applying migration to PROD database..."
-wrangler d1 execute jobhackai-prod-db --file="$MIGRATION_FILE" --remote || {
+wrangler_pinned d1 execute jobhackai-prod-db --file="$MIGRATION_FILE" --remote || {
   echo "Warning: PROD migration failed. You may need to run manually:"
   echo "  wrangler d1 execute jobhackai-prod-db --file=$MIGRATION_FILE --remote"
 }

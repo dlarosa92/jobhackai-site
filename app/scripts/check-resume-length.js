@@ -2,18 +2,21 @@
 /**
  * Check resume upload length for a specific user
  * Usage: node check-resume-length.js <auth_id> [environment]
- * Example: node check-resume-length.js briIBE0WM2T7JxMmvKZU6qhekGM2 production
+ * Example: node check-resume-length.js <firebase_uid> production
+ *
+ * Runs the pinned, quiet wrangler from lib/wrangler-exec.mjs (argv arrays,
+ * no shell, no log files, fixed error codes).
  */
 
-const { execSync } = require('child_process');
 const path = require('path');
+const { pathToFileURL } = require('url');
 
 const authId = process.argv[2];
 const environment = process.argv[3] || 'production';
 
 if (!authId) {
   console.error('Usage: node check-resume-length.js <auth_id> [environment]');
-  console.error('Example: node check-resume-length.js briIBE0WM2T7JxMmvKZU6qhekGM2 production');
+  console.error('Example: node check-resume-length.js <firebase_uid> production');
   process.exit(1);
 }
 
@@ -25,6 +28,12 @@ if (!validEnvs.includes(environment)) {
 
 console.log(`Checking resume length for user: ${authId}`);
 console.log(`Environment: ${environment}\n`);
+
+async function main() {
+const { runWrangler } = await import(pathToFileURL(path.join(__dirname, 'lib', 'wrangler-exec.mjs')).href);
+// Same working directory and wrangler arguments as before; stderr still
+// reaches the terminal. Failures surface as fixed codes.
+const wrangler = (args) => runWrangler(args, { cwd: path.join(__dirname, '../../..'), stderr: 'inherit' });
 
 try {
   // Database IDs by environment (use database ID directly)
@@ -38,10 +47,7 @@ try {
   // Step 1: Get user ID from auth_id
   console.log('Step 1: Finding user in D1...');
   const userQuery = `SELECT id, auth_id, email, created_at FROM users WHERE auth_id = '${authId}' LIMIT 1`;
-  const userResult = execSync(
-    `npx wrangler d1 execute ${dbId} --command "${userQuery}" --json`,
-    { encoding: 'utf-8', cwd: path.join(__dirname, '../../..') }
-  );
+  const userResult = wrangler(['d1', 'execute', dbId, '--command', userQuery, '--json']);
   
   // Parse JSON response
   let userData;
@@ -79,10 +85,7 @@ try {
     ORDER BY created_at DESC 
     LIMIT 1`;
   
-  const resumeResult = execSync(
-    `npx wrangler d1 execute ${dbId} --command "${resumeQuery}" --json`,
-    { encoding: 'utf-8', cwd: path.join(__dirname, '../../..') }
-  );
+  const resumeResult = wrangler(['d1', 'execute', dbId, '--command', resumeQuery, '--json']);
   
   // Parse JSON response
   let resumeData;
@@ -135,10 +138,11 @@ try {
   const kvKey = rawTextLocation;
   
   try {
-    const kvResult = execSync(
-      `npx wrangler kv:key get "${kvKey}" --env=${environment}`,
-      { encoding: 'utf-8', cwd: path.join(__dirname, '../../..') }
-    );
+    // Same arguments as before the pin. wrangler 4 has no `kv:key` command,
+    // so this step fails loudly, as it already did with wrangler 4 before
+    // the pin. Its replacement, `kv key get`, reads local storage unless it
+    // is given --remote and a namespace; choosing that is a separate change.
+    const kvResult = wrangler(['kv:key', 'get', kvKey, `--env=${environment}`]);
     
     if (!kvResult || kvResult.trim() === '') {
       console.log('⚠️  Resume text not found in KV (may have expired or been deleted)');
@@ -194,8 +198,9 @@ try {
   
 } catch (error) {
   console.error('Error:', error.message);
-  if (error.stdout) console.error('STDOUT:', error.stdout);
-  if (error.stderr) console.error('STDERR:', error.stderr);
   process.exit(1);
 }
+}
+
+main();
 

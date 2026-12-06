@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Pinned, quiet wrangler: every call goes through wrangler_pinned.
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../app/scripts/lib/wrangler-env.sh"
+
 # Config
 PROJECT="jobhackai-app-dev"
 ENDPOINT_URL="https://dev.jobhackai.io/api/stripe-webhook"
@@ -46,7 +49,7 @@ fi
 echo "✔ Created endpoint: $NEW_ID"
 
 echo "➡ Storing STRIPE_WEBHOOK_SECRET in Cloudflare Pages ($PROJECT)"
-npx -y wrangler@latest pages secret put STRIPE_WEBHOOK_SECRET --project-name "$PROJECT" >/dev/null <<EOF
+wrangler_pinned pages secret put STRIPE_WEBHOOK_SECRET --project-name "$PROJECT" >/dev/null <<EOF
 $WHSEC
 EOF
 echo "✔ Stored STRIPE_WEBHOOK_SECRET"
