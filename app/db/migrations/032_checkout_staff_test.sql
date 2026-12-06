@@ -1,0 +1,11 @@
+-- Record of migration 032, kept for history. Do not apply it again.
+--
+-- The staff_test column already exists in the dev, QA and production D1
+-- databases. ADD COLUMN is not idempotent: running this file a second time
+-- fails with a duplicate column error. If a migrations ledger ever lists it as
+-- pending, check PRAGMA table_info(checkout_attributions) first and record the
+-- file instead of running it. Tests apply it to fresh in-memory databases only.
+--
+-- Preserve the browser's explicit staff-validation classification through
+-- delayed purchase/refund delivery. This is not authorization or consent.
+ALTER TABLE checkout_attributions ADD COLUMN staff_test INTEGER NOT NULL DEFAULT 0 CHECK (staff_test IN (0, 1));
