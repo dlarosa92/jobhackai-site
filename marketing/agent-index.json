@@ -18,9 +18,9 @@
       "path": "/blog.md",
       "title": "JobHackAI Blog | Job Search Tips, Resume & LinkedIn Guides",
       "description": "Actionable job search tips, resume optimization guides, LinkedIn strategies, and interview prep from the JobHackAI team. Published weekly.",
-      "source_sha256": "1a5fa86d0ac32c516e145739e8d0342a78a60d2c753c183cd586d1ff7dc35411",
-      "markdown_sha256": "386f2d4d026b2c70be9e432d2c89146e1ed9e7123d680a9d59d651c9738d9cf4",
-      "bytes": 4732
+      "source_sha256": "25c41b6ec7ae913743b12ae71fe05514ae4e8ca6ab0f3262af9ce4c8dc89ce02",
+      "markdown_sha256": "717fdf8579bef3e9feb72fa613c501bcba58f26c6feeca085078c66ae532c618",
+      "bytes": 5090
     },
     {
       "url": "https://jobhackai.io/blog/68-5-days-response-gap-job-search-burnout",
@@ -98,9 +98,9 @@
       "path": "/blog/dumpster-rental-or-junk-removal-cincinnati-nky.md",
       "title": "Dumpster Rental or Junk Removal in Cincinnati and Northern Kentucky: How to Choose | JobHackAI Local",
       "description": "Compare a rented container with a full-service haul in Cincinnati and Northern Kentucky, including what each option covers and when municipal pickup already handles the job.",
-      "source_sha256": "a7104dfa11b10b0ac82d7e2ef2d2c7f722f044f74fe4fd119ee3cf407410b30b",
-      "markdown_sha256": "b4dfaedce574a5fbb320c2746107f040da5eec7599f31aa800ed159ecab95236",
-      "bytes": 6620
+      "source_sha256": "5c51ee3b1e8f9df00b73e4bd926ca620dcd9ec7d21821ec8a3c1237125099a64",
+      "markdown_sha256": "05103512162efbef98fb19f2efe6f9fd98061c39718cc82aa7d55147cf2c94e6",
+      "bytes": 6361
     },
     {
       "url": "https://jobhackai.io/blog/linkedin-profile-optimization",
@@ -121,6 +121,16 @@
       "source_sha256": "137c9280705722ae894045f82676b81b898534fac6b2669ade33c051e6389a2a",
       "markdown_sha256": "e94d3ce69538c9913a201c1e38aef41fb56cfea1c97454c09fc7defc31928170",
       "bytes": 6452
+    },
+    {
+      "url": "https://jobhackai.io/blog/questions-to-ask-the-interviewer",
+      "markdown": "https://jobhackai.io/blog/questions-to-ask-the-interviewer.md",
+      "path": "/blog/questions-to-ask-the-interviewer.md",
+      "title": "Good Questions to Ask in an Interview: How to Prepare Yours | JobHackAI Blog",
+      "description": "How to prepare questions for the end of an interview: sort them by what you need to learn, match them to the right person, and drop the ones the conversation already answered.",
+      "source_sha256": "823bf04572e2a801cc3129abf23a263eb31316229addf52983e710c55cd34738",
+      "markdown_sha256": "4abde329c397c2ceb8013b4dee4783f1489eaafd7c0c3715a4acaeb689d791c4",
+      "bytes": 9779
     },
     {
       "url": "https://jobhackai.io/blog/second-round-interview-preparation",
