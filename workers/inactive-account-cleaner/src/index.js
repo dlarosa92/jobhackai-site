@@ -13,7 +13,7 @@ export default {
   async scheduled(event,env,ctx) {
     if(isDevCutoverPaused(env))return;
     ctx.waitUntil(runInactiveAccountCleanup(env).then(result=>{
-      if(result.failed || result.uncertain)throw new Error('inactivity_batch_requires_review');
+      if(result.failed || result.uncertain || result.retention_failed)throw new Error('inactivity_batch_requires_review');
     }));
   },
   fetch() { return new Response('Not found',{status:404}); }
@@ -27,14 +27,23 @@ export async function runInactiveAccountCleanup(env,{afterUserId}={}) {
   const cursor=await db.prepare("SELECT last_user_id,revision FROM account_maintenance_cursors WHERE name='inactivity'").first();
   const after=afterUserId ?? (scope?0:cursor?.last_user_id??0);
   const results={mode,database_candidates:0,after_user_id:after,next_user_id:0,resumed:0,completed:0,pending:0,
-    withdrawn:0,warnings_accepted:0,warnings_rejected:0,uncertain:0,skipped:0,billing_unverified:0,failed:0};
+    withdrawn:0,warnings_accepted:0,warnings_rejected:0,uncertain:0,skipped:0,billing_unverified:0,failed:0,retention_failed:0};
   // Notices already queued by completed erasure run independently. New erasure
   // below stages its notice for a later invocation; sending cannot roll it back.
   results.notifications=await deliverDeletionNotifications(env);
-  if(mode==='execute') {
-    results.failed+=results.notifications.failed+(results.notifications.expired_addresses_remaining>0?1:0);
+  // Sending has its own setting, so its failures and uncertain outcomes count
+  // in every mode unless sending is held, which reports none. In execute mode
+  // they still hold the inactivity cursor, as before.
+  if(results.notifications.sending!=='held') {
+    results.failed+=results.notifications.failed;
     results.uncertain+=results.notifications.uncertain;
   }
+  const noticeBacklog=results.notifications.expired_addresses_remaining>0?1:0;
+  // Unchanged: an unredacted address backlog holds the execute cursor.
+  if(mode==='execute')results.failed+=noticeBacklog;
+  // Retention runs in every mode, so a retention problem marks the scheduled
+  // run for review in every mode without holding the inactivity cursor.
+  results.retention_failed+=noticeBacklog;
   if(mode==='execute') {
     // Resume only saved intent. Unfinished operations and crashed execution
     // tokens require explicit reconciliation; this worker never expires them.

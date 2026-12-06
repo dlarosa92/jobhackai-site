@@ -8,12 +8,14 @@ preview_urls = false
 enabled = true
 
 [triggers]
-crons = ["15 * * * *"] # Bounded hourly recovery/candidate batches; audit only until activation.
+crons = ["15 * * * *"] # Bounded hourly batches. Notice retention runs in every mode; addresses expire after seven days.
 
 # IMPORTANT: Add these Worker secrets:
 # wrangler secret put RESEND_API_KEY --env <environment>
 # wrangler secret put FIREBASE_SERVICE_ACCOUNT_JSON --env <environment>
 # wrangler secret put STRIPE_SECRET_KEY --env <environment>
+# Completion notices stay held unless an environment's vars set
+# DELETION_NOTICE_SENDING = "enabled" and it has RESEND_API_KEY (see README).
 
 [env.dev]
 name = "jobhackai-inactive-account-cleaner-dev"
