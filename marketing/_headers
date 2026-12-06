@@ -17,10 +17,13 @@ https://qa-marketing.jobhackai.io/*
 /directory/*
   Link: </directory/llms.txt>; rel="describedby"; type="text/markdown"
 
+/blog/local-services*
+  Link: </directory/llms.txt>; rel="describedby"; type="text/markdown"
+
 /blog/compare-mobile-detailing-cincinnati-nky*
   Link: </directory/llms.txt>; rel="describedby"; type="text/markdown"
 
-/blog/local-services*
+/blog/dumpster-rental-or-junk-removal-cincinnati-nky*
   Link: </directory/llms.txt>; rel="describedby"; type="text/markdown"
 
 /*.md

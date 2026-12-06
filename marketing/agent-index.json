@@ -18,9 +18,9 @@
       "path": "/blog.md",
       "title": "JobHackAI Blog | Job Search Tips, Resume & LinkedIn Guides",
       "description": "Actionable job search tips, resume optimization guides, LinkedIn strategies, and interview prep from the JobHackAI team. Published weekly.",
-      "source_sha256": "efb998e9a09e336b0f3c42ec59bccaa402bf2c92ee15aa23d8e32935773934e1",
-      "markdown_sha256": "4c4e0757855e158ce9b5cdbac3c5f6a97ab42b946380bc551ec2a348e2139143",
-      "bytes": 6833
+      "source_sha256": "4f1428a87e77e4f47793d88559ef5fb3d9d1d183cc365d6d4e20dcef79dfc33b",
+      "markdown_sha256": "f4d9593787cb795eaf02aa733bf7cd9b2543da7857044bce264b5c3cafbc67d5",
+      "bytes": 7191
     },
     {
       "url": "https://jobhackai.io/blog/68-5-days-response-gap-job-search-burnout",
@@ -103,6 +103,16 @@
       "bytes": 11657
     },
     {
+      "url": "https://jobhackai.io/blog/dumpster-rental-or-junk-removal-cincinnati-nky",
+      "markdown": "https://jobhackai.io/blog/dumpster-rental-or-junk-removal-cincinnati-nky.md",
+      "path": "/blog/dumpster-rental-or-junk-removal-cincinnati-nky.md",
+      "title": "Dumpster Rental or Junk Removal in Cincinnati and Northern Kentucky: How to Choose | JobHackAI Local",
+      "description": "Compare a rented container with a full-service haul in Cincinnati and Northern Kentucky, including what each option covers and when municipal pickup already handles the job.",
+      "source_sha256": "5c51ee3b1e8f9df00b73e4bd926ca620dcd9ec7d21821ec8a3c1237125099a64",
+      "markdown_sha256": "05103512162efbef98fb19f2efe6f9fd98061c39718cc82aa7d55147cf2c94e6",
+      "bytes": 6361
+    },
+    {
       "url": "https://jobhackai.io/blog/how-to-answer-tell-me-about-yourself",
       "markdown": "https://jobhackai.io/blog/how-to-answer-tell-me-about-yourself.md",
       "path": "/blog/how-to-answer-tell-me-about-yourself.md",
@@ -148,9 +158,9 @@
       "path": "/blog/local-services.md",
       "title": "Local Services in Cincinnati & Northern Kentucky | JobHackAI",
       "description": "Explore local service directories and practical comparison guides for mobile detailing, junk removal and EV charger installation in Cincinnati and Northern Kentucky.",
-      "source_sha256": "55f1ed73adf5f3f536375cb55604ecd1d08a513fc56575c005c68a0db19c2bcb",
-      "markdown_sha256": "293a0893d628a9b9a8bc11aa5b4710b7bfd7f36292dd9d192afc00e24592f712",
-      "bytes": 2882
+      "source_sha256": "dc004ea3b53abb6aa8d6d99dece2a1affaa51c3aff99da632e796443393b7617",
+      "markdown_sha256": "abb1b140862e0ffd5454b7f530af144d4b528f892a525451c4673878274ea91b",
+      "bytes": 3485
     },
     {
       "url": "https://jobhackai.io/blog/mock-interview-online",
@@ -161,6 +171,16 @@
       "source_sha256": "c0e8f7ac1369bfef00d778b07a7263c9f6229cedc2475aad5fe15a44e91699fd",
       "markdown_sha256": "e94d3ce69538c9913a201c1e38aef41fb56cfea1c97454c09fc7defc31928170",
       "bytes": 6452
+    },
+    {
+      "url": "https://jobhackai.io/blog/questions-to-ask-the-interviewer",
+      "markdown": "https://jobhackai.io/blog/questions-to-ask-the-interviewer.md",
+      "path": "/blog/questions-to-ask-the-interviewer.md",
+      "title": "Good Questions to Ask in an Interview: How to Prepare Yours | JobHackAI Blog",
+      "description": "How to prepare questions for the end of an interview: sort them by what you need to learn, match them to the right person, and drop the ones the conversation already answered.",
+      "source_sha256": "823bf04572e2a801cc3129abf23a263eb31316229addf52983e710c55cd34738",
+      "markdown_sha256": "4abde329c397c2ceb8013b4dee4783f1489eaafd7c0c3715a4acaeb689d791c4",
+      "bytes": 9779
     },
     {
       "url": "https://jobhackai.io/blog/second-round-interview-preparation",

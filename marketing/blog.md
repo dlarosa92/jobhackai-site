@@ -30,6 +30,18 @@ October 10, 20268 min readInterview Prep
 
 Interview Prep
 
+### Good Questions to Ask in an Interview: How to Prepare Yours
+
+How to prepare questions for the end of an interview: sort them by what you need to learn, match them to the right person, and drop the ones the conversation already answered.
+
+Sources checked December 4, 2026
+
+
+
+](https://jobhackai.io/blog/questions-to-ask-the-interviewer)[
+
+Interview Prep
+
 ### How to Prepare for a Second Round Interview with Multiple Interviewers
 
 Prepare for a second-round interview with several interviewers. Build a truthful evidence bank, handle repeat questions, and tailor questions to each person.
