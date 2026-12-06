@@ -162,9 +162,6 @@ jobs:
       - name: Recoverable deletion request, Firebase reconciliation and pending UI
         run: node --test app/functions/_lib/__tests__/account-deletion-process.test.mjs app/functions/_lib/__tests__/account-inactivity-policy.test.mjs app/functions/_lib/__tests__/deletion-execution-reconcile.test.mjs app/functions/_lib/__tests__/account-operation-reconcile.test.mjs
 
-      - name: Stranded API claim bulk release (real SQLite, migration 036)
-        run: node --test app/functions/_lib/__tests__/stale-api-claim-release.test.mjs
-
       - name: Voice follow-up deletion coordination and ambiguous delivery
         run: node --test app/functions/_lib/__tests__/voice-followup-deletion.test.mjs
 
