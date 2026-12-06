@@ -181,7 +181,7 @@ test.describe('Real API Smoke', () => {
     }
   });
 
-  test('POST /api/feedback validates input and returns generic errors', async ({ page }) => {
+  test('POST /api/feedback validates input and returns generic errors', { tag: '@sends-email' }, async ({ page }) => {
     test.setTimeout(30000);
     await page.goto('/dashboard');
     await page.waitForLoadState('domcontentloaded');

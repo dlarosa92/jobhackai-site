@@ -41,7 +41,7 @@ test.describe('Error Handling', () => {
     expect(bodyVisible).toBeTruthy();
   });
 
-  test('feedback API 500 returns generic error without internal details', async ({ page }) => {
+  test('feedback API 500 returns generic error without internal details', { tag: '@sends-email' }, async ({ page }) => {
     test.setTimeout(30000);
 
     await page.goto('/dashboard');

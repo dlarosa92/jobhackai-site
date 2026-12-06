@@ -1,43 +1,78 @@
 name: E2E Tests
 
-# NOTE: This workflow requires GitHub Secrets to be configured:
-# - TEST_EMAIL: Test account email (e.g., jobshackai@gmail.com)
-# - TEST_PASSWORD: Test account password
-# 
-# To add secrets:
-# 1. Go to repository Settings → Secrets and variables → Actions
-# 2. Click "New repository secret"
-# 3. Add TEST_EMAIL and TEST_PASSWORD
+# Secrets: TEST_EMAIL and TEST_PASSWORD (the shared test account) and, for the
+# main smoke, TEST_EMAIL_PROD and TEST_PASSWORD_PROD (falling back to the
+# shared pair). Optional: TEST_EMAIL_POSTDEPLOY and TEST_PASSWORD_POSTDEPLOY,
+# a separate account for the POST DEPLOY RUN (see SHARED ACCOUNT), and
+# CF_ACCESS_CLIENT_ID and CF_ACCESS_CLIENT_SECRET, a Cloudflare Access service
+# token for the dev project's Preview URLs (see POST DEPLOY RUN). Add them
+# under Settings → Secrets and variables → Actions.
 #
-# WHAT THIS VALIDATES: the suite runs against the DEPLOYED environment of the
-# base branch (dev0 → dev.jobhackai.io, develop → qa.jobhackai.io), i.e. the
-# code currently live there — NOT the PR's code. A green run on a PR proves
-# the deployed environment still works, not the candidate. Several specs and
-# helpers change state (sync-stripe-plan, Checkout Session creation, portal
-# sessions), in the shared Stripe test-mode account.
+# PULL REQUESTS: the suite runs against the DEPLOYED environment of the base
+# branch (dev0 → dev.jobhackai.io, develop → qa.jobhackai.io, main → a prod
+# smoke of three specs), i.e. the code currently live there, NOT the PR's
+# code. A green run on a PR proves the deployed environment still works, not
+# the candidate. Draft PRs never run it. To skip it on a ready PR, put the
+# literal marker [skip-e2e] in the PR BODY when creating the PR (the opened
+# run sees the body at once; a skip-e2e label added after creation can miss
+# that first run but works for later synchronise runs).
 #
-# Draft PRs never run this deployed-environment suite automatically. This
-# guard does not depend on an editable PR description or a label added after
-# creation. Explicit post-deploy workflow_dispatch remains available.
+# POST DEPLOY RUN (push to dev0 → dev, push to develop → qa; never main):
+# scripts/wait-for-pages-deploy.mjs first waits, at most about 20 minutes,
+# for this commit's "Cloudflare Pages: jobhackai-app-dev|qa" check run (and
+# for jobhackai-app-marketing-seo when the push changed marketing/ or the
+# change set is unknown), failing on any conclusion other than success. It
+# then waits, at most 5 minutes, until the custom domain serves that very
+# deployment: /deploy-commit.txt, which app/package.json postbuild writes from
+# CF_PAGES_COMMIT_SHA, must name this commit, and the Next.js build id and the
+# bytes of a fixed set of js/ and css/ files (plus any the push changed) must
+# equal those of the deployment's own Preview URL. dev's Preview URLs are
+# behind Cloudflare Access; without the optional service token the files are
+# compared with the commit's own copies, and the stamp alone tells two
+# deployments apart. If a newer push's deployment is already served, the run
+# ends green without tests and says "Superseded by a newer push"; the run of
+# that push (or of a later one) tests it. Only then does the FULL suite run,
+# which changes state. Afterwards the stamp and build id are read once more,
+# with a warning if a newer push deployed while the suite ran.
 #
-# SKIPPING THE PRE-DEPLOY RUN FOR READY PRS: put the literal marker [skip-e2e] in the PR
-# BODY when creating the PR (gh pr create --body-file … with the marker
-# inside). The body is part of the create call, so the very first "opened"
-# run already sees it — unlike a label, which gh applies AFTER creation and
-# which the opened run may therefore miss. The label still works for PRs
-# that are re-synchronised later.
+# MANUAL RUN: workflow_dispatch → target_env (dev|qa) + suite, against the
+# CURRENT deployment of that environment (dispatch from automation answers
+# 403). "ui" runs marketing navigation and the terms checkpoint;
+# authentication setup and loaded application pages can update user activity
+# or billing caches, so it is an authenticated UI smoke, not a read only check.
 #
-# POST-DEPLOY RUN: workflow_dispatch → target_env (dev|qa) + suite. "ui"
-# runs marketing navigation and the terms checkpoint. Authentication setup
-# and loaded application pages can update user activity or billing caches;
-# this is an authenticated UI smoke, not a read-only database check.
-# "full" also creates Checkout/portal sessions, uploads and scores resumes,
-# synchronises billing, sends feedback emails and attempts signup.
+# STATE CHANGES of the full suite (PRs into dev0/develop, every push to
+# dev0/develop, manual "full"): Stripe test mode Checkout and portal
+# sessions, a submitted test Checkout when the account is not on Essential,
+# sync-stripe-plan, resume upload and scoring, feedback emails to the team
+# inbox (pull request and manual runs only: push runs skip tests tagged
+# @sends-email), and a new signup whose verification email goes to the
+# TEST_EMAIL mailbox (plus addressed). marketing-auth.spec.js browses the production
+# marketing site jobhackai.io unless MARKETING_BASE_URL is set. CI retries a
+# failed test up to twice, which repeats its side effects.
+#
+# SHARED ACCOUNT: pull request runs, dev push runs and qa push runs are in
+# different concurrency groups, so they can overlap. On one shared account a
+# billing or plan test can then see state another run just changed and fail
+# for reasons unrelated to its code. TEST_EMAIL_POSTDEPLOY and
+# TEST_PASSWORD_POSTDEPLOY move push runs to their own account; dev and qa push
+# runs still share it.
+#
+# ARTIFACTS: this repository is public, so anyone signed in to GitHub can
+# download them. Playwright writes typed values, passwords included, into
+# traces, into the failure page snapshot (error-context.md) and into the HTML
+# report's step titles (Fill "<value>"), even for passing tests. Every run
+# therefore uses --trace off and --reporter=list, the page snapshot is off
+# (PLAYWRIGHT_NO_COPY_PROMPT), and only app/test-results (screenshots and
+# videos of failures, password fields masked) is uploaded. Keep it that way.
 
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
     branches: [dev0, develop, main]
+  # Post deploy run. Never add main: production is not tested on push.
+  push:
+    branches: [dev0, develop]
   workflow_dispatch:
     inputs:
       target_env:
@@ -53,13 +88,35 @@ on:
         type: choice
         options: [ui, full]
 
+# Pull requests and manual runs: one group per PR or ref, a newer run cancels
+# the older one (unchanged). Pushes: one group per environment that never
+# cancels a running suite. GitHub keeps at most one pending run per group, so
+# an intermediate pending push is replaced by the newest one, which contains it.
 concurrency:
-  group: e2e-tests-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.event_name == 'push' && format('e2e-post-deploy-{0}', github.ref_name == 'dev0' && 'dev' || 'qa') || format('e2e-tests-{0}', github.event.pull_request.number || github.ref) }}
+  cancel-in-progress: ${{ github.event_name != 'push' }}
+
+# No failure page snapshot: it records typed passwords (see ARTIFACTS).
+env:
+  PLAYWRIGHT_NO_COPY_PROMPT: '1'
 
 jobs:
+  # Unit tests of the deployment wait, on every PR and push (no dependencies).
+  deploy-wait-unit:
+    if: github.event_name != 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --test scripts/wait-for-pages-deploy.test.mjs
+
   e2e-tests:
-    if: ${{ github.event_name == 'workflow_dispatch' || (github.event.pull_request.draft == false && !contains(github.event.pull_request.labels.*.name, 'skip-e2e') && !contains(github.event.pull_request.body, '[skip-e2e]')) }}
+    if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.draft == false && !contains(github.event.pull_request.labels.*.name, 'skip-e2e') && !contains(github.event.pull_request.body, '[skip-e2e]')) }}
     # Playwright 1.56.1 supports Ubuntu 24.04; ubuntu-latest may move to 26.04.
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -110,7 +167,7 @@ jobs:
           TEST_ENV: prod
           TEST_EMAIL: ${{ secrets.TEST_EMAIL_PROD || secrets.TEST_EMAIL }}
           TEST_PASSWORD: ${{ secrets.TEST_PASSWORD_PROD || secrets.TEST_PASSWORD }}
-        run: npx playwright test --config tests/playwright.config.js tests/e2e/full-app-check.spec.js tests/e2e/terms-checkpoints.spec.js tests/e2e/feedback-api.spec.js
+        run: npx playwright test --config tests/playwright.config.js --trace off --reporter=list tests/e2e/full-app-check.spec.js tests/e2e/terms-checkpoints.spec.js tests/e2e/feedback-api.spec.js
 
       - name: Run E2E tests (dev/qa full suite)
         if: github.event_name == 'pull_request' && github.base_ref != 'main'
@@ -120,7 +177,7 @@ jobs:
           TEST_ENV: ${{ github.base_ref == 'dev0' && 'dev' || 'qa' }}
           TEST_EMAIL: ${{ secrets.TEST_EMAIL }}
           TEST_PASSWORD: ${{ secrets.TEST_PASSWORD }}
-        run: npx playwright test --config tests/playwright.config.js
+        run: npx playwright test --config tests/playwright.config.js --trace off --reporter=list
       
       # Post-deploy validation of the CURRENT deployment of the chosen environment.
       - name: Run E2E tests (workflow_dispatch — authenticated UI smoke)
@@ -135,7 +192,7 @@ jobs:
         # then performs real resume-upload and ats-score requests.
         # Terms tests submit without accepting terms and expect client-side
         # rejection; accept-terms is observed, not mocked. Run after isolation.
-        run: npx playwright test --config tests/playwright.config.js tests/e2e/marketing-auth.spec.js tests/e2e/terms-checkpoints.spec.js
+        run: npx playwright test --config tests/playwright.config.js --trace off --reporter=list tests/e2e/marketing-auth.spec.js tests/e2e/terms-checkpoints.spec.js
 
       - name: Run E2E tests (workflow_dispatch — full suite, changes state)
         if: github.event_name == 'workflow_dispatch' && inputs.suite == 'full'
@@ -145,14 +202,113 @@ jobs:
           TEST_ENV: ${{ inputs.target_env }}
           TEST_EMAIL: ${{ secrets.TEST_EMAIL }}
           TEST_PASSWORD: ${{ secrets.TEST_PASSWORD }}
-        run: npx playwright test --config tests/playwright.config.js
+        run: npx playwright test --config tests/playwright.config.js --trace off --reporter=list
 
+      # Screenshots and videos only; never the HTML report (see ARTIFACTS).
       - name: Upload test results
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: playwright-report
-          path: |
-            app/test-results/
-            app/playwright-report/
+          name: playwright-test-results
+          path: app/test-results/
+          retention-days: 7
+
+  # Push to dev0 or develop: test the deployment that push produced, once it
+  # is live on the custom domain. See POST DEPLOY RUN at the top.
+  post-deploy:
+    needs: deploy-wait-unit
+    if: github.event_name == 'push' && (github.ref_name == 'dev0' || github.ref_name == 'develop')
+    runs-on: ubuntu-24.04
+    # Up to 25 minutes of waiting for the deployment, then setup and the suite.
+    timeout-minutes: 70
+    permissions:
+      contents: read
+      checks: read
+    env:
+      TEST_ENV: ${{ github.ref_name == 'dev0' && 'dev' || 'qa' }}
+
+    steps:
+      - name: Validate secrets are set
+        env:
+          TEST_EMAIL_DEFAULT: ${{ secrets.TEST_EMAIL }}
+          TEST_PASSWORD_DEFAULT: ${{ secrets.TEST_PASSWORD }}
+          TEST_EMAIL_POSTDEPLOY: ${{ secrets.TEST_EMAIL_POSTDEPLOY }}
+          TEST_PASSWORD_POSTDEPLOY: ${{ secrets.TEST_PASSWORD_POSTDEPLOY }}
+        run: |
+          if [ -n "$TEST_EMAIL_POSTDEPLOY" ] && [ -n "$TEST_PASSWORD_POSTDEPLOY" ]; then
+            echo "Push runs use the TEST_EMAIL_POSTDEPLOY account."
+          elif [ -n "$TEST_EMAIL_POSTDEPLOY$TEST_PASSWORD_POSTDEPLOY" ]; then
+            echo "::error::Set both TEST_EMAIL_POSTDEPLOY and TEST_PASSWORD_POSTDEPLOY, or neither"
+            exit 1
+          elif [ -z "$TEST_EMAIL_DEFAULT" ] || [ -z "$TEST_PASSWORD_DEFAULT" ]; then
+            echo "::error::TEST_EMAIL and TEST_PASSWORD secrets must be configured in GitHub repository settings"
+            exit 1
+          else
+            echo "No TEST_EMAIL_POSTDEPLOY account: this run shares TEST_EMAIL with pull request runs (see SHARED ACCOUNT)."
+          fi
+
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: app/package-lock.json
+
+      - name: Wait until the custom domain serves this commit's deployment
+        id: deploy
+        timeout-minutes: 30
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_FORCED: ${{ github.event.forced }}
+          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+        run: >-
+          node scripts/wait-for-pages-deploy.mjs
+          --repo "$GITHUB_REPOSITORY" --sha "$GITHUB_SHA" --env "$TEST_ENV"
+          --before "$PUSH_BEFORE" --forced "$PUSH_FORCED"
+
+      - name: Install dependencies
+        if: steps.deploy.outputs.run_tests == 'true'
+        working-directory: app
+        run: npm ci
+
+      - name: Install Playwright
+        if: steps.deploy.outputs.run_tests == 'true'
+        working-directory: app
+        run: npx playwright install --with-deps chromium
+
+      - name: Run E2E tests (full suite against this push's deployment, changes state)
+        if: steps.deploy.outputs.run_tests == 'true'
+        working-directory: app
+        env:
+          CI: true
+          TEST_EMAIL: ${{ secrets.TEST_EMAIL_POSTDEPLOY || secrets.TEST_EMAIL }}
+          TEST_PASSWORD: ${{ secrets.TEST_PASSWORD_POSTDEPLOY || secrets.TEST_PASSWORD }}
+        # Tests tagged @sends-email post real feedback through Resend; every
+        # merge would spend the shared email quota, so push runs skip them.
+        run: npx playwright test --config tests/playwright.config.js --trace off --reporter=list --grep-invert @sends-email
+
+      # A push that deploys while the suite runs changes what it tests. Say so
+      # next to the results; this step only warns and never fails the job.
+      - name: Check the deployment did not change during the suite
+        if: always() && steps.deploy.outputs.run_tests == 'true'
+        continue-on-error: true
+        timeout-minutes: 3
+        env:
+          SERVED_COMMIT: ${{ steps.deploy.outputs.served_commit }}
+          SERVED_BUILD_ID: ${{ steps.deploy.outputs.build_id }}
+        run: >-
+          node scripts/wait-for-pages-deploy.mjs --mode verify
+          --repo "$GITHUB_REPOSITORY" --sha "$GITHUB_SHA" --env "$TEST_ENV"
+          --served-commit "$SERVED_COMMIT" --build-id "$SERVED_BUILD_ID"
+
+      # Screenshots and videos only; never the HTML report (see ARTIFACTS).
+      - name: Upload test results
+        if: always() && steps.deploy.outputs.run_tests == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-test-results
+          path: app/test-results/
           retention-days: 7
