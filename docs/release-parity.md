@@ -17,11 +17,11 @@ Environments are `dev`, `qa` and `prod`, deployed from `dev0`, `develop` and `ma
 2. Before a promotion: `content` between the two branches, to list every path the promotion would carry.
 3. After every deploy: `served --commit` to prove the environment serves the merged commit, and `served --against-env` to compare two environments directly.
 
-Run `git fetch origin` first. The tool reads `origin/dev0`, `origin/develop` and `origin/main` from the local clone as they are.
+Run `git fetch origin dev0 develop main` first. The tool never fetches: it reads `origin/dev0`, `origin/develop` and `origin/main` from the local clone as they are, reports every ref it used with its commit and commit date (`committedAt`) so that a stale ref shows, and stops with `release_parity_ref_unknown` naming the ref when one it needs is missing (a shallow CI checkout, for example).
 
 ## Output and exit codes
 
-Exit 0 only when nothing differs beyond the allowlist. Exit 1 when something differs. Exit 2 when the check could not complete: a bad argument, an unreadable allowlist, an unknown ref, an unrecognized build configuration, a failed database request, or a file that could not be fetched. A run that cannot complete prints `{ "ok": false, "error": "release_parity_...", "detail": ... }`; an unexpected failure prints the generic `release_parity_failed`.
+Exit 0 only when nothing differs beyond the allowlist. Exit 1 when something differs. Exit 2 when the check could not complete: a bad argument, an unreadable allowlist, an unknown ref, an unrecognized build configuration, a failed database request, an origin that cannot be reached or refuses the canary request, a file that could not be fetched or was answered with a Cloudflare challenge, or a file that neither environment served. A run that cannot complete as a whole prints `{ "ok": false, "error": "release_parity_...", "detail": ... }`; an unexpected failure prints the generic `release_parity_failed`.
 
 Reports name environments, paths, URLs, HTTP statuses, SHA-256 hashes and schema metadata. They never contain row data, response bodies or credentials. Every report records the allowlist file it used and that file's SHA-256.
 
@@ -42,9 +42,9 @@ What is compared, for each pair of the selected environments (dev against QA, QA
 * Indexes created with CREATE INDEX by normalized SQL, uniqueness, the partial flag and the indexed columns.
 * Triggers and views by normalized SQL.
 
-Normalized SQL has keywords in upper case, identifiers in lower case, simple quoted identifiers unquoted, comments and extra whitespace removed, and trailing semicolons and `IF NOT EXISTS` dropped. String literals stay exactly as written.
+Normalized SQL has keywords in upper case, identifiers in lower case, simple quoted identifiers unquoted, comments and extra whitespace removed, and trailing semicolons and `IF NOT EXISTS` dropped. String literals stay exactly as written. A double quoted token keeps its case (and its quotes, unless it is already a lower case name), because SQLite reads it as a string literal when no column has that name: `DEFAULT "Active"` and `DEFAULT "active"` differ.
 
-Each pair lists `differences`: `missing` (with `presentIn`, `missingIn` and the definition that exists) or `differs` (with the changed columns or properties per environment, or both definitions). `notes` flags an allowlist entry that no longer matches anything (`allowlist_entry_unused`) and an object declared for some environments that now exists elsewhere (`present_outside_declared_environments`).
+Each pair lists `differences`: `missing` (with `presentIn`, `missingIn` and the definition that exists) or `differs` (with the changed columns or properties per environment, or both definitions). `violations` lists every object declared for some environments (`onlyIn`) that exists in another one (`present_outside_declared_environments`); a violation fails the run (exit 1) even when every compared environment has the object, so that no pair differs. `notes` flags an allowlist entry that no longer matches anything (`allowlist_entry_unused`).
 
 Not compared: row data and row counts, column collations, generated columns, and table options such as STRICT and WITHOUT ROWID.
 
@@ -74,27 +74,31 @@ Hosts:
 
 The file set comes from the build configuration in the compared commit itself, so each branch is read with its own rules:
 
-* app: `app/package.json` must have exactly the `build` and `postbuild` scripts the tool knows (`APP_BUILD_SCRIPTS`). Served files are `app/public/**`, plus every root `*.html` except `index.html`, plus the `css/`, `js/` and `assets/` trees, which postbuild copies last and which therefore win a collision.
+* app: `app/package.json` must have the `build` script `next build` and no `prebuild` script. Served files are `app/public/**` plus what `postbuild` copies, read step by step: every root `*.html` except `index.html` (the `find` step) and each tree copied with `cp -r ../<dir> out/` (today `css/`, `js/` and `assets/`). Postbuild runs after the build, so its copies win a collision. The copies of `_redirects` and `_headers` are configuration. The deploy stamp step (`printf ... > out/deploy-commit.txt`, on dev0 since 2026-12-06 and read by `scripts/wait-for-pages-deploy.mjs`) writes the commit a deployment was built from; that differs between any two deployments by design, so the stamp is never requested.
 * marketing: the `const assets = [...]` publish list in `marketing/scripts/build.mjs`; served files are everything under those entries of `marketing/`.
 * Pages control files at the output root (`_headers`, `_redirects`, `_routes.json`, `_worker.js`) are configuration and are skipped.
 * URLs follow Pages pretty URLs: `name.html` at `/name`, `dir/index.html` at `/dir/`.
 
-Any other build configuration stops the run with `release_parity_build_config_unrecognized` before a single request; update the tool together with the build. Pages generated by `next build` itself are not repository files and are not checked.
+Any other build configuration, including a postbuild step of any other form, stops the run with `release_parity_build_config_unrecognized` before a single request; update the tool together with the build. Refs whose builds differ only in steps the tool reads (dev0 with the deploy stamp and develop without it, say) compare as usual. Pages generated by `next build` itself are not repository files and are not checked.
 
-With `--against-env`, the file set is the union of the files at `HEAD` and at the branches of both environments (`origin/develop` and `origin/main` for QA against production), or at the refs given in `--paths-from`. A file that only one branch has is still requested from both environments. A file absent from both is counted in `absentBoth`, not reported as a difference.
+With `--against-env`, the file set is the union of the files that the branches of both environments serve (`origin/develop` and `origin/main` for QA against production), or of the refs given in `--paths-from`. Every ref must exist. The operator's own branch is not part of it, since no environment serves it. A file that only one branch has is still requested from both environments.
+
+A file counts as identical only when an environment actually served it. When neither did, because it is missing on both sides or both answer it with another status than 200 or a redirect (a 403 from a firewall, say), nothing was compared: the file is an error of kind `unserved` and the run exits 2, unless an allowlist entry covers that path (the dev only intake page, fetched from QA and production, for example).
 
 ### Requests
 
-One GET per file and environment, with a random `parity` query parameter plus `cache-control: no-cache` and `pragma: no-cache` so that no cache answers, redirects not followed, `accept: text/html` for pages, at most six requests at a time (`--concurrency`, 1 to 16) and a 30 second timeout. Network errors and 408, 425, 429, 500, 502, 503, 504, 52x and 530 answers are retried twice, after 0.5 and 1 second. A file that still fails is an error and the run exits 2.
+Each origin first gets one canary request, for a path no deployment has (`/release-parity-absent-<random>`), to learn how it answers a missing file. An origin that cannot be reached stops the run with `release_parity_origin_unreachable`; one that refuses the canary with a Cloudflare challenge or with another status than 200, a redirect, 404 or 410 stops it with `release_parity_origin_refused`. Either way no file is requested from it.
+
+Then one GET per file and environment, with a random `parity` query parameter plus `cache-control: no-cache` and `pragma: no-cache` so that no cache answers, redirects not followed, `accept: text/html` for pages, at most six requests at a time (`--concurrency`, 1 to 16) and a 30 second timeout. Network errors and 408, 425, 429, 500, 502, 503, 504, 52x and 530 answers are retried twice, after 0.5 and 1 second. A file that still fails is an error and the run exits 2, and so is a file answered with a Cloudflare challenge (`cf-mitigated: challenge`). After 12 failed files in a row, or 10 minutes per origin, the remaining files are not requested and are errors (`not_attempted`), so a failing origin ends the run within minutes.
 
 ### Comparison
 
 * Assets (anything that is not `.html`): SHA-256 of the exact bytes.
 * Pages: SHA-256 of the normalized text, computed the same way for both sides. `htmlRawIdentical` counts the pages whose raw bytes matched as well.
 * Redirects compare status and location (a same origin location without the `parity` parameter).
-* 404, 410, and an asset answered by an HTML page (the app's `/* /index.html 200` fallback) count as missing.
+* Missing: 404, 410, an asset answered with an HTML page, and any answer equal to the origin's answer to the canary (marked `fallback`). The app hosts answer a missing path with 404. The marketing hosts, which have no `404.html`, answer it with their home page and status 200; such an answer equals the canary's and so counts as missing, except at `/`, where the home page is the file itself.
 
-Difference kinds are `missing`, `redirect`, `status` and `content`. `--html=report` lists page content changes under `htmlContentReported` without failing on them; the default, `strict`, fails on them.
+Difference kinds are `missing`, `redirect`, `status` and `content`; errors are of kind `request` (fetching failed) or `unserved`. `--html=report` lists page content changes under `htmlContentReported` without failing on them; the default, `strict`, fails on them.
 
 ### Edge changes that are normalized
 
@@ -110,7 +114,8 @@ Everything else that differs is reported.
 
 ### Limits
 
-* A missing marketing page is answered with the home page and status 200, so it shows as `content`, not `missing`.
+* A page whose content equals the site's home page cannot be told apart from the fallback answer, so it would count as missing.
+* `--against-env` proves that two environments serve the same files. That they serve their branch is what `--commit` proves, one environment at a time.
 * Generated marketing files (the `*.md` twins, `sitemap.xml`, `llms*.txt`, `agent-index.json`) are compared as committed, so commit them regenerated.
 * Requests carry no cookies: pages are compared as an anonymous visitor receives them.
 * Only GET requests for the files above are sent. Nothing is posted and no API route is called.
@@ -129,7 +134,7 @@ The default is `app/scripts/release-parity-allowlist.json`. `--allow=FILE` repla
 ```
 
 * `content` and `served` entries match repository paths: `*` and `?` stay within one directory, `**` crosses directories. Every change on a matching path is allowed.
-* A `schema` entry names one table, index, trigger or view. With `onlyIn`, the only accepted difference is that the object is missing outside those environments; a definition change, or the object appearing elsewhere, is still a difference and also a note.
+* A `schema` entry names one table, index, trigger or view. With `onlyIn`, the only accepted difference is that the object is missing outside those environments; a definition change is still a difference, and the object appearing elsewhere is a violation, even when every compared environment has it.
 * A `served` entry with `envs` applies only to runs that include one of those environments.
 
 The checked in entries:
@@ -154,7 +159,7 @@ const { ok, differences } = compareServed({ files, left: served, right: expected
   allowlist: parseAllowlist({ version: 1 }), envs: ['dev'] });
 ```
 
-`hashServedFiles`, `normalizedHtmlHash`, `servedFilesForTree` and `siteBuildConfig` are exported from `app/scripts/lib/release-parity-core.mjs` as well.
+`hashServedFiles`, `normalizedHtmlHash`, `servedFilesForTree` and `siteBuildConfig` are exported from `app/scripts/lib/release-parity-core.mjs` as well. `servedSnapshot` and `hashServedFiles` throw `release_parity_origin_unreachable` or `release_parity_origin_refused` when the canary fails; a wait script treats that like any other failed attempt and tries again later.
 
 ## Tests
 
@@ -166,7 +171,10 @@ node --test app/functions/_lib/__tests__/release-parity.test.mjs
 
 ## First runs, 2026-12-06
 
-* `served --env=qa --against-env=prod --site=app`, public pages only: exit 1. 166 files (128 assets, 38 pages) from HEAD (15ccc81f, the dev0 tip), origin/develop 53734f1d and origin/main de2114a9; 117 identical, 46 differences, 3 allowed (the debug pages production answers with 404), 0 errors, about 10 seconds. Every difference matches a real difference between origin/develop and origin/main, for example `css/cookie-consent.css` and `js/signup-analytics.js` missing on QA and `js/terms-acceptance.js` missing in production.
-* `served` against the deployed branch: dev app against origin/dev0, 163 of 164 files identical and the `pricing-a.html` redirect allowed; QA app and marketing against origin/develop, 379 of 380 identical and the same redirect allowed; dev marketing against origin/dev0, 216 of 216 identical. All exit 0.
-* `content`: origin/develop to origin/dev0, 44 changed paths, 40 differences, 4 allowed; origin/main to origin/develop, 444 changed, 440 differences, 4 allowed.
+Public pages only, with the refs of that afternoon: origin/dev0 a51827cd (which has the deploy stamp step), origin/develop 53734f1d and origin/main de2114a9.
+
+* `served --env=qa --against-env=prod --site=app`: exit 1 in about 7 seconds. 166 files (128 assets, 38 pages) from origin/develop and origin/main; 117 identical, 46 differences (42 content, 3 missing, 1 redirect), 3 allowed (the debug pages production answers with 404), 0 errors. Every difference matches a real difference between origin/develop and origin/main, for example `css/cookie-consent.css` and `js/signup-analytics.js` missing on QA, `js/terms-acceptance.js` missing in production, and the `/js/dashboard-trial` redirect that only production's `_redirects` has.
+* `served --env=dev --against-env=qa`: app exit 1, 164 files from the builds of origin/dev0 and origin/develop, 154 identical and 10 content differences; marketing exit 1, 216 files, 210 identical and 6 content differences. All 16 files differ between origin/develop and origin/dev0 in git as well.
+* `served` against the deployed branch, both sites: dev against origin/dev0 and QA against origin/develop, 379 of 380 files identical each and the `pricing-a.html` redirect allowed, exit 0 in about 5 seconds.
+* `content`: origin/develop to origin/dev0, 51 changed paths, 47 differences, 4 allowed; origin/main to origin/develop, 444 changed, 440 differences, 4 allowed.
 * `schema` has not run against D1 yet: the session that built the tool had no Cloudflare credentials. Its logic is covered by the tests on real SQLite with the known differences between the three databases.
