@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Pinned, quiet wrangler: every call goes through wrangler_pinned.
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/wrangler-env.sh"
+
 # Delete all KV and D1 data for a user in DEV and QA using database names
 # Usage: CLOUDFLARE_API_TOKEN="..." ./delete-user-by-name.sh <UID> [email]
 #
@@ -37,7 +40,7 @@ echo -e "${YELLOW}Environments: DEV and QA${NC}\n"
 d1_execute() {
   local db_name=$1
   local sql=$2
-  local response=$(npx wrangler d1 execute "$db_name" \
+  local response=$(wrangler_pinned d1 execute "$db_name" \
     --command "$sql" \
     --remote \
     --json 2>&1)

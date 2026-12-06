@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -eo pipefail
 
+# Pinned, quiet wrangler: every call goes through wrangler_pinned.
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/wrangler-env.sh"
+
 # Script to delete all KV keys for a specific user UID
 # Usage: 
 #   export KV_NAMESPACE_ID="your_kv_namespace_id"
@@ -22,14 +25,14 @@ if [ -z "${KV_NAMESPACE_ID:-}" ]; then
   exit 1
 fi
 
-# Check if wrangler is available
-if ! command -v wrangler &> /dev/null; then
-  echo -e "${RED}❌ wrangler CLI is required. Install with: npm install -g wrangler${NC}"
+# Check that npx, which runs the pinned wrangler, is available
+if ! command -v npx &> /dev/null; then
+  echo -e "${RED}❌ npx (Node.js) is required to run the pinned wrangler.${NC}"
   exit 1
 fi
 
 # Verify wrangler authentication
-if ! wrangler whoami &> /dev/null; then
+if ! wrangler_pinned whoami &> /dev/null; then
   echo -e "${RED}❌ Not authenticated with wrangler. Run: wrangler login${NC}"
   exit 1
 fi
@@ -66,7 +69,7 @@ key_patterns=(
 
 deleted=0
 for key in "${key_patterns[@]}"; do
-  if wrangler kv key delete "$key" --namespace-id="$KV_NAMESPACE_ID" --remote 2>/dev/null; then
+  if wrangler_pinned kv key delete "$key" --namespace-id="$KV_NAMESPACE_ID" --remote 2>/dev/null; then
     deleted=$((deleted + 1))
     echo -e "    ${GREEN}✅ Deleted: $key${NC}"
   else
@@ -80,7 +83,7 @@ resume_deleted=0
 
 # List all keys and filter for those containing the UID
 if command -v jq &> /dev/null; then
-  all_keys=$(wrangler kv key list --namespace-id="$KV_NAMESPACE_ID" --remote 2>/dev/null | jq -r '.[].name // empty' || echo "")
+  all_keys=$(wrangler_pinned kv key list --namespace-id="$KV_NAMESPACE_ID" --remote 2>/dev/null | jq -r '.[].name // empty' || echo "")
   
   if [ -n "$all_keys" ]; then
     while IFS= read -r key; do
@@ -95,7 +98,7 @@ if command -v jq &> /dev/null; then
         done
         
         if [ "$skip" == false ]; then
-          if wrangler kv key delete "$key" --namespace-id="$KV_NAMESPACE_ID" --remote 2>/dev/null; then
+          if wrangler_pinned kv key delete "$key" --namespace-id="$KV_NAMESPACE_ID" --remote 2>/dev/null; then
             resume_deleted=$((resume_deleted + 1))
             echo -e "    ${GREEN}✅ Deleted: $key${NC}"
           fi

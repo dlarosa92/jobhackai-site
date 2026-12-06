@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Pinned, quiet wrangler: every call goes through wrangler_pinned.
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/wrangler-env.sh"
+
 # D1 Database Setup Script
 # Automates creation of D1 databases, schema application, and Cloudflare Pages binding configuration
 
@@ -30,8 +33,8 @@ SCHEMA_FILE="$APP_DIR/db/schema.sql"
 check_prerequisites() {
   echo -e "${BLUE}🔍 Checking prerequisites...${NC}"
   
-  if ! command -v wrangler &> /dev/null; then
-    echo -e "${RED}❌ wrangler CLI not found. Install with: npm install -g wrangler${NC}"
+  if ! command -v npx &> /dev/null; then
+    echo -e "${RED}❌ npx not found. Install Node.js to run the pinned wrangler.${NC}"
     exit 1
   fi
   
@@ -99,11 +102,11 @@ create_database() {
   
   # Check if database already exists
   # Try JSON output first (more reliable)
-  local db_id=$(wrangler d1 list --json 2>/dev/null | jq -r ".[] | select(.name == \"$db_name\") | .uuid" 2>/dev/null)
+  local db_id=$(wrangler_pinned d1 list --json 2>/dev/null | jq -r ".[] | select(.name == \"$db_name\") | .uuid" 2>/dev/null)
   
   if [ -z "$db_id" ] || [ "$db_id" = "null" ]; then
     # Fallback to table parsing
-    local list_output=$(wrangler d1 list 2>/dev/null)
+    local list_output=$(wrangler_pinned d1 list 2>/dev/null)
     if echo "$list_output" | grep -q "$db_name"; then
       # Extract UUID from table format (second column after pipe separator)
       db_id=$(echo "$list_output" | grep "$db_name" | awk -F'│' '{gsub(/^[ \t]+|[ \t]+$/, "", $2); print $2}' | head -1)
@@ -118,7 +121,7 @@ create_database() {
   fi
   
   # Create database and extract ID
-  local output=$(wrangler d1 create "$db_name" 2>&1)
+  local output=$(wrangler_pinned d1 create "$db_name" 2>&1)
   echo "$output"
   
   # Extract database ID from output (macOS-compatible)
@@ -143,7 +146,7 @@ apply_schema() {
   
   if [ "$is_local" = "true" ]; then
     # For local, use wrangler
-    if wrangler d1 execute "$db_name" --file="$SCHEMA_FILE" --local 2>&1; then
+    if wrangler_pinned d1 execute "$db_name" --file="$SCHEMA_FILE" --local 2>&1; then
       echo -e "${GREEN}✅ Schema applied successfully${NC}\n"
     else
       echo -e "${RED}❌ Failed to apply schema locally${NC}"
@@ -179,7 +182,7 @@ verify_schema() {
   local db_name=$1
   echo -e "${BLUE}🔍 Verifying schema for $db_name${NC}"
   
-  local tables=$(wrangler d1 execute "$db_name" --command="SELECT name FROM sqlite_master WHERE type='table';" 2>/dev/null | grep -E 'users|resume_sessions|feedback_sessions|usage_events' | wc -l | tr -d ' ')
+  local tables=$(wrangler_pinned d1 execute "$db_name" --command="SELECT name FROM sqlite_master WHERE type='table';" 2>/dev/null | grep -E 'users|resume_sessions|feedback_sessions|usage_events' | wc -l | tr -d ' ')
   
   if [ "$tables" -eq 4 ]; then
     echo -e "${GREEN}✅ All 4 tables found${NC}\n"

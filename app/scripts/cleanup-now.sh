@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Pinned, quiet wrangler: every call goes through wrangler_pinned.
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/wrangler-env.sh"
+
 # Direct cleanup using Cloudflare API
 ACCOUNT_ID="fabf4409ef32f8c64354a1a099bef2a2"
 KV_DEV="5237372648c34aa6880f91e1a0c9708a"
@@ -14,7 +17,7 @@ echo ""
 
 # Get QA KV namespace ID
 echo "Finding QA KV namespace..."
-QA_KV=$(wrangler kv namespace list 2>&1 | grep -i "qa" | head -1 | grep -oE '[a-f0-9]{32}' | head -1 || echo "")
+QA_KV=$(wrangler_pinned kv namespace list 2>&1 | grep -i "qa" | head -1 | grep -oE '[a-f0-9]{32}' | head -1 || echo "")
 
 if [ -z "$QA_KV" ]; then
   echo "⚠️  Could not find QA KV namespace, will only clean DEV"
@@ -29,9 +32,9 @@ echo "Cleaning D1 databases..."
 cd "$(dirname "$0")/.."
 for email in "${emails[@]}"; do
   echo "  Deleting $email from D1..."
-  wrangler d1 execute --config=wrangler.local.toml --database-id="$DEV_DB_ID" --command="DELETE FROM users WHERE email = '$email';" --json 2>&1 | grep -q "success" && echo "    ✅ Dev DB" || echo "    ⚠️  Not found in Dev DB"
+  wrangler_pinned d1 execute --config=wrangler.local.toml --database-id="$DEV_DB_ID" --command="DELETE FROM users WHERE email = '$email';" --json 2>&1 | grep -q "success" && echo "    ✅ Dev DB" || echo "    ⚠️  Not found in Dev DB"
   if [ -n "$QA_KV" ]; then
-    wrangler d1 execute --config=wrangler.local.toml --database-id="$QA_DB_ID" --command="DELETE FROM users WHERE email = '$email';" --json 2>&1 | grep -q "success" && echo "    ✅ QA DB" || echo "    ⚠️  Not found in QA DB"
+    wrangler_pinned d1 execute --config=wrangler.local.toml --database-id="$QA_DB_ID" --command="DELETE FROM users WHERE email = '$email';" --json 2>&1 | grep -q "success" && echo "    ✅ QA DB" || echo "    ⚠️  Not found in QA DB"
   fi
 done
 

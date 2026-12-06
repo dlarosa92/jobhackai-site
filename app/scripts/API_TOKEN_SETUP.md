@@ -76,6 +76,34 @@ If you want to restrict the token to specific resources:
 
 ## Using the Token
 
+### Pinned, quiet wrangler
+
+Operator scripts in `app/scripts` and `scripts` never run a global or unpinned
+wrangler. Node scripts call `runWrangler` / `d1Execute` from
+`app/scripts/lib/wrangler-exec.mjs`; shell scripts source
+`app/scripts/lib/wrangler-env.sh` and call `wrangler_pinned`. Both run
+`npx --yes wrangler@4.135.0` with:
+
+- `WRANGLER_WRITE_LOGS=false`: wrangler otherwise appends every log line,
+  including `d1 execute --json` result rows, to `~/.wrangler/logs`;
+- `npm_config_logs_max=0`: npx otherwise writes `~/.npm/_logs` with the full
+  command line, including the SQL;
+- `WRANGLER_LOG_PATH` and npm's logs dir pointed at a private temporary
+  directory that is removed after each call, plus telemetry and error reports
+  off.
+
+Failures surface as fixed codes (`wrangler_failed`, `wrangler_auth_failed`,
+`wrangler_timeout`, ...), never wrangler's output or the SQL. A guard test
+(`app/functions/_lib/__tests__/wrangler-invocation-guard.test.mjs`) fails on
+any other wrangler invocation under those directories.
+
+The operator only sets the credentials; everything else in the shell passes
+through unchanged:
+
+- `CLOUDFLARE_API_TOKEN`: the token created above (or run the pinned
+  `wrangler login` once instead, see the end of this page);
+- `CLOUDFLARE_ACCOUNT_ID`: `fabf4409ef32f8c64354a1a099bef2a2`.
+
 ### Option 1: Environment Variable (Recommended)
 
 ```bash
@@ -97,7 +125,9 @@ CLOUDFLARE_ACCOUNT_ID="fabf4409ef32f8c64354a1a099bef2a2" \
 
 ```bash
 export CLOUDFLARE_API_TOKEN="your-token-here"
-npx wrangler d1 execute jobhackai-dev-db \
+export CLOUDFLARE_ACCOUNT_ID="fabf4409ef32f8c64354a1a099bef2a2"
+source app/scripts/lib/wrangler-env.sh
+wrangler_pinned d1 execute jobhackai-dev-db \
   --command "SELECT 1;" \
   --remote \
   --json
@@ -105,10 +135,12 @@ npx wrangler d1 execute jobhackai-dev-db \
 
 If successful, you'll see:
 ```json
-{
-  "success": true,
-  "results": [...]
-}
+[
+  {
+    "success": true,
+    "results": [...]
+  }
+]
 ```
 
 If you get an authentication error, the token doesn't have D1 permissions.
@@ -178,7 +210,8 @@ If successful, you'll see:
 If you prefer not to use API tokens, you can use OAuth:
 
 ```bash
-npx wrangler login
+source app/scripts/lib/wrangler-env.sh
+wrangler_pinned login
 ```
 
 This will open a browser and authenticate via OAuth. After login, wrangler commands will work without an API token, but you'll need to be logged in to the same account.

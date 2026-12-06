@@ -21,6 +21,8 @@ on:
       - 'app/db/**'
       - 'app/scripts/**'
       - 'scripts/verify-billing-migrations.sh'
+      # Operator scripts: the pinned wrangler guard scans scripts/ too.
+      - 'scripts/**'
       - '.github/workflows/test-billing.yml'
   pull_request:
     branches: [main, develop, dev0]
@@ -39,6 +41,8 @@ on:
       - 'app/db/**'
       - 'app/scripts/**'
       - 'scripts/verify-billing-migrations.sh'
+      # Operator scripts: the pinned wrangler guard scans scripts/ too.
+      - 'scripts/**'
       - '.github/workflows/test-billing.yml'
 
 jobs:
@@ -164,6 +168,12 @@ jobs:
 
       - name: Stranded API claim bulk release (real SQLite, migration 036)
         run: node --test app/functions/_lib/__tests__/stale-api-claim-release.test.mjs
+
+      # Operator scripts run one pinned wrangler (npx --yes wrangler@4.135.0)
+      # that writes no log files and fails with fixed codes; the guard fails on
+      # any wrangler spawn under app/scripts or scripts outside the helper.
+      - name: Pinned, quiet wrangler for operator scripts (helper, d1Query contract, invocation guard)
+        run: node --test app/functions/_lib/__tests__/wrangler-exec.test.mjs app/functions/_lib/__tests__/wrangler-invocation-guard.test.mjs
 
       - name: Voice follow-up deletion coordination and ambiguous delivery
         run: node --test app/functions/_lib/__tests__/voice-followup-deletion.test.mjs
