@@ -20,28 +20,36 @@ const deferred = () => {
 // Run the actual page handlers together. Firebase publishes the signed-in user
 // before verification mail/profile work resolves, as it did in production.
 function harness({ fail = false, search = '', termsRetry = null } = {}) {
-  const signup = deferred(), flush = deferred(), authReady = deferred();
-  const events = [], timers = [], redirects = [];
-  let authListener, submit, signups = 0;
+  const signup = deferred(), flush = deferred(), authReady = deferred(), login = deferred(), oauth = deferred();
+  const events = [], redirects = [], clicks = {};
+  let timers = [], nextTimer = 1;
+  let authListener, submit, loginSubmit, signups = 0;
   const values = new Map();
   const storage = { getItem: k => values.get(k) ?? null, setItem: (k, v) => values.set(k, v), removeItem: k => values.delete(k) };
   const fields = Object.fromEntries(Object.entries({
     firstName: 'Staff', lastName: 'Test', signupEmail: 'staff@example.test',
-    signupPassword: 'Test-only-password-1', signupContinueBtn: '', acceptTerms: ''
+    signupPassword: 'Test-only-password-1', signupContinueBtn: '', acceptTerms: '',
+    loginEmail: 'staff@example.test', loginPassword: 'Test-only-password-1', loginContinueBtn: ''
   }).map(([id, value]) => [id, { value, checked: true, style: {}, textContent: 'Sign Up' }]));
+  const providerButton = provider => {
+    const button = { textContent: provider, disabled: false };
+    button.addEventListener = (_event, callback) => { clicks[provider] = () => callback.call(button, { preventDefault() {} }); };
+    return button;
+  };
   const user = { uid: 'staff-fixture', email: 'staff@example.test' };
   let currentUser = user;
   const location = { search, replace: v => redirects.push(v) };
   Object.defineProperty(location, 'href', { get: () => 'https://app.jobhackai.io/login' + search, set: v => redirects.push(v) });
   const ctx = {
-    URL, URLSearchParams, console: { log() {}, warn() {}, error() {} },
+    URL, URLSearchParams, console: { log() {}, warn() {}, error: (...args) => events.push(['console.error', String(args[0])]) },
     document: { getElementById: id => fields[id] ?? null, body: { style: {} } },
     window: { location, sessionStorage: storage, FirebaseAuthManager: { isAuthReady: () => true }, JHA: {
       trackEventSafe: (...args) => events.push(args),
       cookieConsent: { flushAnalyticsBeforeNavigate: () => flush.promise }
     } },
     location, sessionStorage: storage, localStorage: storage,
-    setTimeout: callback => timers.push(callback),
+    setTimeout: callback => { timers.push({ id: nextTimer, callback }); return nextTimer++; },
+    clearTimeout: id => { timers = timers.filter(timer => timer.id !== id); },
     waitForAuthReady: () => authReady.promise, AUTH_PENDING: Symbol('pending'),
     authManager: {
       onAuthStateChange: callback => { authListener = callback; return () => {}; },
@@ -53,10 +61,21 @@ function harness({ fail = false, search = '', termsRetry = null } = {}) {
         await signup.promise;
         if (fail) throw new Error('signup failed');
         return { success: true, user, verificationEmailSent: true };
-      }
+      },
+      // Firebase also notifies listeners before a sign in call resolves.
+      signIn: async () => {
+        authListener(user);
+        await login.promise;
+        return { success: true, user };
+      },
+      signInWithGoogle: async () => { authListener(user); return oauth.promise; },
+      signInWithLinkedIn: async () => { authListener(user); return oauth.promise; }
     },
     signupForm: { addEventListener: (_event, callback) => { submit = callback; } },
-    selectedPlan: null, signupError: {},
+    loginForm: { addEventListener: (_event, callback) => { loginSubmit = callback; } },
+    googleSignInBtn: providerButton('Google'), linkedinSignInBtn: providerButton('LinkedIn'),
+    selectedPlan: null, signupError: {}, loginError: {},
+    holdTermsAcceptance() {}, releaseHeldTermsAcceptance() {},
     hideError() {}, showError: (_target, message) => events.push(['error', message]),
     isValidEmail: () => true, isStrongPassword: () => true,
     planRequiresPayment: () => false,
@@ -69,21 +88,28 @@ function harness({ fail = false, search = '', termsRetry = null } = {}) {
     identifyUser: uid => events.push(['identity', uid])
   };
   vm.createContext(ctx);
-  vm.runInContext(toolReturnSource + '\n' + section('const toolReturn =', 'function getResolvedStoredAuthFlagValue'), ctx);
+  vm.runInContext(toolReturnSource + '\n' + section('const toolReturn =', 'function getResolvedStoredAuthFlagValue') +
+    section('// Unified post-auth redirect helper', '// Safe fallback initialization'), ctx);
   vm.runInContext(section('    let loginInProgress = false;', '    // Get DOM elements') +
     section('  const checkAuth = async () => {', '  // UX FIX: Run auth check') +
     section('  const unsubscribe = authManager.onAuthStateChange', '  // ===== FORM TOGGLING') +
+    section('  googleSignInBtn?.addEventListener', '  // ===== EMAIL/PASSWORD LOGIN') +
+    section('  loginForm?.addEventListener', '  // ===== EMAIL/PASSWORD SIGNUP') +
     section('  signupForm?.addEventListener', '  // ===== FORGOT PASSWORD') +
     '\nthis.backgroundCheck = checkAuth;', ctx);
-  return { signup, flush, authReady, events, redirects, fields,
+  return { signup, flush, authReady, login, oauth, events, redirects, fields,
     submit: () => submit({ preventDefault() {} }),
+    loginSubmit: () => loginSubmit({ preventDefault() {} }),
+    signInWith: provider => clicks[provider](),
     publishAuth: () => authListener(user),
-    runTimers: () => timers.splice(0).forEach(fn => fn()),
+    runTimers: () => { const due = timers; timers = []; due.forEach(timer => timer.callback()); },
     backgroundCheck: ctx.backgroundCheck,
     // js/navigation.js logout(): intent first, then sign out, then clear the
     // intent just before it navigates to /login.html.
     startLogout: () => storage.setItem('logout-intent', '1'),
     finishLogout: () => { currentUser = null; storage.removeItem('logout-intent'); },
+    // Another tab signed in a different account: Firebase shares the session.
+    switchAccount: () => { currentUser = { uid: 'other-fixture', email: 'other@example.test' }; },
     body: ctx.document.body,
     get signups() { return signups; }, user };
 }
@@ -211,6 +237,67 @@ test('a logout that finishes while held Terms acceptance is recorded keeps navig
   terms.resolve();
   assert.equal(await check, false);
   assert.deepEqual(h.redirects, []);
+  assert.deepEqual(h.events.filter(x => x[0] === 'console.error'), []); // Stood down, not through its catch.
+});
+
+test('another account signed in while held Terms acceptance is recorded stops the redirect', async () => {
+  const terms = deferred();
+  const h = harness({ termsRetry: terms });
+  const check = h.backgroundCheck();
+  h.authReady.resolve(h.user);
+  await settle();
+  h.switchAccount();
+  terms.resolve();
+  assert.equal(await check, false);
+  assert.deepEqual(h.redirects, []);
+});
+
+test('a signup started before Firebase is ready that finishes during the Terms wait keeps its own navigation', async () => {
+  const terms = deferred();
+  const h = harness({ termsRetry: terms });
+  const check = h.backgroundCheck(); // Still waiting on Firebase.
+  const attempt = h.submit();
+  h.authReady.resolve(h.user);
+  await settle();
+  h.signup.resolve();
+  h.flush.resolve();
+  await attempt;
+  terms.resolve();
+  assert.equal(await check, false);
+  assert.equal(h.redirects.length, 1);
+  assert.equal(new URL(h.redirects[0], 'https://app.jobhackai.io').pathname, '/verify-email.html');
+});
+
+test('an email login that finishes while held Terms acceptance is recorded keeps its own navigation', async () => {
+  const terms = deferred();
+  const h = harness({ termsRetry: terms });
+  const check = h.backgroundCheck();
+  h.authReady.resolve(h.user);
+  await settle();
+  const attempt = h.loginSubmit();
+  h.login.resolve();
+  await attempt;
+  assert.deepEqual(h.redirects, ['/dashboard.html']);
+  terms.resolve();
+  assert.equal(await check, false);
+  assert.deepEqual(h.redirects, ['/dashboard.html']);
+});
+
+for (const provider of ['Google', 'LinkedIn']) test(`a ${provider} sign in that finishes while held Terms acceptance is recorded keeps its own navigation`, async () => {
+  const terms = deferred();
+  const h = harness({ termsRetry: terms });
+  const check = h.backgroundCheck();
+  h.authReady.resolve(h.user);
+  await settle();
+  const attempt = h.signInWith(provider);
+  h.oauth.resolve({ success: true, user: h.user });
+  await settle();
+  h.runTimers(); // The sign in waits 500 ms before it navigates.
+  await attempt;
+  assert.deepEqual(h.redirects, ['/dashboard.html']);
+  terms.resolve();
+  assert.equal(await check, false);
+  assert.deepEqual(h.redirects, ['/dashboard.html']);
 });
 
 test('a passive redirect waits for held Terms acceptance', async () => {
@@ -242,6 +329,64 @@ test('a signup that finishes during a passive redirect wait keeps its own naviga
   await settle();
   assert.equal(h.redirects.length, 1);
   assert.equal(new URL(h.redirects[0], 'https://app.jobhackai.io').pathname, '/verify-email.html');
+  assert.equal(h.body.style.opacity, '');
+});
+
+test('a signup that finishes before the passive redirect timer fires keeps its own navigation', async () => {
+  const h = harness();
+  h.publishAuth(); // Dims the page and starts the 200 ms timer.
+  const attempt = h.submit();
+  h.signup.resolve();
+  h.flush.resolve();
+  await attempt;
+  assert.equal(h.redirects.length, 1);
+  h.runTimers();
+  await settle();
+  assert.equal(h.redirects.length, 1);
+  assert.equal(new URL(h.redirects[0], 'https://app.jobhackai.io').pathname, '/verify-email.html');
+});
+
+test('a flow still running when a passive redirect stands down keeps the page dimmed', async () => {
+  const terms = deferred();
+  const h = harness({ termsRetry: terms });
+  h.publishAuth();
+  h.runTimers();
+  await settle();
+  const attempt = h.submit(); // Still running when the redirect decides.
+  terms.resolve();
+  await settle();
+  assert.deepEqual(h.redirects, []);
+  assert.equal(h.body.style.opacity, '0.7');
+  h.signup.resolve();
+  h.flush.resolve();
+  await attempt;
+  assert.equal(h.redirects.length, 1);
+  assert.equal(new URL(h.redirects[0], 'https://app.jobhackai.io').pathname, '/verify-email.html');
+});
+
+test('a logout started during a passive redirect wait keeps navigation', async () => {
+  const terms = deferred();
+  const h = harness({ termsRetry: terms });
+  h.publishAuth();
+  h.runTimers();
+  await settle();
+  h.startLogout();
+  terms.resolve();
+  await settle();
+  assert.deepEqual(h.redirects, []);
+});
+
+test('a logout that finishes during a passive redirect wait keeps navigation and undims the page', async () => {
+  const terms = deferred();
+  const h = harness({ termsRetry: terms });
+  h.publishAuth();
+  h.runTimers();
+  await settle();
+  h.startLogout();
+  h.finishLogout();
+  terms.resolve();
+  await settle();
+  assert.deepEqual(h.redirects, []);
   assert.equal(h.body.style.opacity, '');
 });
 
