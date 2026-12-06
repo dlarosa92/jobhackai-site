@@ -6,7 +6,20 @@ import { admitAccountOperation, settleAccountOperation } from './account-deletio
 // write, then keep the claim through the atomic batch and post-commit work.
 // Financial-only events never acquire a user claim or recreate an account.
 export async function withWebhookAccountScope(context, handler, { eventId }) {
-  let claim = null, owner = null, allowed = false, closed = false, uncertain = false;
+  // Cloudflare cancels every task of a request whose caller disconnects, unless
+  // waitUntil holds the invocation (for up to 30 seconds). A webhook caller can
+  // disconnect too, for example when Stripe stops waiting for a slow delivery.
+  // Without this hold, a disconnect between admission and settlement cancelled
+  // the handler and left its billing claim active with no invocation left to
+  // settle it. Hold from before any admission, so a claim committed while the
+  // caller leaves is still settled, and release only once the claim is settled,
+  // or once the handler and its queued work are done when no claim was ever
+  // admitted (a refusal, a failed admission or a financial-only event). An
+  // isolate that is killed outright still leaves the claim active: never
+  // implicitly safe for deletion.
+  let releaseHold;
+  context.waitUntil(new Promise(resolve => { releaseHold = resolve; }));
+  let claim = null, owner = null, allowed = false, closed = false, uncertain = false, finishing = null;
   const pending = [];
   const scope = {
     async admit(uid) {
@@ -39,22 +52,40 @@ export async function withWebhookAccountScope(context, handler, { eventId }) {
     uncertain() { uncertain = true; }
   };
 
-  async function finish() {
-    let offset = 0;
-    while (offset < pending.length) {
-      const batch = pending.slice(offset);
-      offset += batch.length;
-      if ((await Promise.allSettled(batch)).some(result => result.status === 'rejected')) uncertain = true;
-    }
-    closed = true;
-    if (claim) await settleAccountOperation(context.env, claim, uncertain ? 'uncertain' : 'finished');
+  // Every path that ends the scope shares one drain, one settlement and one
+  // release, even when a second path arrives while the first is still draining.
+  function finish() {
+    finishing ??= (async () => {
+      try {
+        // Background work may itself enqueue work. Drain until no registered
+        // task remains, without leaving a gap between the check and close.
+        let offset = 0;
+        while (offset < pending.length) {
+          const batch = pending.slice(offset);
+          offset += batch.length;
+          if ((await Promise.allSettled(batch)).some(result => result.status === 'rejected')) uncertain = true;
+        }
+        closed = true;
+        if (claim) await settleAccountOperation(context.env, claim, uncertain ? 'uncertain' : 'finished');
+      } finally {
+        releaseHold();
+      }
+    })();
+    return finishing;
   }
 
   try {
     const response = await handler(scope);
     if (!response || response.status >= 500) uncertain = true;
-    if (pending.length) context.waitUntil(finish());
-    else await finish();
+    if (pending.length) {
+      // The claim remains active after HTTP completion until every queued
+      // task and the durable settlement finish, and the hold keeps the
+      // invocation alive until then. A killed isolate leaves it active,
+      // never implicitly safe for deletion.
+      context.waitUntil(finish());
+    } else {
+      await finish();
+    }
     return response;
   } catch (error) {
     uncertain = true;

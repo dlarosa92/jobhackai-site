@@ -264,3 +264,238 @@ test('rejected queued work preserves uncertainty after a successful response', a
   await beginDeletionAdmission(f.env,{origin:'user_request',uid:'owner'});
   await assert.rejects(assertDeletionQuiescent(f.env,'owner'),/operations_pending/);
 });
+
+// A caller that disconnects makes Cloudflare cancel the request's tasks unless
+// waitUntil holds the invocation, and a webhook caller can disconnect too, for
+// example when Stripe stops waiting for a slow delivery. These pin the hold that
+// lets a cancelled webhook still settle its billing claim instead of stranding
+// it active.
+const tick = () => new Promise(resolve => setImmediate(resolve));
+const billingState = f => f.db.prepare("SELECT state FROM account_operation_claims WHERE kind='billing'").first('state');
+const billingClaims = f => f.db.prepare("SELECT COUNT(*) AS n FROM account_operation_claims WHERE kind='billing'").first('n');
+// D1 answers after a network round trip, while the local SQLite helper commits
+// each statement inside the call. Let every statement the code under test sends
+// wait one macrotask, so a hold released before its settlement write commits
+// shows the claim still active. Assertions keep reading the database directly.
+// `before` sees each statement first and may delay it.
+function withStorageLatency(f, before = () => {}) {
+  const wrap = statement => ({
+    sql: statement.sql, args: statement.args,
+    bind: (...args) => wrap(statement.bind(...args)),
+    all: async () => { await before(statement.sql); await tick(); return statement.all(); },
+    first: async column => { await before(statement.sql); await tick(); return statement.first(column); },
+    run: async () => { await before(statement.sql); await tick(); return statement.run(); }
+  });
+  f.env.DB = {
+    prepare: sql => wrap(f.db.prepare(sql)),
+    batch: async statements => { await tick(); return f.db.batch(statements); },
+    exec: script => f.db.exec(script)
+  };
+  return f;
+}
+// A Pages context whose waitUntil records every promise it is asked to hold.
+// handler() records how many were held when the scope started the handler, and
+// hold() returns the one promise the scope registered before that moment.
+function holdContext(f) {
+  const h = { waits: [], atEntry: null };
+  h.context = { env: f.env, waitUntil(promise) { h.waits.push(promise); void Promise.resolve(promise).catch(() => {}); } };
+  h.handler = run => scope => { h.atEntry = h.waits.length; return run(scope); };
+  h.hold = () => { assert.equal(h.atEntry, 1, 'one hold registered before the handler ran'); return h.waits[0]; };
+  return h;
+}
+// Record when a hold is released and the billing claim state at that moment.
+function watchHold(f, promise) {
+  const hold = { released: false, releases: 0, stateAtRelease: undefined };
+  hold.done = promise.then(async () => { hold.released = true; hold.releases++; hold.stateAtRelease = await billingState(f); });
+  return hold;
+}
+// A leaked hold would keep the invocation until Cloudflare's limit. Report it
+// as a failure instead of hanging the suite.
+async function settlesSoon(promises, ticks = 100) {
+  const done = promises.map(() => false);
+  promises.forEach((promise, i) => Promise.resolve(promise).then(() => { done[i] = true; }, () => { done[i] = true; }));
+  for (let i = 0; i < ticks && done.includes(false); i++) await tick();
+  return !done.includes(false);
+}
+// Wait for a watched hold, failing instead of hanging when it never releases.
+async function released(hold) {
+  assert.equal(await settlesSoon([hold.done]), true, 'hold released');
+}
+async function until(predicate, ticks = 100) {
+  for (let i = 0; i < ticks; i++) { if (predicate()) return; await tick(); }
+  assert.fail('expected condition was never reached');
+}
+// A safety net: a scope that never finishes fails the test instead of the run.
+const HOLD_TEST = { timeout: 30000 };
+
+test('the invocation is held from before admission until the billing claim is settled', HOLD_TEST, async t => {
+  const f = setup(t), h = holdContext(f), entered = deferred(), release = deferred();
+  let heldAtAdmission = null;
+  withStorageLatency(f, sql => { if (sql.includes('INSERT INTO account_operation_claims')) heldAtAdmission = h.waits.length; });
+  const operation = withWebhookAccountScope(h.context, h.handler(async scope => {
+    assert.equal(await scope.admit('owner'), true);
+    entered.resolve(); await release.promise; return new Response('ok');
+  }), { eventId: 'evt_hold_fixture' });
+  const hold = watchHold(f, h.hold());
+  await entered.promise; await tick();
+  assert.equal(heldAtAdmission, 1, 'hold registered before the admission write');
+  assert.equal(hold.released, false); assert.equal(await billingState(f), 'active');
+  release.resolve(); assert.equal((await operation).status, 200);
+  await released(hold); assert.equal(hold.stateAtRelease, 'finished'); assert.equal(hold.releases, 1);
+});
+
+test('the actual Stripe webhook holds its invocation from before admission until its claim settles', HOLD_TEST, async t => {
+  const f = setup(t), entered = deferred(), release = deferred(), prepare = f.db.prepare, batch = f.db.batch.bind(f.db);
+  let waited = null, heldAtAdmission = null;
+  f.env.DB = { ...f.db,
+    prepare(sql) { if (sql.includes('INSERT INTO account_operation_claims')) heldAtAdmission = waited?.length ?? null; return prepare(sql); },
+    async batch(statements) { entered.resolve(); await release.promise; return batch(statements); } };
+  const run = f.start('checkout.session.completed'); waited = run.waited;
+  await entered.promise;
+  assert.equal(heldAtAdmission, 1, 'hold registered before the admission write');
+  assert.equal(waited.length, 1, 'only the hold is registered before the atomic batch');
+  let held = true, stateAtRelease = null;
+  const hold = waited[0].then(async () => { held = false; stateAtRelease = await f.state(); });
+  await tick(); assert.equal(held, true); assert.equal(await f.state(), 'active');
+  release.resolve(); assert.equal((await run.promise).status, 200);
+  assert.equal(await settlesSoon([hold]), true, 'hold released'); await run.settle();
+  assert.equal(held, false); assert.equal(stateAtRelease, 'finished');
+});
+
+test('a slow settlement keeps the hold pending, also after the HTTP response', HOLD_TEST, async t => {
+  for (const queued of [false, true]) {
+    const f = setup(t), h = holdContext(f), gate = deferred();
+    let settling = false;
+    withStorageLatency(f, async sql => {
+      if (sql.startsWith('UPDATE account_operation_claims')) { settling = true; await gate.promise; }
+    });
+    const operation = withWebhookAccountScope(h.context, h.handler(async scope => {
+      await scope.admit('owner'); if (queued) scope.background(async () => {}); return new Response('ok');
+    }), { eventId: 'evt_slow_settlement_fixture' });
+    const hold = watchHold(f, h.hold());
+    if (queued) assert.equal((await operation).status, 200, 'the response does not wait for queued work');
+    await until(() => settling); for (let i = 0; i < 5; i++) await tick();
+    assert.equal(hold.released, false, `queued=${queued}`); assert.equal(await billingState(f), 'active');
+    gate.resolve(); assert.equal((await operation).status, 200);
+    await released(hold); assert.equal(hold.stateAtRelease, 'finished', `queued=${queued}`);
+  }
+});
+
+test('a handler that throws settles uncertain before the hold is released', HOLD_TEST, async t => {
+  const f = withStorageLatency(setup(t)), h = holdContext(f);
+  const operation = withWebhookAccountScope(h.context, h.handler(async scope => {
+    await scope.admit('owner'); throw Error('fixture handler failure');
+  }), { eventId: 'evt_throw_fixture' });
+  const hold = watchHold(f, h.hold());
+  await assert.rejects(operation, /fixture handler failure/);
+  await released(hold); assert.equal(hold.stateAtRelease, 'uncertain');
+});
+
+test('an owner change error settles the admitted claim uncertain before the hold is released', HOLD_TEST, async t => {
+  const f = withStorageLatency(setup(t)), h = holdContext(f);
+  const operation = withWebhookAccountScope(h.context, h.handler(async scope => {
+    assert.equal(await scope.admit('owner'), true); await scope.admit('other'); return new Response('unsafe');
+  }), { eventId: 'evt_owner_change_fixture' });
+  const hold = watchHold(f, h.hold());
+  await assert.rejects(operation, /webhook_account_owner_changed/);
+  await released(hold); assert.equal(hold.stateAtRelease, 'uncertain'); assert.equal(await billingClaims(f), 1);
+});
+
+test('refused admission keeps the hold until the handler is done and writes no claim', HOLD_TEST, async t => {
+  const f = setup(t), h = holdContext(f), refused = deferred(), release = deferred();
+  await beginDeletionAdmission(f.env, { origin: 'user_request', uid: 'owner' });
+  const operation = withWebhookAccountScope(h.context, h.handler(async scope => {
+    assert.equal(await scope.admit('owner'), false);
+    refused.resolve(); await release.promise; return new Response('skipped');
+  }), { eventId: 'evt_refused_fixture' });
+  const hold = watchHold(f, h.hold());
+  await refused.promise; await tick();
+  assert.equal(hold.released, false, 'the handler still runs after the refusal');
+  release.resolve(); assert.equal((await operation).status, 200);
+  await released(hold); assert.equal(hold.releases, 1); assert.equal(await billingClaims(f), 0);
+});
+
+test('without an admitted claim the hold is released once the handler and its queued work are done', HOLD_TEST, async t => {
+  const f = setup(t), h = holdContext(f), release = deferred();
+  const response = await withWebhookAccountScope(h.context, h.handler(async scope => {
+    scope.background(() => release.promise); return new Response('ok');
+  }), { eventId: 'evt_financial_fixture' });
+  const hold = watchHold(f, h.hold());
+  await tick(); assert.equal(response.status, 200); assert.equal(hold.released, false);
+  release.resolve(); await released(hold);
+  assert.equal(hold.releases, 1); assert.equal(await billingClaims(f), 0);
+});
+
+test('an admission error the handler absorbs releases the hold with no billing claim', HOLD_TEST, async t => {
+  const f = setup(t), h = holdContext(f), maintenance = await admitAccountOperation(f.env, 'owner', 'maintenance');
+  const response = await withWebhookAccountScope(h.context, h.handler(async scope => {
+    await assert.rejects(scope.admit('owner'), /account_operation_busy/);
+    return new Response('retry', { status: 503 });
+  }), { eventId: 'evt_busy_fixture' });
+  const hold = watchHold(f, h.hold());
+  assert.equal(response.status, 503); await released(hold);
+  assert.equal(h.waits.length, 1); assert.equal(await billingClaims(f), 0);
+  await settleAccountOperation(f.env, maintenance, 'finished');
+});
+
+test('queued background work keeps the hold until the claim settles after it', HOLD_TEST, async t => {
+  const f = withStorageLatency(setup(t)), h = holdContext(f), first = deferred(), second = deferred();
+  const response = await withWebhookAccountScope(h.context, h.handler(async scope => {
+    await scope.admit('owner');
+    scope.background(async () => { await first.promise; scope.background(() => second.promise); });
+    return new Response('ok');
+  }), { eventId: 'evt_background_fixture' });
+  const hold = watchHold(f, h.hold());
+  assert.equal(response.status, 200);
+  first.resolve(); for (let i = 0; i < 5; i++) await tick();
+  assert.equal(hold.released, false); assert.equal(await billingState(f), 'active');
+  second.resolve(); await released(hold); assert.equal(hold.stateAtRelease, 'finished');
+});
+
+test('a settlement write failure still releases the hold and leaves the claim active for recovery', HOLD_TEST, async t => {
+  const f = setup(t), h = holdContext(f);
+  f.db.exec("CREATE TRIGGER deny_settlement BEFORE UPDATE ON account_operation_claims BEGIN SELECT RAISE(ABORT,'fixture settlement failure'); END;");
+  await assert.rejects(withWebhookAccountScope(h.context, h.handler(async scope => {
+    await scope.admit('owner'); return new Response('ok');
+  }), { eventId: 'evt_settlement_failure_fixture' }), /fixture settlement failure/);
+  const hold = watchHold(f, h.hold());
+  await released(hold); assert.equal(hold.stateAtRelease, 'active'); assert.equal(h.waits.length, 1);
+});
+
+test('each scope holds its own invocation once and never leaks or re-registers the hold', HOLD_TEST, async t => {
+  const f = setup(t), a = holdContext(f), b = holdContext(f), entered = deferred(), release = deferred();
+  let saved;
+  const first = withWebhookAccountScope(a.context, a.handler(async scope => {
+    saved = scope; await scope.admit('owner'); return new Response('ok');
+  }), { eventId: 'evt_first_scope_fixture' });
+  const second = withWebhookAccountScope(b.context, b.handler(async () => {
+    entered.resolve(); await release.promise; return new Response('ok');
+  }), { eventId: 'evt_second_scope_fixture' });
+  const holdA = watchHold(f, a.hold()), holdB = watchHold(f, b.hold());
+  assert.equal((await first).status, 200); await entered.promise;
+  await released(holdA); assert.equal(holdA.stateAtRelease, 'finished');
+  assert.equal(holdB.released, false, 'finishing one scope never releases another');
+  // A closed scope accepts no late work, so it cannot hold the invocation again.
+  assert.throws(() => saved.background(() => {}), /scope_closed/);
+  await assert.rejects(saved.admit('owner'), /scope_closed/);
+  assert.equal(a.waits.length, 1);
+  release.resolve(); assert.equal((await second).status, 200);
+  await released(holdB);
+  assert.equal(holdA.releases, 1); assert.equal(holdB.releases, 1); assert.equal(b.waits.length, 1);
+});
+
+test('a second path that ends the scope shares the one settlement and release', HOLD_TEST, async t => {
+  let settlements = 0, refuse = false;
+  const f = withStorageLatency(setup(t), sql => { if (sql.startsWith('UPDATE account_operation_claims')) settlements++; });
+  const h = holdContext(f), record = h.context.waitUntil;
+  // Registering the settlement task throws, so the error path ends the scope
+  // while the first finish is still draining the queued task.
+  h.context.waitUntil = promise => { if (refuse) throw Error('fixture registration refusal'); record(promise); };
+  const operation = withWebhookAccountScope(h.context, h.handler(async scope => {
+    await scope.admit('owner'); scope.background(async () => {}); refuse = true; return new Response('ok');
+  }), { eventId: 'evt_second_path_fixture' });
+  const hold = watchHold(f, h.hold());
+  await assert.rejects(operation, /fixture registration refusal/);
+  await released(hold); assert.equal(hold.stateAtRelease, 'uncertain');
+  assert.equal(settlements, 1); assert.equal(hold.releases, 1);
+});
