@@ -1,0 +1,821 @@
+// Release parity tool (app/scripts/release-parity.mjs). Schema reads run
+// against real SQLite built from the repository's own schema and migrations;
+// content and served file sets come from temporary git repositories; served
+// pages come from an in memory fetch. Nothing here reaches D1, a git remote or
+// a deployed site. Runs in CI from .github/workflows/test-release-parity.yml.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { sqliteD1 } from './sqlite-d1-helper.mjs';
+import {
+  APP_BUILD_SCRIPTS, CACHE_BUST_PARAMETER, MARKETING_PUBLISHED, SCHEMA_QUERIES, SITE_ORIGINS, assertSchemaStatement,
+  canonicalJson, checkConstraints, compareSchemaModels, compareServed, decodeCloudflareEmail, environmentPairs,
+  expectedObservation, fallbackPragma, globToRegExp, hasAutoincrement, hashServedFiles, marketingPublishedEntries,
+  normalizeHtml, normalizeSql, normalizedHtmlHash, parseAllowlist, parseNameStatus, readSchema, schemaReport,
+  servedFilesForTree, sha256, siteBuildConfig, urlPathFor
+} from '../../../scripts/lib/release-parity-core.mjs';
+import { DEFAULT_ALLOWLIST, assertRef, exitCode, loadAllowlist, main, parseArgs, servedFilesAt } from '../../../scripts/release-parity.mjs';
+
+const repoFile = path => readFileSync(new URL('../../../../' + path, import.meta.url), 'utf8');
+const migration = name => repoFile('app/db/migrations/' + name);
+const capture = () => ({ text: '', write(chunk) { this.text += chunk; } });
+async function runMain(argv, dependencies) {
+  const stdout = capture();
+  const code = await main(argv, { stdout, ...dependencies });
+  return { code, report: JSON.parse(stdout.text), text: stdout.text };
+}
+const defaultAllowlist = () => parseAllowlist(JSON.parse(readFileSync(DEFAULT_ALLOWLIST, 'utf8')));
+
+// ------------------------------------------------------------------ schema
+
+// Migrations whose objects schema.sql does not already contain (the others
+// only add columns schema.sql already has), applied in order after it.
+const SHARED_MIGRATIONS = ['001_interview_question_sets.sql', '002_add_feature_daily_usage.sql',
+  '004_add_rule_based_scores_to_resume_sessions.sql', '005_mock_interview_sessions.sql', '006_linkedin_runs.sql',
+  '008_add_cookie_consents.sql', '009_role_templates.sql', '017_add_deleted_auth_ids.sql', '019_add_terms_acceptance.sql',
+  '022_billing_periods_and_audit.sql', '023_stripe_id_uniqueness.sql', '024_collected_payments.sql',
+  '025_checkout_attribution.sql', '026_payment_campaign_links.sql', '027_analytics_delivery.sql',
+  '028_account_deletion_recovery.sql', '033_voice_early_end_grace.sql', '034_voice_question_retries.sql',
+  '035_voice_audio_readiness.sql'];
+// The leads table as app/functions/api/lead-magnet.js creates it on first use.
+const LEADS_DDL = `CREATE TABLE IF NOT EXISTS leads (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  email TEXT NOT NULL,
+  asset TEXT NOT NULL,
+  source TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+)`;
+const ROW_SENTINEL = 'parity-row-sentinel';
+
+function database(t, ...scripts) {
+  const db = sqliteD1();
+  t.after(() => db.close());
+  if (scripts.length) db.exec(scripts.join('\n;\n'));
+  return db;
+}
+const queryOf = db => async (_env, sql) => (await db.prepare(sql).all()).results;
+// Routes each environment to its own database and records every statement.
+function routed(databases) {
+  const issued = [];
+  const query = async (env, sql) => {
+    issued.push({ env, sql });
+    return (await databases[env].prepare(sql).all()).results;
+  };
+  return { issued, query };
+}
+
+// The three databases as they were when this tool was written: QA alone has
+// the 010 index; production lacks the 002 indexes, idx_first_snapshot_user_id
+// and migration 036, and alone has leads; dev alone has the directory request
+// intake (030, 031), which stays dev only.
+function realisticDatabases(t) {
+  const base = [repoFile('app/db/schema.sql'), ...SHARED_MIGRATIONS.map(migration)];
+  return {
+    dev: database(t, ...base, migration('030_directory_requests.sql'), migration('031_directory_request_categories.sql'),
+      migration('036_stale_api_claim_releases.sql')),
+    qa: database(t, ...base, migration('010_add_unique_ats_score_usage.sql'), migration('036_stale_api_claim_releases.sql')),
+    prod: database(t, ...base, 'DROP INDEX idx_feature_daily_usage_user_id', 'DROP INDEX idx_feature_daily_usage_feature',
+      'DROP INDEX idx_feature_daily_usage_date', 'DROP INDEX idx_feature_daily_usage_user_feature_date',
+      'DROP INDEX idx_first_snapshot_user_id', LEADS_DDL,
+      `INSERT INTO leads (email, asset, source) VALUES ('${ROW_SENTINEL}', '${ROW_SENTINEL}', '${ROW_SENTINEL}')`)
+  };
+}
+const describeDifferences = list => list.map(item => `${item.status} ${item.type} ${item.name}` +
+  (item.status === 'missing' ? ` in ${item.presentIn}` : '')).sort();
+
+test('schema reports each known gap per pair and allows only the dev only intake', async t => {
+  const { issued, query } = routed(realisticDatabases(t));
+  const { code, report, text } = await runMain(['schema'], { query });
+  assert.equal(code, 1);
+  assert.equal(report.ok, false);
+  assert.equal(report.mode, 'select');
+  assert.equal(report.allowlist.file, 'app/scripts/release-parity-allowlist.json');
+  assert.deepEqual(report.environments.dev.databaseId, 'c5c0eee5-a223-4ea2-974e-f4aee5a28bab');
+  assert.deepEqual(report.environments.prod.databaseId, 'f9b709fd-56c3-4a0b-8141-4542327c9d4d');
+  assert.deepEqual(report.pairs.map(pair => pair.pair), ['dev:qa', 'qa:prod', 'dev:prod']);
+  const pair = name => report.pairs.find(item => item.pair === name);
+
+  assert.deepEqual(describeDifferences(pair('dev:qa').differences), ['missing index idx_usage_events_user_feature_unique in qa']);
+  const intake = ['missing index directory_requests_abuse in dev', 'missing index directory_requests_category_created in dev',
+    'missing index directory_requests_notifications in dev', 'missing table directory_requests in dev'];
+  assert.deepEqual(describeDifferences(pair('dev:qa').allowed), intake);
+
+  const productionGaps = ['missing index idx_feature_daily_usage_date in qa', 'missing index idx_feature_daily_usage_feature in qa',
+    'missing index idx_feature_daily_usage_user_feature_date in qa', 'missing index idx_feature_daily_usage_user_id in qa',
+    'missing index idx_first_snapshot_user_id in qa', 'missing index idx_stale_release_batch in qa',
+    'missing index idx_stale_release_owner in qa', 'missing index idx_usage_events_user_feature_unique in qa',
+    'missing table account_operation_stale_releases in qa', 'missing table leads in prod',
+    'missing trigger release_stale_api_claim in qa'];
+  assert.deepEqual(describeDifferences(pair('qa:prod').differences), productionGaps);
+  assert.deepEqual(pair('qa:prod').allowed, []);
+  assert.deepEqual(describeDifferences(pair('dev:prod').differences),
+    productionGaps.filter(item => !item.includes('idx_usage_events')).map(item => item.replace(/ in qa$/, ' in dev')).sort());
+  assert.deepEqual(describeDifferences(pair('dev:prod').allowed), intake);
+  assert.deepEqual(report.counts, { pairs: 3, differences: 22, allowed: 8 });
+  assert.deepEqual(report.notes, []);
+
+  // Missing objects carry their normalized definition.
+  const leads = pair('qa:prod').differences.find(item => item.name === 'leads').definition;
+  assert.equal(leads.autoincrement, true);
+  assert.deepEqual(leads.columns.find(column => column.name === 'email'), { name: 'email', type: 'TEXT', notnull: 1, default: null, pk: 0 });
+  assert.deepEqual(leads.columns.find(column => column.name === 'created_at').default, "datetime('now')");
+  const index = pair('qa:prod').differences.find(item => item.name === 'idx_usage_events_user_feature_unique').definition;
+  assert.deepEqual(index, { name: 'idx_usage_events_user_feature_unique', table: 'usage_events', unique: true, partial: true,
+    columns: ['user_id', 'feature'],
+    sql: "CREATE UNIQUE INDEX idx_usage_events_user_feature_unique ON usage_events(user_id, feature) WHERE feature = 'ats_score'" });
+  const trigger = pair('qa:prod').differences.find(item => item.type === 'trigger').definition;
+  assert.match(trigger.sql, /^CREATE TRIGGER release_stale_api_claim AFTER INSERT ON account_operation_stale_releases BEGIN UPDATE /);
+
+  // Read only: the four fixed SELECTs, once per environment, and nothing else.
+  assert.equal(issued.length, 12);
+  for (const env of ['dev', 'qa', 'prod']) {
+    assert.deepEqual(issued.filter(item => item.env === env).map(item => item.sql), Object.values(SCHEMA_QUERIES));
+  }
+  // Schema metadata only: a row stored in production never reaches the report.
+  assert.equal(text.includes(ROW_SENTINEL), false);
+  // Neither the D1 ledger name space nor SQLite's own objects are compared.
+  assert.equal(/sqlite_|_cf_|d1_migrations/.test(JSON.stringify(report.pairs)), false);
+});
+
+test('identical environments exit 0, and a narrower run compares only the requested pair', async t => {
+  const script = [repoFile('app/db/schema.sql'), migration('036_stale_api_claim_releases.sql')];
+  const { query } = routed({ qa: database(t, ...script), prod: database(t, ...script) });
+  const { code, report } = await runMain(['schema', '--envs=prod,qa'], { query });
+  assert.equal(code, 0);
+  assert.equal(report.ok, true);
+  assert.deepEqual(Object.keys(report.environments), ['qa', 'prod']);
+  assert.deepEqual(report.pairs, [{ pair: 'qa:prod', identical: true, differences: [], allowed: [] }]);
+  // The dev only entries cannot apply to a qa and prod run, so they are not unused notes.
+  assert.deepEqual(report.notes, []);
+});
+
+// One table written two ways that SQLite treats as the same definition, and a
+// third that really differs.
+const PROBE_DEV = [
+  "CREATE TABLE probe (id TEXT PRIMARY KEY, a TEXT NOT NULL DEFAULT 'x', CHECK (length(a) < 10))",
+  'ALTER TABLE probe ADD COLUMN b INTEGER NOT NULL DEFAULT 0 CHECK (b >= 0)',
+  'CREATE INDEX probe_a ON probe(a)',
+  'CREATE TRIGGER probe_touch AFTER UPDATE OF a ON probe BEGIN UPDATE probe SET b = b + 1 WHERE id = NEW.id; END',
+  'CREATE VIEW probe_view AS SELECT id, a FROM probe WHERE b > 0'
+];
+const PROBE_QA = [
+  `create table if not exists "probe" (
+    -- written by hand, columns in another order
+    id text primary key,
+    b integer not null default 0 check (b >= 0),
+    a TEXT not null default 'x',
+    check (length(a) < 10)
+  )`,
+  'create index if not exists [probe_a] on probe (a)',
+  `create trigger probe_touch after update of a on probe
+   begin
+     /* same body, other spacing */
+     update probe set b=b+1 where id=new.id;
+   end`,
+  'create view `probe_view` as select id,a from probe where b>0'
+];
+const PROBE_PROD = [
+  "CREATE TABLE probe (id TEXT PRIMARY KEY, a TEXT NOT NULL DEFAULT 'y', b INTEGER, UNIQUE (a, b))",
+  'CREATE UNIQUE INDEX probe_a ON probe(a, b)',
+  'CREATE TRIGGER probe_touch AFTER UPDATE OF a ON probe BEGIN UPDATE probe SET b = b + 2 WHERE id = NEW.id; END',
+  'CREATE VIEW probe_view AS SELECT id, a FROM probe WHERE b > 1'
+];
+
+test('tables compare by columns and constraints, other objects by normalized SQL', async t => {
+  const dev = await readSchema('dev', queryOf(database(t, ...PROBE_DEV)));
+  const qa = await readSchema('qa', queryOf(database(t, ...PROBE_QA)));
+  const prod = await readSchema('prod', queryOf(database(t, ...PROBE_PROD)));
+  // Column order, case, quoting, comments, spacing and IF NOT EXISTS do not matter.
+  assert.deepEqual(compareSchemaModels('dev', dev, 'qa', qa), []);
+  assert.deepEqual(dev.tables.probe.checks, ['b >= 0', 'length(a) < 10']);
+
+  const differences = compareSchemaModels('qa', qa, 'prod', prod);
+  assert.deepEqual(differences.map(item => `${item.type}:${item.name}:${item.status}`),
+    ['table:probe:differs', 'index:probe_a:differs', 'trigger:probe_touch:differs', 'view:probe_view:differs']);
+  const table = differences[0].changes;
+  assert.deepEqual(table.columns.changed, [
+    { column: 'a', qa: { type: 'TEXT', notnull: 1, default: "'x'", pk: 0 }, prod: { type: 'TEXT', notnull: 1, default: "'y'", pk: 0 } },
+    { column: 'b', qa: { type: 'INTEGER', notnull: 1, default: '0', pk: 0 }, prod: { type: 'INTEGER', notnull: 0, default: null, pk: 0 } }
+  ]);
+  // A UNIQUE constraint is a property of its table, never an index object.
+  assert.deepEqual(table.unique, { qa: [{ origin: 'pk', columns: ['id'] }],
+    prod: [{ origin: 'u', columns: ['a', 'b'] }, { origin: 'pk', columns: ['id'] }] });
+  assert.deepEqual(table.checks, { qa: ['b >= 0', 'length(a) < 10'], prod: [] });
+  assert.equal(Object.keys(prod.indexes).some(name => name.startsWith('sqlite_')), false);
+  const index = differences[1].definitions;
+  assert.deepEqual([index.qa.unique, index.qa.columns, index.prod.unique, index.prod.columns], [false, ['a'], true, ['a', 'b']]);
+  assert.deepEqual(differences[2].definitions.prod.sql,
+    'CREATE TRIGGER probe_touch AFTER UPDATE OF a ON probe BEGIN UPDATE probe SET b = b + 2 WHERE id = new.id; END');
+});
+
+test('the one PRAGMA per table fallback reads the same model, and only when asked', async t => {
+  const db = database(t, ...PROBE_DEV, LEADS_DDL,
+    'CREATE TABLE child (id INTEGER PRIMARY KEY, probe_id TEXT REFERENCES probe(id) ON DELETE CASCADE, note TEXT)',
+    'CREATE INDEX child_note ON child(note) WHERE note IS NOT NULL', 'CREATE INDEX child_lower_note ON child(lower(note))');
+  // A database that refuses table valued pragma functions inside SELECT.
+  const issued = [];
+  const strict = async (_env, sql) => {
+    issued.push(sql);
+    if (/pragma_/.test(sql)) throw new Error('not authorized');
+    return (await db.prepare(sql).all()).results;
+  };
+  await assert.rejects(readSchema('dev', strict), error => error.message === 'release_parity_database_request_failed' &&
+    canonicalJson(error.detail) === canonicalJson({ environment: 'dev', query: 'columns', cause: 'not authorized' }));
+  const select = await readSchema('dev', queryOf(db));
+  issued.length = 0;
+  const fallback = await readSchema('dev', strict, { pragmaFallback: true });
+  assert.equal(canonicalJson(fallback), canonicalJson(select));
+  assert.equal(issued[0], SCHEMA_QUERIES.objects);
+  assert.ok(issued.length > 8);
+  for (const sql of issued.slice(1)) assert.match(sql, /^PRAGMA (table_info|index_list|index_info|foreign_key_list)\("[A-Za-z0-9_]+"\)$/);
+  assert.deepEqual(select.tables.child.foreignKeys,
+    [{ references: 'probe', from: ['probe_id'], to: ['id'], onUpdate: 'NO ACTION', onDelete: 'CASCADE', match: 'NONE' }]);
+  assert.deepEqual([select.indexes.child_note.partial, select.indexes.child_lower_note.columns], [true, [null]]);
+
+  // The CLI flag selects the fallback and says so in the report.
+  const { code, report } = await runMain(['schema', '--envs=dev,qa', '--pragma-fallback'],
+    { query: async (env, sql) => strict(env, sql) });
+  assert.equal(code, 0);
+  assert.equal(report.mode, 'pragma-fallback');
+});
+
+test('the schema reader can send only the fixed SELECT statements', async () => {
+  for (const sql of Object.values(SCHEMA_QUERIES)) {
+    assert.match(sql, /^SELECT /);
+    assert.doesNotMatch(sql, /;|--|\/\*/);
+    assert.doesNotMatch(sql, /\b(INSERT|UPDATE|DELETE|REPLACE|UPSERT|DROP|ALTER|CREATE|ATTACH|DETACH|VACUUM|REINDEX|PRAGMA)\b/i);
+    assert.equal(assertSchemaStatement(sql), sql);
+  }
+  const refused = ['SELECT * FROM users', 'DELETE FROM users', "INSERT INTO leads (email, asset) VALUES ('a', 'b')",
+    SCHEMA_QUERIES.objects + '; DROP TABLE users', SCHEMA_QUERIES.objects + ' ', ' ' + SCHEMA_QUERIES.columns,
+    SCHEMA_QUERIES.columns.toLowerCase(), 'PRAGMA writable_schema = 1', "ATTACH DATABASE 'other' AS other",
+    'PRAGMA table_info("users")', 'VACUUM', null, undefined, 42];
+  for (const sql of refused) assert.throws(() => assertSchemaStatement(sql), /release_parity_statement_refused/);
+  // The fallback widens the gate to four introspection PRAGMAs on a plain name.
+  assert.equal(assertSchemaStatement('PRAGMA table_info("users")', { pragmaFallback: true }), 'PRAGMA table_info("users")');
+  for (const sql of ['PRAGMA table_info("users"); DELETE FROM users', 'PRAGMA table_info(users)', 'PRAGMA journal_mode = DELETE',
+    'PRAGMA foreign_keys = OFF', 'PRAGMA table_info("a""b")', 'PRAGMA table_info("users") ', 'SELECT * FROM users']) {
+    assert.throws(() => assertSchemaStatement(sql, { pragmaFallback: true }), /release_parity_statement_refused/);
+  }
+  assert.throws(() => fallbackPragma('table_info', 'users"); DROP TABLE users; --'), /release_parity_identifier_unsupported/);
+  assert.throws(() => fallbackPragma('writable_schema', 'users'), /release_parity_identifier_unsupported/);
+
+  // Nothing is sent once a statement fails the gate, and bad answers stop the read.
+  let sent = 0;
+  await assert.rejects(readSchema('dev', async () => { sent++; return { results: [] }; }), /release_parity_database_response_invalid/);
+  assert.equal(sent, 1);
+  await assert.rejects(readSchema('staging', async () => []), /release_parity_environment_invalid/);
+  const { code, report } = await runMain(['schema'], { query: async () => { throw new Error('reconciliation_database_request_failed'); } });
+  assert.equal(code, 2);
+  assert.deepEqual(report, { ok: false, error: 'release_parity_database_request_failed',
+    detail: { environment: 'dev', query: 'objects', cause: 'reconciliation_database_request_failed' } });
+});
+
+test('a dev only allowance stops applying once the object reaches qa or prod', async t => {
+  const intake = [migration('030_directory_requests.sql'), migration('031_directory_request_categories.sql')];
+  const models = {
+    dev: await readSchema('dev', queryOf(database(t, ...intake))),
+    qa: await readSchema('qa', queryOf(database(t, ...intake))),
+    prod: await readSchema('prod', queryOf(database(t)))
+  };
+  const report = schemaReport({ envs: ['dev', 'qa', 'prod'], models, allowlist: defaultAllowlist() });
+  assert.equal(report.ok, false);
+  assert.deepEqual(describeDifferences(report.pairs[1].differences), ['missing index directory_requests_abuse in qa',
+    'missing index directory_requests_category_created in qa', 'missing index directory_requests_notifications in qa',
+    'missing table directory_requests in qa']);
+  assert.equal(report.pairs[2].allowed.length, 4);
+  assert.deepEqual(report.notes.map(note => `${note.note} ${note.name} ${note.presentIn}`).sort(), [
+    'present_outside_declared_environments directory_requests qa',
+    'present_outside_declared_environments directory_requests_abuse qa',
+    'present_outside_declared_environments directory_requests_category_created qa',
+    'present_outside_declared_environments directory_requests_notifications qa']);
+  // An entry without environments allows any difference of that object, and
+  // an entry that matched nothing is reported.
+  const allowlist = parseAllowlist({ version: 1, schema: [
+    { type: 'table', name: 'directory_requests', reason: 'Example: any difference of this table is accepted.' },
+    { type: 'view', name: 'no_such_view', reason: 'Example: an entry that no longer matches anything.' }] });
+  const loose = schemaReport({ envs: ['dev', 'qa', 'prod'], models, allowlist });
+  assert.deepEqual(loose.pairs.flatMap(pair => pair.allowed.map(item => item.name)), ['directory_requests', 'directory_requests']);
+  assert.deepEqual(loose.notes, [{ type: 'view', name: 'no_such_view', note: 'allowlist_entry_unused' }]);
+});
+
+test('SQL normalization drops formatting only', () => {
+  assert.equal(normalizeSql('create  unique index if not exists "idx_a" on [t] ( "a" , `b` ) -- note\n;'),
+    'CREATE UNIQUE INDEX idx_a ON t(a, b)');
+  assert.equal(normalizeSql("SELECT 'Keep  This', \"Odd Name\" FROM t WHERE x = X'AB'"),
+    "SELECT 'Keep  This', \"Odd Name\" FROM t WHERE x = X'ab'");
+  assert.equal(normalizeSql("select 'it''s' /* c */ from t"), "SELECT 'it''s' FROM t");
+  assert.notEqual(normalizeSql('CREATE INDEX i ON t(a) WHERE a = 1'), normalizeSql('CREATE INDEX i ON t(a) WHERE a = 2'));
+  assert.notEqual(normalizeSql("SELECT 'A'"), normalizeSql("SELECT 'a'"));
+  assert.equal(normalizeSql(null), null);
+  assert.throws(() => normalizeSql("SELECT 'open"), /release_parity_sql_unterminated/);
+  assert.deepEqual(checkConstraints('CREATE TABLE t (a INT CHECK (a > 0), b INT, CHECK (b IN (1, 2)))'), ['a > 0', 'b IN(1, 2)']);
+  assert.equal(hasAutoincrement('CREATE TABLE t (id INTEGER PRIMARY KEY AUTOINCREMENT)'), true);
+  assert.equal(hasAutoincrement("CREATE TABLE t (id INTEGER PRIMARY KEY, note TEXT DEFAULT 'autoincrement')"), false);
+  assert.deepEqual(environmentPairs(['prod', 'dev', 'qa']), [['dev', 'qa'], ['qa', 'prod'], ['dev', 'prod']]);
+});
+
+// ------------------------------------------------------------- allowlist
+
+test('the allowlist is explicit: every entry has a reason and nothing else is implied', () => {
+  const parsed = defaultAllowlist();
+  assert.ok(parsed.content.length && parsed.schema.length && parsed.served.length);
+  const intake = ['app/functions/api/directory-requests.js', 'app/functions/_lib/directory-requests.js',
+    'app/functions/api/admin/directory-notifications.js', 'app/functions/_lib/__tests__/directory-requests.test.mjs',
+    'app/db/migrations/030_directory_requests.sql', 'app/db/migrations/031_directory_request_categories.sql',
+    'docs/directory-request-development.md', 'docs/directory-api-promotion-2026-09-22.md',
+    'marketing/directory/get-listed.html', 'marketing/directory/get-listed.md', 'marketing/directory/request-form.js',
+    'marketing/tests/directory-request-form.test.mjs', 'workers/voice-deadlines/tests/directory-requests.test.ts',
+    '.github/workflows/test-directory-requests.yml'];
+  for (const path of intake) assert.ok(parsed.content.some(entry => entry.pattern.test(path)), path);
+  const compared = ['marketing/directory/index.html', 'marketing/directory/junk-removal/index.html', 'marketing/directory/directory.css',
+    'marketing/scripts/build-directory.mjs', 'marketing/tests/directory-consent.test.mjs', 'marketing/sitemap.xml',
+    'app/functions/api/directory-listings.js', 'app/db/migrations/036_stale_api_claim_releases.sql', 'docs/local-directory-pilot.md'];
+  for (const path of compared) assert.equal(parsed.content.some(entry => entry.pattern.test(path)), false, path);
+  for (const list of [parsed.content, parsed.schema, parsed.served]) for (const entry of list) assert.ok(entry.reason.length >= 10);
+  assert.ok(parsed.schema.every(entry => canonicalJson(entry.onlyIn) === '["dev"]'));
+
+  const invalid = [null, [], { version: 2 }, { version: 1, extra: [] }, { version: 1, content: {} },
+    { version: 1, content: [{ glob: 'a' }] }, { version: 1, content: [{ glob: 'a', reason: 'short' }] },
+    { version: 1, content: [{ glob: '/abs', reason: 'Absolute paths are refused.' }] },
+    { version: 1, content: [{ glob: 'a', reason: 'Unknown keys are refused.', envs: ['dev'] }] },
+    { version: 1, schema: [{ type: 'column', name: 'a', reason: 'Only object types are allowed.' }] },
+    { version: 1, schema: [{ type: 'table', name: 'a', onlyIn: ['staging'], reason: 'Only known environments.' }] },
+    { version: 1, served: [{ glob: 'a', envs: [], reason: 'An empty environment list is refused.' }] }];
+  for (const value of invalid) assert.throws(() => parseAllowlist(value), /release_parity_allowlist_(invalid|reason_required)/);
+
+  const glob = globToRegExp('app/functions/**/directory-*.js');
+  assert.ok(glob.test('app/functions/directory-a.js') && glob.test('app/functions/api/admin/directory-b.js'));
+  assert.equal(glob.test('app/functions/api/notdirectory-a.js') || glob.test('app/functions/api/directory-a.jsx'), false);
+  assert.equal(globToRegExp('docs/*.md').test('docs/sub/a.md'), false);
+  assert.equal(globToRegExp('a?c').test('a/c'), false);
+
+  const loaded = loadAllowlist();
+  assert.equal(loaded.info.file, 'app/scripts/release-parity-allowlist.json');
+  assert.equal(loaded.info.sha256, sha256(readFileSync(DEFAULT_ALLOWLIST)));
+  assert.throws(() => loadAllowlist('/nonexistent/release-parity-allowlist.json'), /release_parity_allowlist_unreadable/);
+});
+
+// ----------------------------------------------------------------- content
+
+function gitRepository(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'release-parity-git-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const git = (...args) => execFileSync('git', ['-c', 'user.name=Parity Test', '-c', 'user.email=parity@example.test',
+    '-c', 'commit.gpgsign=false', '-c', 'core.autocrlf=false', ...args], { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  git('init', '-q');
+  return {
+    dir,
+    commit(files, message = 'fixture') {
+      for (const [path, content] of Object.entries(files)) {
+        const absolute = join(dir, path);
+        if (content === null) rmSync(absolute);
+        else {
+          mkdirSync(dirname(absolute), { recursive: true });
+          writeFileSync(absolute, content);
+        }
+      }
+      git('add', '-A');
+      git('commit', '-q', '--allow-empty', '-m', message);
+      return git('rev-parse', 'HEAD').trim();
+    }
+  };
+}
+
+test('content compares trees, then lists changed paths beyond the declared intake exception', async t => {
+  const repo = gitRepository(t);
+  const base = repo.commit({ 'app/functions/api/usage.js': 'one\n', 'app/functions/api/directory-requests.js': 'intake one\n',
+    'old.txt': 'old\n', 'docs/a b ü.md': 'a\n' });
+  const sameTree = repo.commit({}, 'empty');
+  const changed = repo.commit({ 'app/functions/api/usage.js': 'two\n', 'app/functions/api/directory-requests.js': 'intake two\n',
+    'docs/directory-request-development.md': 'Do not migrate QA or production.\n', 'old.txt': null, 'docs/a b ü.md': 'b\n' });
+
+  let run = await runMain(['content', `--from=${base}`, `--to=${sameTree}`], { cwd: repo.dir });
+  assert.equal(run.code, 0);
+  assert.equal(run.report.identical, true);
+  assert.equal(run.report.from.tree, run.report.to.tree);
+  assert.notEqual(run.report.from.commit, run.report.to.commit);
+
+  run = await runMain(['content', `--from=${base}`, `--to=${changed}`], { cwd: repo.dir });
+  assert.equal(run.code, 1);
+  assert.deepEqual(run.report.differences, [{ status: 'M', path: 'app/functions/api/usage.js' },
+    { status: 'M', path: 'docs/a b ü.md' }, { status: 'D', path: 'old.txt' }]);
+  assert.deepEqual(run.report.allowed.map(item => `${item.status} ${item.path}`),
+    ['M app/functions/api/directory-requests.js', 'A docs/directory-request-development.md']);
+  assert.deepEqual(run.report.counts, { changed: 5, differences: 3, allowed: 2 });
+
+  // Only intake changes: not identical, but nothing beyond the allowlist.
+  const intakeOnly = repo.commit({ 'app/functions/api/directory-requests.js': 'intake three\n' });
+  run = await runMain(['content', `--from=${changed}`, `--to=${intakeOnly}`], { cwd: repo.dir });
+  assert.deepEqual([run.code, run.report.ok, run.report.identical], [0, true, false]);
+
+  for (const [ref, error] of [['--output=/tmp/x', 'release_parity_ref_invalid'], ['HEAD@{1}', 'release_parity_ref_invalid'],
+    [`${base}..${changed}`, 'release_parity_ref_invalid'], ['no-such-branch', 'release_parity_ref_unknown']]) {
+    run = await runMain(['content', `--from=${ref}`, `--to=${changed}`], { cwd: repo.dir });
+    assert.deepEqual([run.code, run.report.error], [2, error], ref);
+  }
+  assert.deepEqual(parseNameStatus('M\0a\0A\0b c\0'), [{ status: 'M', path: 'a' }, { status: 'A', path: 'b c' }]);
+  assert.throws(() => parseNameStatus('M\0'), /release_parity_git_output_invalid/);
+  assert.throws(() => parseNameStatus('R100\0a\0'), /release_parity_git_output_invalid/);
+});
+
+// ------------------------------------------------------------------ served
+
+const FIXTURE_ADDRESS = 'team@example.test';
+const LOGIN_HTML = `<!doctype html>
+<html><head>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600&display=swap">
+<script src="js/shared.js" defer></script>
+<script type="module" src="/js/app.js"></script>
+<script>window.flag = 1;</script>
+</head><body>
+<p>Write to <a href="mailto:${FIXTURE_ADDRESS}">${FIXTURE_ADDRESS}</a> or
+<a href="mailto:${FIXTURE_ADDRESS}?subject=Hello&amp;body=It&#39;s me">ask</a>.</p>
+</body></html>
+`;
+const APP_PACKAGE = JSON.stringify({ name: 'fixture', scripts: { build: APP_BUILD_SCRIPTS.build, postbuild: APP_BUILD_SCRIPTS.postbuild } });
+const MARKETING_BUILD = "export function build() {\n  const assets = ['assets', 'blog', 'index.html', '_headers'];\n}\n";
+const SITE_FILES = {
+  'app/package.json': APP_PACKAGE,
+  'app/public/_redirects': '/* /index.html 200\n',
+  'app/public/_headers': '/*\n  X-Fixture: 1\n',
+  'app/public/main.css': 'body { margin: 0 }\n',
+  'app/public/auth/action/index.html': '<!doctype html><title>action</title>\n',
+  'app/public/js/shared.js': 'public copy\n',
+  'app/functions/api/usage.js': 'export const x = 1;\n',
+  'index.html': '<!doctype html><title>landing</title>\n',
+  'login.html': LOGIN_HTML,
+  'voice-connection-check.html': '<!doctype html><title>check</title>\n',
+  'Upper.HTML': 'not copied by the case sensitive find\n',
+  'css/site.css': 'a { color: red }\n',
+  'js/shared.js': 'root copy\n',
+  'js/app.js': 'export const app = 1;\n',
+  'assets/logo one.svg': '<svg xmlns="http://www.w3.org/2000/svg"/>\n',
+  'docs/readme.md': 'not served\n',
+  'marketing/scripts/build.mjs': MARKETING_BUILD,
+  'marketing/index.html': '<!doctype html><title>home</title>\n',
+  'marketing/blog/index.html': '<!doctype html><title>blog</title>\n',
+  'marketing/blog/post.html': '<!doctype html><title>post</title><script src="/js/x.js"></script>\n',
+  'marketing/assets/a.png': Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0xff]),
+  'marketing/_headers': '/*\n  X-Fixture: 1\n',
+  'marketing/features.html': 'not in this fixture publish list\n',
+  'marketing/tests/a.test.mjs': 'not published\n'
+};
+
+test('served file sets come from each commit build configuration', async t => {
+  const repo = gitRepository(t);
+  const commit = repo.commit(SITE_FILES);
+  const app = servedFilesAt(commit, 'app', { cwd: repo.dir }).files.map(({ path, url, html }) => [path, url, html]);
+  assert.deepEqual(app, [
+    ['app/public/auth/action/index.html', '/auth/action/', true],
+    ['app/public/main.css', '/main.css', false],
+    ['assets/logo one.svg', '/assets/logo%20one.svg', false],
+    ['css/site.css', '/css/site.css', false],
+    ['js/app.js', '/js/app.js', false],
+    ['js/shared.js', '/js/shared.js', false],
+    ['login.html', '/login', true],
+    ['voice-connection-check.html', '/voice-connection-check', true]
+  ]);
+  const marketing = servedFilesAt(commit, 'marketing', { cwd: repo.dir }).files.map(({ path, url }) => [path, url]);
+  assert.deepEqual(marketing, [['marketing/assets/a.png', '/assets/a.png'], ['marketing/blog/index.html', '/blog/'],
+    ['marketing/blog/post.html', '/blog/post'], ['marketing/index.html', '/']]);
+
+  // An unrecognized build stops the run instead of guessing.
+  const changedBuild = repo.commit({ 'app/package.json': JSON.stringify({ scripts: { build: 'next build',
+    postbuild: APP_BUILD_SCRIPTS.postbuild + ' && cp -r ../docs out/' } }) });
+  assert.throws(() => servedFilesAt(changedBuild, 'app', { cwd: repo.dir }), /release_parity_build_config_unrecognized/);
+  const run = await runMain(['served', '--env=qa', `--commit=${changedBuild}`, '--site=app'],
+    { cwd: repo.dir, fetchImpl: async () => { throw new Error('must not fetch'); } });
+  assert.deepEqual([run.code, run.report.error, run.report.detail], [2, 'release_parity_build_config_unrecognized', { file: 'app/package.json' }]);
+
+  assert.equal(urlPathFor('index.html'), '/');
+  assert.equal(urlPathFor('blog/index.html'), '/blog/');
+  assert.equal(urlPathFor('a b/c#d?.png'), '/a%20b/c%23d%3F.png');
+  assert.equal(urlPathFor('x.HTML'), '/x.HTML');
+  assert.throws(() => servedFilesForTree([], 'docs'), /release_parity_site_invalid/);
+});
+
+test('this checkout builds both sites in a way the tool understands', () => {
+  assert.deepEqual(siteBuildConfig('app', repoFile('app/package.json')), { site: 'app' });
+  const published = siteBuildConfig('marketing', repoFile('marketing/scripts/build.mjs')).published;
+  for (const entry of ['assets', 'css', 'js', 'blog', 'directory', 'index.html', 'sitemap.xml']) assert.ok(published.includes(entry), entry);
+  for (const entry of ['scripts', 'tests', 'data', 'package.json', 'node_modules']) assert.equal(published.includes(entry), false, entry);
+  assert.ok(MARKETING_PUBLISHED.every(entry => typeof entry === 'string'));
+  for (const source of ["const assets = [...base, 'x'];", "const assets = ['a', other];", 'const assets = [];', 'nothing here',
+    "const assets = ['../secrets'];"]) {
+    assert.throws(() => marketingPublishedEntries(source), /release_parity_build_config_unrecognized/, source);
+  }
+  assert.throws(() => siteBuildConfig('app', 'not json'), /release_parity_build_config_unrecognized/);
+});
+
+// Cloudflare email obfuscation: a random key byte, then the text XOR that key.
+const encodeEmail = (text, keyByte = 0x5a) => keyByte.toString(16).padStart(2, '0') +
+  [...Buffer.from(text)].map(byte => (byte ^ keyByte).toString(16).padStart(2, '0')).join('');
+// What the edge does to a page on its way out, in the shapes seen on the live
+// sites: the middleware stamps every script, the zone obfuscates addresses
+// and adds its decoder, Rocket Loader rewrites scripts, Cloudflare Fonts
+// inlines the Google Fonts faces and drops the connection hints (leaving the
+// whitespace around them), and Web Analytics adds its beacon and a line break
+// right before </body>.
+const BEACON_TAG = nonce => '<script type="module" src="https://static.cloudflareinsights.com/beacon.min.js/vfixture0123" ' +
+  `integrity="sha512-Zml4dHVyZQ==" nonce="${nonce}" data-cf-beacon='{"version":"2024.11.0","token":"fixture","r":1,"spa":2}' ` +
+  'crossorigin="anonymous"></script>';
+function atEdge(html, { nonce = 'bm9uY2U', rocket = false, fonts = false, beacon = false } = {}) {
+  let out = html.replace(/<script\b([^>]*)>/g, (tag, attributes) => {
+    if (rocket) {
+      return /\btype="module"/.test(attributes) ? tag.replace('type="module"', 'type="0123456789abcdef01234567-module"')
+        : `<script${attributes} type="0123456789abcdef01234567-text/javascript">`;
+    }
+    return `<script data-cfasync="false"${attributes.replace(/\bdefer\b(?!=)/, 'defer=""')} nonce="${nonce}">`;
+  });
+  out = out.replace(/href="mailto:([^"]+)"/g, (_, target) => `href="/cdn-cgi/l/email-protection#${encodeEmail(target, 0x3c)}"`)
+    .replace(new RegExp(`>${FIXTURE_ADDRESS}<`, 'g'),
+      `><span class="__cf_email__" data-cfemail="${encodeEmail(FIXTURE_ADDRESS)}">[email&#160;protected]</span><`);
+  if (/__cf_email__|email-protection/.test(out)) {
+    out = out.replace('</body>', '<script data-cfasync="false" src="/cdn-cgi/scripts/5c5dd728/cloudflare-static/email-decode.min.js"></script></body>');
+  }
+  if (rocket) {
+    out = out.replace('</body>', '<script src="/cdn-cgi/scripts/7d0fa10a/cloudflare-static/rocket-loader.min.js" ' +
+      'data-cf-settings="0123456789abcdef01234567-|49" defer></script></body>');
+  }
+  if (fonts) {
+    out = out.replace(/<link rel="stylesheet" href="https:\/\/fonts\.googleapis\.com[^>]*>/, '<style type="text/css">' +
+      ['400', '600'].map(weight => `@font-face {font-family:'Inter';font-style:normal;font-weight:${weight};` +
+        `src:url(/cf-fonts/v/inter/5.2.8/latin/wght/normal.woff2);unicode-range:U+0000-00FF;font-display:swap;}`).join('') + '</style>')
+      .replace(/<link rel="preconnect" href="https:\/\/fonts\.[^"]*"[^>]*>/g, '');
+  }
+  if (beacon) out = out.replace('</body>', `${BEACON_TAG(nonce)}\n</body>`);
+  return out;
+}
+
+test('known edge changes normalize away; every other HTML change remains', () => {
+  assert.equal(decodeCloudflareEmail(encodeEmail(FIXTURE_ADDRESS)), FIXTURE_ADDRESS);
+  assert.equal(decodeCloudflareEmail('zz'), null);
+  const repo = normalizeHtml(LOGIN_HTML);
+  const app = normalizeHtml(atEdge(LOGIN_HTML));
+  assert.equal(app.text, repo.text);
+  assert.deepEqual(app.applied, { emailObfuscation: 3, injectedScripts: 1, cloudflareFonts: 0, scriptNonce: 3, scriptCfasync: 3,
+    rocketLoaderType: 0 });
+  const marketing = normalizeHtml(atEdge(LOGIN_HTML, { rocket: true, fonts: true }));
+  assert.equal(marketing.text, repo.text);
+  assert.deepEqual([marketing.applied.rocketLoaderType, marketing.applied.cloudflareFonts, marketing.applied.injectedScripts], [3, 1, 2]);
+  assert.equal(normalizedHtmlHash(atEdge(LOGIN_HTML, { nonce: 'b3RoZXI' })), normalizedHtmlHash(LOGIN_HTML));
+  // Bot detection and the Web Analytics beacon are edge additions too: the
+  // beacon as served today (module script, integrity, nonce, then a line break
+  // before </body>), an older shape without the line break, and the beacon
+  // followed by the bot detection loader.
+  const everything = normalizeHtml(atEdge(LOGIN_HTML, { rocket: true, fonts: true, beacon: true }));
+  assert.equal(everything.text, repo.text);
+  assert.equal(everything.applied.injectedScripts, 3);
+  const challenge = '<script>(function(){window.__CF$cv$params={r:"x",t:"y"};})();</script>';
+  for (const served of [
+    atEdge(LOGIN_HTML, { beacon: true }),
+    LOGIN_HTML.replace('</body>', '<script defer src="https://static.cloudflareinsights.com/beacon.min.js/v8b" ' +
+      `data-cf-beacon='{"token":"t"}'></script>${challenge}</body>`),
+    LOGIN_HTML.replace('</body>', `${BEACON_TAG('bm9uY2U')}\n${challenge}</body>`)
+  ]) assert.equal(normalizeHtml(served).text, repo.text, served);
+  // Only the line break the beacon brings before </body> goes; any other stays.
+  const midPage = text => LOGIN_HTML.replace('</p>\n</body>', `</p>\n${text}<p>after</p></body>`);
+  assert.equal(normalizeHtml(midPage(`${BEACON_TAG('bm9uY2U')}\n`)).text, normalizeHtml(midPage('\n')).text);
+  assert.notEqual(normalizedHtmlHash(LOGIN_HTML.replace('</body>', `${BEACON_TAG('bm9uY2U')}\n\n</body>`)), normalizedHtmlHash(LOGIN_HTML));
+  // The Google Fonts connection hints go on both sides; other hints stay.
+  assert.equal(normalizeHtml(atEdge(LOGIN_HTML, { fonts: true })).text, repo.text);
+  assert.ok(!repo.text.includes('fonts.gstatic.com'));
+
+  const changes = [
+    LOGIN_HTML.replace('Write to', 'Email'),
+    LOGIN_HTML.replace('js/shared.js', 'js/other.js'),
+    LOGIN_HTML.replace('<script src="js/shared.js" defer>', '<script src="js/shared.js">'),
+    LOGIN_HTML.replace('<script type="module"', '<script type="text/plain"'),
+    LOGIN_HTML.replace('window.flag = 1', 'window.flag = 2'),
+    LOGIN_HTML.replace(`mailto:${FIXTURE_ADDRESS}?`, 'mailto:other@example.test?'),
+    LOGIN_HTML.replace('wght@400;600', 'wght@400;700'),
+    LOGIN_HTML.replace('</body>', '<script src="/js/added.js"></script></body>'),
+    LOGIN_HTML.replace('https://fonts.gstatic.com', 'https://cdn.example.test'),
+    LOGIN_HTML.replace('</body>', '<script type="module" src="https://static.example.test/beacon.min.js"></script>\n</body>')
+  ];
+  for (const changed of changes) assert.notEqual(normalizedHtmlHash(atEdge(changed)), normalizedHtmlHash(LOGIN_HTML), changed);
+});
+
+function respond(status, body = '', headers = {}) {
+  const bytes = Buffer.isBuffer(body) ? body : Buffer.from(body);
+  const map = new Map(Object.entries({ 'content-type': 'text/plain', ...headers }).map(([name, value]) => [name.toLowerCase(), value]));
+  return { status, headers: { get: name => map.get(name.toLowerCase()) ?? null },
+    arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) };
+}
+const contentType = path => (/\.html$/.test(path) ? 'text/html; charset=utf-8' : /\.css$/.test(path) ? 'text/css' :
+  /\.js$/.test(path) ? 'application/javascript' : 'application/octet-stream');
+// One deployment of the fixture site: every served file at its URL, HTML
+// changed the way the edge changes it, then per test overrides.
+function deployment(files, site, { edge = {}, overrides = {}, bodies = SITE_FILES } = {}) {
+  const pages = new Map();
+  for (const file of files.filter(item => item.site === site)) {
+    const body = bodies[file.path];
+    pages.set(file.url, () => respond(200, file.html ? atEdge(String(body), edge) : body, { 'content-type': contentType(file.path) }));
+  }
+  for (const [url, answer] of Object.entries(overrides)) pages.set(url, answer);
+  return pages;
+}
+// In memory fetch over several origins; records every request.
+function fakeFetch(origins) {
+  const calls = [];
+  let inFlight = 0;
+  const state = { calls, maxInFlight: 0 };
+  state.fetchImpl = async (url, init) => {
+    calls.push({ url, init });
+    inFlight++;
+    state.maxInFlight = Math.max(state.maxInFlight, inFlight);
+    try {
+      await new Promise(resolve => setImmediate(resolve));
+      const parsed = new URL(url);
+      const pages = origins[parsed.origin];
+      if (!pages) throw new Error('unexpected origin ' + parsed.origin);
+      const answer = pages.get(parsed.pathname);
+      if (!answer) return respond(404, '<!doctype html><title>404</title>', { 'content-type': 'text/html' });
+      return answer(parsed, init);
+    } finally {
+      inFlight--;
+    }
+  };
+  return state;
+}
+const noWait = async () => {};
+
+test('served against a commit hashes every file once and passes when only edge changes differ', async t => {
+  const repo = gitRepository(t);
+  const commit = repo.commit(SITE_FILES);
+  const files = [...servedFilesAt(commit, 'app', { cwd: repo.dir }).files, ...servedFilesAt(commit, 'marketing', { cwd: repo.dir }).files];
+  let counter = 0;
+  const token = () => `t${++counter}`;
+  const fetch = fakeFetch({
+    [SITE_ORIGINS.app.qa]: deployment(files, 'app', { edge: { beacon: true } }),
+    [SITE_ORIGINS.marketing.qa]: deployment(files, 'marketing', { edge: { rocket: true, fonts: true, beacon: true } })
+  });
+  const { code, report } = await runMain(['served', '--env=qa', `--commit=${commit}`],
+    { cwd: repo.dir, fetchImpl: fetch.fetchImpl, sleep: noWait, token });
+  assert.equal(code, 0);
+  assert.deepEqual(report.against, { commit, ref: commit });
+  assert.deepEqual(report.sites.app.counts, { files: 8, assets: 5, html: 3, identical: 8, htmlRawIdentical: 2, absentBoth: 0,
+    differences: 0, htmlContentReported: 0, allowed: 0, errors: 0 });
+  assert.deepEqual(report.sites.marketing.counts, { files: 4, assets: 1, html: 3, identical: 4, htmlRawIdentical: 2, absentBoth: 0,
+    differences: 0, htmlContentReported: 0, allowed: 0, errors: 0 });
+  assert.deepEqual(report.sites.app.normalized.qa, { emailObfuscation: 3, injectedScripts: 2, scriptNonce: 3, scriptCfasync: 3 });
+  assert.equal(report.counts.files, 12);
+
+  // One request per file, each with its own cache busting token and no cache.
+  assert.equal(fetch.calls.length, 12);
+  const tokens = fetch.calls.map(call => new URL(call.url).searchParams.get(CACHE_BUST_PARAMETER));
+  assert.equal(new Set(tokens).size, 12);
+  for (const { url, init } of fetch.calls) {
+    assert.equal(new URL(url).search, `?${CACHE_BUST_PARAMETER}=${new URL(url).searchParams.get(CACHE_BUST_PARAMETER)}`);
+    assert.deepEqual([init.method, init.redirect, init.headers['cache-control'], init.headers.pragma], ['GET', 'manual', 'no-cache', 'no-cache']);
+  }
+  assert.ok(fetch.calls.some(call => call.url.startsWith(`${SITE_ORIGINS.app.qa}/assets/logo%20one.svg?`)));
+});
+
+test('served against a commit reports changed, missing and redirected files by path', async t => {
+  const repo = gitRepository(t);
+  const commit = repo.commit(SITE_FILES);
+  const { files } = servedFilesAt(commit, 'app', { cwd: repo.dir });
+  const fetch = fakeFetch({ [SITE_ORIGINS.app.prod]: deployment(files, 'app', { overrides: {
+    '/css/site.css': () => respond(200, 'a { color: blue }\n', { 'content-type': 'text/css' }),
+    // A missing asset answered by the HTML fallback page is still missing.
+    '/js/app.js': () => respond(200, '<!doctype html><title>app</title>', { 'content-type': 'text/html' }),
+    '/main.css': () => respond(404, 'gone'),
+    '/auth/action/': url => respond(301, '', { location: `${SITE_ORIGINS.app.prod}/login?${url.searchParams}` }),
+    // Production answers the debug page with 404 (_middleware.js): allowed for prod only.
+    '/voice-connection-check': () => respond(404, 'Not found')
+  } }) });
+  const { code, report } = await runMain(['served', '--env=prod', `--commit=${commit}`, '--site=app'],
+    { cwd: repo.dir, fetchImpl: fetch.fetchImpl, sleep: noWait });
+  assert.equal(code, 1);
+  assert.deepEqual(report.sites.app.differences.map(item => `${item.kind} ${item.path}`), ['redirect app/public/auth/action/index.html',
+    'missing app/public/main.css', 'content css/site.css', 'missing js/app.js']);
+  const redirect = report.sites.app.differences[0];
+  assert.deepEqual(redirect.prod, { status: 301, location: '/login' });
+  assert.equal(redirect.commit.sha256, normalizedHtmlHash(SITE_FILES['app/public/auth/action/index.html']));
+  const content = report.sites.app.differences[2];
+  assert.deepEqual(content.prod, { status: 200, sha256: sha256('a { color: blue }\n') });
+  assert.deepEqual(content.commit, { status: 200, sha256: sha256(SITE_FILES['css/site.css']) });
+  assert.deepEqual(report.sites.app.allowed.map(item => `${item.kind} ${item.path}`), ['missing voice-connection-check.html']);
+  assert.equal(report.counts.identical, 3);
+
+  // The same page missing from qa is not covered by the production only entry.
+  const qa = fakeFetch({ [SITE_ORIGINS.app.qa]: deployment(files, 'app', { overrides: { '/voice-connection-check': () => respond(404, 'x') } }) });
+  const qaRun = await runMain(['served', '--env=qa', `--commit=${commit}`, '--site=app'], { cwd: repo.dir, fetchImpl: qa.fetchImpl, sleep: noWait });
+  assert.deepEqual([qaRun.code, qaRun.report.sites.app.differences.map(item => item.path)], [1, ['voice-connection-check.html']]);
+});
+
+test('served compares two environments over the files of every relevant commit', async t => {
+  const repo = gitRepository(t);
+  const commit = repo.commit(SITE_FILES);
+  const later = repo.commit({ 'js/new.js': 'only on the newer branch\n' });
+  const files = [...servedFilesAt(later, 'app', { cwd: repo.dir }).files, ...servedFilesAt(later, 'marketing', { cwd: repo.dir }).files];
+  const bodies = { ...SITE_FILES, 'js/new.js': 'only on the newer branch\n' };
+  const fetch = fakeFetch({
+    [SITE_ORIGINS.app.qa]: deployment(files, 'app', { bodies, edge: { nonce: 'cWE' } }),
+    [SITE_ORIGINS.app.prod]: deployment(files, 'app', { bodies, edge: { nonce: 'cHJvZA' }, overrides: {
+      '/js/new.js': () => respond(404, 'not deployed'),
+      '/voice-connection-check': () => respond(404, 'Not found')
+    } }),
+    [SITE_ORIGINS.marketing.qa]: deployment(files, 'marketing', { bodies, edge: { rocket: true, fonts: true } }),
+    [SITE_ORIGINS.marketing.prod]: deployment(files, 'marketing', { bodies, edge: { rocket: true, fonts: true }, overrides: {
+      '/blog/post': () => respond(200, '<!doctype html><title>post, edited</title>', { 'content-type': 'text/html' })
+    } })
+  });
+  const argv = ['served', '--env=qa', '--against-env=prod', `--paths-from=${commit},${later}`, '--concurrency=2'];
+  let run = await runMain(argv, { cwd: repo.dir, fetchImpl: fetch.fetchImpl, sleep: noWait });
+  assert.equal(run.code, 1);
+  assert.deepEqual(run.report.against, { env: 'prod' });
+  assert.deepEqual(run.report.pathsFrom.map(item => item.commit), [commit, later]);
+  assert.deepEqual(run.report.sites.app.differences.map(item => `${item.kind} ${item.path}`), ['missing js/new.js']);
+  assert.deepEqual(run.report.sites.app.allowed.map(item => item.path), ['voice-connection-check.html']);
+  assert.deepEqual(run.report.sites.marketing.differences.map(item => `${item.kind} ${item.path}`), ['content marketing/blog/post.html']);
+  assert.deepEqual(run.report.sites.app.origins, { qa: SITE_ORIGINS.app.qa, prod: SITE_ORIGINS.app.prod });
+  assert.ok(fetch.maxInFlight <= 2);
+  assert.equal(fetch.calls.length, 2 * (9 + 4));
+
+  // --html=report lists HTML content changes separately without failing on them.
+  run = await runMain([...argv, '--html=report'], { cwd: repo.dir, fetchImpl: fetch.fetchImpl, sleep: noWait });
+  assert.equal(run.report.sites.marketing.ok, true);
+  assert.deepEqual(run.report.sites.marketing.htmlContentReported.map(item => item.path), ['marketing/blog/post.html']);
+  assert.equal(run.code, 1);
+});
+
+test('served hashing retries transient failures with backoff and bounds concurrency', async () => {
+  const files = ['a.css', 'b.css', 'c.css', 'd.css', 'e.css', 'flaky.css', 'down.css', 'page.html']
+    .map(path => ({ site: 'app', path, url: urlPathFor(path), html: path.endsWith('.html') }));
+  const attempts = new Map();
+  const sleeps = [];
+  const origin = 'https://qa.example.test';
+  const fetch = fakeFetch({ [origin]: new Map([
+    ...['/a.css', '/b.css', '/c.css', '/d.css', '/e.css'].map(url => [url, () => respond(200, url, { 'content-type': 'text/css' })]),
+    ['/flaky.css', url => {
+      const count = (attempts.get(url.pathname) || 0) + 1;
+      attempts.set(url.pathname, count);
+      return count === 1 ? respond(503, 'busy') : respond(200, 'ok', { 'content-type': 'text/css' });
+    }],
+    ['/down.css', () => { throw Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNRESET' } }); }],
+    ['/page', () => respond(200, atEdge(LOGIN_HTML), { 'content-type': 'text/html' })]
+  ]) });
+  const results = await hashServedFiles({ origin, files, fetchImpl: fetch.fetchImpl, concurrency: 3, retries: 2,
+    sleep: async ms => { sleeps.push(ms); } });
+  assert.ok(fetch.maxInFlight <= 3 && fetch.maxInFlight >= 2);
+  const byPath = Object.fromEntries(results.map(result => [result.path, result]));
+  assert.deepEqual([byPath['flaky.css'].status, byPath['flaky.css'].attempts, byPath['flaky.css'].sha256], [200, 2, sha256('ok')]);
+  assert.deepEqual(byPath['down.css'], { path: 'down.css', url: '/down.css', attempts: 3, error: 'fetch_failed', cause: 'ECONNRESET' });
+  assert.deepEqual(sleeps.sort((a, b) => a - b), [500, 500, 1000]);
+  assert.equal(byPath['page.html'].htmlSha256, normalizedHtmlHash(LOGIN_HTML));
+  assert.equal(byPath['page.html'].sha256, sha256(atEdge(LOGIN_HTML)));
+  assert.deepEqual(expectedObservation(files[7], Buffer.from(LOGIN_HTML)).htmlSha256, byPath['page.html'].htmlSha256);
+
+  for (const bad of ['http://qa.example.test', 'https://qa.example.test/', 'https://qa.example.test/path', 'https://user@x.test']) {
+    await assert.rejects(hashServedFiles({ origin: bad, files: [] }), /release_parity_origin_invalid/);
+  }
+  await assert.rejects(hashServedFiles({ origin, files: [], concurrency: 0 }), /release_parity_concurrency_invalid/);
+  await assert.rejects(hashServedFiles({ origin, files: [], retries: 9 }), /release_parity_retries_invalid/);
+
+  // A fetch that keeps failing is an error of the run (exit 2), never a pass.
+  const report = compareServed({ files: files.slice(5, 7), left: results.slice(5, 7),
+    right: files.slice(5, 7).map(file => expectedObservation(file, 'ok')), leftLabel: 'qa', rightLabel: 'commit',
+    allowlist: defaultAllowlist(), envs: ['qa'] });
+  assert.deepEqual([report.ok, report.counts.errors, report.counts.identical], [false, 1, 1]);
+  assert.deepEqual(report.errors[0].qa, { error: 'fetch_failed' });
+  assert.equal(exitCode({ ok: false, counts: report.counts }), 2);
+});
+
+// --------------------------------------------------------------------- CLI
+
+test('arguments are validated before anything runs', () => {
+  assert.deepEqual(parseArgs(['schema']), { command: 'schema', allow: undefined, envs: ['dev', 'qa', 'prod'], pragmaFallback: false });
+  assert.deepEqual(parseArgs(['schema', '--envs=prod,dev', '--pragma-fallback']).envs, ['dev', 'prod']);
+  assert.deepEqual(parseArgs(['content', '--from=origin/develop', '--to=origin/main^{tree}']),
+    { command: 'content', allow: undefined, from: 'origin/develop', to: 'origin/main^{tree}' });
+  assert.deepEqual(parseArgs(['served', '--env=qa', '--against-env=prod', '--site=app', '--concurrency=4', '--paths-from=HEAD,origin/main']),
+    { command: 'served', allow: undefined, env: 'qa', againstEnv: 'prod', site: 'app', html: 'strict', concurrency: 4,
+      pathsFrom: ['HEAD', 'origin/main'] });
+  assert.equal(parseArgs(['served', '--env=dev', '--commit=HEAD~1']).site, 'both');
+  const invalid = [[], ['apply'], ['schema', '--write'], ['schema', '--envs=dev'], ['schema', '--envs=dev,dev'], ['schema', '--envs=dev,staging'],
+    ['schema', '--pragma-fallback=yes'], ['schema', '--allow=a', '--allow=b'], ['schema', 'extra'], ['content', '--from=HEAD'],
+    ['served', '--against-env=prod'], ['served', '--env=qa'], ['served', '--env=qa', '--against-env=qa'],
+    ['served', '--env=qa', '--against-env=prod', '--commit=HEAD'], ['served', '--env=qa', '--commit=HEAD', '--paths-from=HEAD'],
+    ['served', '--env=qa', '--commit=HEAD', '--site=docs'], ['served', '--env=qa', '--commit=HEAD', '--html=loose'],
+    ['served', '--env=qa', '--commit=HEAD', '--concurrency=0'], ['served', '--env=qa', '--commit=HEAD', '--concurrency=17'],
+    ['served', '--env=qa', '--commit=HEAD', '--concurrency=1.5'], ['served', '--env=qa', '--commit=-p']];
+  for (const argv of invalid) assert.throws(() => parseArgs(argv), /^Error: release_parity_/, argv.join(' '));
+  for (const ref of ['-p', 'a..b', 'HEAD@{1}', 'a b', 'x'.repeat(201), '']) assert.throws(() => assertRef(ref), /release_parity_ref_invalid/);
+  assert.deepEqual([exitCode({ ok: true }), exitCode({ ok: false }), exitCode({ ok: false, error: 'x' }),
+    exitCode({ ok: false, counts: { errors: 1 } })], [0, 1, 2, 2]);
+});
+
+test('unexpected failures print a generic error and exit 2', async () => {
+  const { code, report } = await runMain(['schema', '--envs=dev,qa'], { query: async () => [null] });
+  assert.deepEqual([code, report], [2, { ok: false, error: 'release_parity_failed' }]);
+  const missing = await runMain(['schema', '--allow=/nonexistent/allowlist.json'], { query: async () => [] });
+  assert.deepEqual([missing.code, missing.report.error], [2, 'release_parity_allowlist_unreadable']);
+});
