@@ -182,6 +182,17 @@ document.addEventListener('DOMContentLoaded', async function() {
     // The submit handler owns navigation until profile/verification work and
     // consented signup analytics finish. Firebase emits auth before those do.
     let loginInProgress = false;
+    // A flow clears loginInProgress as soon as it hands off navigation, so a
+    // redirect that waited compares the flows started on this page, and the
+    // signed in account, with those from before its wait. Any change means a
+    // login, signup or logout owns navigation now.
+    let authFlowStarts = 0;
+    const startAuthFlow = () => { loginInProgress = true; authFlowStarts += 1; };
+    const navigationTakenOver = (user, flowsBefore) =>
+      loginInProgress
+      || authFlowStarts !== flowsBefore
+      || sessionStorage.getItem('logout-intent') === '1'
+      || authManager.getCurrentUser()?.uid !== user?.uid;
     // Get DOM elements
     const loginForm = document.getElementById('loginForm');
     const signupForm = document.getElementById('signupForm');
@@ -356,11 +367,12 @@ document.addEventListener('DOMContentLoaded', async function() {
         console.log(`[LOGIN] checkAuth: Authenticated as ${user.email}, redirecting to dashboard`);
         // A Google redirect sign in completes here: record its held terms
         // acceptance first. Nothing pending means no request and no delay.
+        const flowsBeforeTerms = authFlowStarts;
         await retryPendingTermsAcceptance(user);
         // Recording can take up to 2 s. A login, signup or logout started in
-        // that time owns navigation, as it did before the wait.
-        if (loginInProgress || sessionStorage.getItem('logout-intent') === '1') {
-          console.log('[LOGIN] checkAuth: Login or logout started while recording Terms acceptance, not redirecting');
+        // that time owns navigation, even once it has handed off.
+        if (navigationTakenOver(user, flowsBeforeTerms)) {
+          console.log('[LOGIN] checkAuth: Login, signup or logout started while recording Terms acceptance, not redirecting');
           return false;
         }
         
@@ -456,13 +468,16 @@ document.addEventListener('DOMContentLoaded', async function() {
       console.log('✅ Auth state changed: User authenticated, redirecting to dashboard');
       document.body.style.opacity = '0.7';
       document.body.style.transition = 'opacity 0.3s ease';
+      const flowsBeforeTerms = authFlowStarts;
       const pendingTerms = retryPendingTermsAcceptance(user);
       setTimeout(async () => {
         await pendingTerms;
-        // Final check before redirect
-        const finalLogoutIntent = sessionStorage.getItem('logout-intent');
-        if (loginInProgress || finalLogoutIntent === '1') {
-          console.log('🚫 Logout in progress, canceling redirect to dashboard');
+        // Final check before redirect: a login, signup or logout started in
+        // the meantime owns navigation, even once it has handed off.
+        if (navigationTakenOver(user, flowsBeforeTerms)) {
+          console.log('🚫 Login, signup or logout started meanwhile, canceling redirect to dashboard');
+          // Undim unless a running flow owns the page.
+          if (!loginInProgress) document.body.style.opacity = '';
           return;
         }
         window.location.href = authenticatedDestination();
@@ -495,7 +510,7 @@ document.addEventListener('DOMContentLoaded', async function() {
   // ===== GOOGLE SIGN-IN =====
   googleSignInBtn?.addEventListener('click', async function(e) {
     e.preventDefault();
-    loginInProgress = true;
+    startAuthFlow();
     // Show loading state
     const originalText = this.textContent;
     this.textContent = 'Signing in...';
@@ -604,7 +619,7 @@ document.addEventListener('DOMContentLoaded', async function() {
   // ===== LinkedIn SIGN-IN =====
   linkedinSignInBtn?.addEventListener('click', async function(e) {
     e.preventDefault();
-    loginInProgress = true;
+    startAuthFlow();
     
     // Show loading state
     const originalText = this.textContent;
@@ -729,7 +744,7 @@ document.addEventListener('DOMContentLoaded', async function() {
     
     // Show loading state
     const originalText = submitBtn.textContent;
-    loginInProgress = true;
+    startAuthFlow();
     submitBtn.textContent = 'Signing in...';
     submitBtn.disabled = true;
     
@@ -822,7 +837,7 @@ document.addEventListener('DOMContentLoaded', async function() {
     
     // Show loading state
     const originalText = submitBtn.textContent;
-    loginInProgress = true;
+    startAuthFlow();
     submitBtn.textContent = 'Creating account...';
     submitBtn.disabled = true;
     
