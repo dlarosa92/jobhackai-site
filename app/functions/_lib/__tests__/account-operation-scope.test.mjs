@@ -202,3 +202,85 @@ test('actual voice completion cannot release admission before the delayed scorec
   assert.equal(await f.db.prepare("SELECT scorecard_json FROM voice_sessions WHERE id='own'").first('scorecard_json'),'fixture report');
   assert.equal(await f.state(),'finished');
 });
+
+// A client disconnect makes Cloudflare cancel the request's tasks unless
+// waitUntil holds the invocation. These pin the hold that lets a cancelled
+// request still settle its claim instead of stranding it active.
+const tick = () => new Promise(resolve => setImmediate(resolve));
+// D1 answers after a network round trip, while the local SQLite helper commits
+// each statement inside the call. Let every statement the code under test sends
+// wait one macrotask, so a hold released before its settlement write commits
+// shows the claim still active. Assertions keep reading the database directly.
+function withStorageLatency(f) {
+  const later = () => new Promise(resolve => setImmediate(resolve));
+  const wrap = statement => ({
+    sql: statement.sql, args: statement.args,
+    bind: (...args) => wrap(statement.bind(...args)),
+    all: async () => { await later(); return statement.all(); },
+    first: async column => { await later(); return statement.first(column); },
+    run: async () => { await later(); return statement.run(); }
+  });
+  f.context.env.JOBHACKAI_DB = {
+    prepare: sql => wrap(f.db.prepare(sql)),
+    batch: async statements => { await later(); return f.db.batch(statements); },
+    exec: script => f.db.exec(script)
+  };
+  return f;
+}
+test('the invocation is held from before admission until the claim is settled', async t => {
+  const f = withStorageLatency(setup(t)), entered = deferred(), release = deferred();
+  let released = false, stateAtRelease = null;
+  const operation = withAccountOperation(f.context, 'owner', async () => {
+    entered.resolve(); await release.promise; return new Response('ok');
+  });
+  assert.equal(f.waits.length, 1, 'hold registered before admission is awaited');
+  const hold = f.waits[0].then(async () => { released = true; stateAtRelease = await f.state(); });
+  await entered.promise; await tick();
+  assert.equal(released, false); assert.equal(await f.state(), 'active');
+  release.resolve(); assert.equal((await operation).status, 200);
+  await hold; assert.equal(stateAtRelease, 'finished');
+});
+test('the actual middleware holds the Pages invocation until its claim settles', async t => {
+  const f = setup(t, '/api/plan/me', 'valid', 'GET'), entered = deferred(), release = deferred();
+  f.context.next = async () => { entered.resolve(); await release.promise; return new Response('ok'); };
+  const request = middleware()(f.context);
+  await entered.promise;
+  let released = false; f.waits[0].then(() => { released = true; });
+  await tick(); assert.equal(released, false); assert.equal(await f.state(), 'active');
+  release.resolve(); assert.equal((await request).status, 200); await f.flush();
+  assert.equal(released, true); assert.equal(await f.state(), 'finished');
+});
+test('refused admission releases the hold and writes no claim', async t => {
+  const f = setup(t);
+  await beginDeletionAdmission(f.context.env, { origin: 'user_request', uid: 'owner' });
+  await assert.rejects(withAccountOperation(f.context, 'owner', async () => new Response('unsafe')), /account_deletion_pending/);
+  let released = false; await f.waits[0].then(() => { released = true; });
+  assert.equal(released, true); assert.equal(await f.count(), 0);
+});
+test('a failing handler settles uncertain before the hold is released', async t => {
+  const f = withStorageLatency(setup(t));
+  let stateAtRelease = null;
+  const operation = withAccountOperation(f.context, 'owner', async () => { throw Error('private handler failure'); });
+  const hold = f.waits[0].then(async () => { stateAtRelease = await f.state(); });
+  await assert.rejects(operation, /private handler failure/);
+  await hold; assert.equal(stateAtRelease, 'uncertain');
+});
+test('queued background work keeps the hold until the claim settles after it', async t => {
+  const f = withStorageLatency(setup(t)), release = deferred();
+  let released = false, stateAtRelease = null;
+  const response = await withAccountOperation(f.context, 'owner', async () => {
+    queueAccountWork(f.context, () => release.promise); return new Response('ok');
+  });
+  const hold = f.waits[0].then(async () => { released = true; stateAtRelease = await f.state(); });
+  await tick();
+  assert.equal(response.status, 200); assert.equal(released, false); assert.equal(await f.state(), 'active');
+  release.resolve(); await f.flush(); await hold;
+  assert.equal(released, true); assert.equal(stateAtRelease, 'finished'); assert.equal(await f.state(), 'finished');
+});
+test('a settlement write failure still releases the hold and leaves the claim active for recovery', async t => {
+  const f = setup(t);
+  f.db.exec("CREATE TRIGGER deny_claim_settlement BEFORE UPDATE ON account_operation_claims BEGIN SELECT RAISE(ABORT,'private storage outage'); END;");
+  await assert.rejects(withAccountOperation(f.context, 'owner', async () => new Response('ok')), /private storage outage/);
+  let released = false; await f.waits[0].then(() => { released = true; });
+  assert.equal(released, true); assert.equal(await f.state(), 'active');
+});
