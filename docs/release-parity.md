@@ -139,9 +139,10 @@ The default is `app/scripts/release-parity-allowlist.json`. `--allow=FILE` repla
 
 The checked in entries:
 
-* Directory listing request intake (API, D1 migrations 030 and 031, the Get listed page and its form, their tests and docs): dev only, per docs/directory-request-development.md ("Do not migrate QA or production").
 * `pricing-a.html`: `app/functions/pricing-a.js` redirects `/pricing-a` to `/pricing`.
 * `voice-connection-check.html`, `voice-coaching-check.html` and `text-model-check.html`, production only: `app/functions/_middleware.js` answers 404 for them there.
+
+No `content` or `schema` entry is declared. The directory listing request intake is not an exception, although docs/directory-request-development.md says "Do not migrate QA or production". On 2026-12-06 its code (the API, the admin notifications endpoint, their tests and migrations 030 and 031) was identical on origin/dev0, origin/develop and origin/main. Its table and three indexes were identical in the dev, QA and production databases, and every database held rows. Its remaining differences between branches are compared like any other path.
 
 Add an entry only for a deliberate, documented exception, with a reason that points at the decision.
 
@@ -171,10 +172,10 @@ node --test app/functions/_lib/__tests__/release-parity.test.mjs
 
 ## First runs, 2026-12-06
 
-Public pages only, with the refs of that afternoon: origin/dev0 a51827cd (which has the deploy stamp step), origin/develop 53734f1d and origin/main de2114a9.
+With the refs of that afternoon: origin/dev0 a51827cd (which has the deploy stamp step), origin/develop 53734f1d and origin/main de2114a9. The served runs read public pages only; the schema run read D1 metadata only.
 
 * `served --env=qa --against-env=prod --site=app`: exit 1 in about 7 seconds. 166 files (128 assets, 38 pages) from origin/develop and origin/main; 117 identical, 46 differences (42 content, 3 missing, 1 redirect), 3 allowed (the debug pages production answers with 404), 0 errors. Every difference matches a real difference between origin/develop and origin/main, for example `css/cookie-consent.css` and `js/signup-analytics.js` missing on QA, `js/terms-acceptance.js` missing in production, and the `/js/dashboard-trial` redirect that only production's `_redirects` has.
 * `served --env=dev --against-env=qa`: app exit 1, 164 files from the builds of origin/dev0 and origin/develop, 154 identical and 10 content differences; marketing exit 1, 216 files, 210 identical and 6 content differences. All 16 files differ between origin/develop and origin/dev0 in git as well.
 * `served` against the deployed branch, both sites: dev against origin/dev0 and QA against origin/develop, 379 of 380 files identical each and the `pricing-a.html` redirect allowed, exit 0 in about 5 seconds.
-* `content`: origin/develop to origin/dev0, 51 changed paths, 47 differences, 4 allowed; origin/main to origin/develop, 444 changed, 440 differences, 4 allowed.
-* `schema` has not run against D1 yet: the session that built the tool had no Cloudflare credentials. Its logic is covered by the tests on real SQLite with the known differences between the three databases.
+* `content`: origin/develop to origin/dev0, 51 changed paths, all 51 differences; origin/main to origin/develop, 444 changed, all 444 differences. No content exception is declared.
+* `schema --envs=dev,qa,prod` against the three D1 databases, SELECT only: exit 1. The dev and QA schemas are identical. QA against production: 10 differences, exactly the objects planned for production at release (migration 036's table, two indexes and trigger, the four migration 002 indexes, `idx_first_snapshot_user_id` and the migration 010 index), each missing in production. 0 violations. The first run, with an allowlist that still declared the directory intake dev only, reported 4 violations: that intake's table and indexes exist in QA and production too. The allowlist was corrected.
