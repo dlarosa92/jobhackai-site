@@ -1,8 +1,9 @@
-// Welcome email: exactly one per account once its address is verified, and
-// none for an account that existed before migration 037. Real SQLite with the
-// users schema and migrations 019, 028 and 037, the actual API middleware and
-// checkout handler, and intercepted fetch: no email, Firebase or Stripe
-// request leaves the machine.
+// Welcome email: one per account in each environment's database, once its
+// address is verified, and none for an account that existed before migration
+// 037. Each test is one environment: one database, as dev, QA and production
+// each have. Real SQLite with the users schema and migrations 019, 028 and
+// 037, the actual API middleware and checkout handler, and intercepted fetch:
+// no email, Firebase or Stripe request leaves the machine.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -242,7 +243,7 @@ test('the identity read carries the welcome marker only when asked, and survives
   await assert.rejects(ensureUserIdentity(g.env, 'owner-uid', 'owner@example.test', { welcomeEmail: true }), /no such table/);
 });
 
-test('an email signup is welcomed once, at its first verified request, and never again', async t => {
+test('an email signup is welcomed once, at its first verified request, and never again in that environment', async t => {
   const f = setup(t); const logs = captureLogs(t); const timeouts = recordTimeouts(t); const onRequest = await middleware();
   globalThis.__welcomeTokens = {
     unverified: { uid: 'email-signup-uid', payload: { email: 'registrant@example.test', email_verified: false, firebase: { sign_in_provider: 'password' } } },

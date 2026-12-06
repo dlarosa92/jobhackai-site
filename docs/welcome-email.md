@@ -1,10 +1,10 @@
 # Welcome email
 
-One welcome email per account, once its address is verified:
+One welcome email per account in each environment's database, once its address is verified:
 
 * Email and password signups: after the verification link is applied. The action page (`js/auth-action.js`) refreshes the Firebase ID token before it leaves, as `js/verify-email.js` already did, so the next API request carries the verified address.
 * Google and LinkedIn signups: at the first authenticated API request.
-* Never to an account that existed before migration 037, and never twice.
+* Never to an account that existed before migration 037, and at most once per account in each environment's database. Dev and QA share one Firebase project, so an account used on both could get one from each; the operator rule below prevents that.
 
 Checkout no longer sends a welcome email of its own.
 
@@ -26,7 +26,7 @@ A token qualifies when `email_verified` is `true`. A LinkedIn sign in (`oidc.lin
 | `existing` | the Firebase account predates the cutoff |
 | `backfill-037` | the record existed when migration 037 ran |
 
-A refused API key (401 or 403) or an unreachable Firebase releases the claim back to NULL, and that isolate stops sending for ten minutes. A Firebase lookup that finds no account also releases it, without the pause.
+A refused API key (401 or 403) or an unreachable Firebase releases the claim back to NULL, and that isolate stops sending for ten minutes. A Firebase answer without a valid creation time (missing, or not whole epoch milliseconds) is handled the same way, so it can never make an existing account look new. A Firebase lookup that finds no account also releases it, without the pause.
 
 Logs: one `[WELCOME-EMAIL]` line per attempt with the outcome only, never an address, UID, key or provider response. Outcomes: `sent`, `not_claimed`, `existing`, `rejected`, `refused`, `ambiguous`, `lookup_failed`, `schema_outdated`, `config_invalid`, `unavailable`, `invalid_request`, `failed`. `schema_outdated`, `config_invalid` and `unavailable` are logged once per isolate.
 
@@ -49,7 +49,23 @@ Code that runs before the migration sends nothing (with the switch on, it logs `
 
 Every environment needs, as the deletion and inactivity notices already do: `ENVIRONMENT` (dev, qa or prod), `FRONTEND_URL` equal to that environment's frontend (`https://dev.jobhackai.io`, `https://qa.jobhackai.io` or `https://app.jobhackai.io`), `RESEND_API_KEY`, `FIREBASE_PROJECT_ID` and `FIREBASE_SERVICE_ACCOUNT_JSON`. Anything missing or mismatched sends nothing and logs `config_invalid`.
 
-`WELCOME_EMAIL_ENABLED` is the kill switch: only the exact value `true` sends, and unset means off. Pages variables apply at the next deployment. Leave it unset until the environment has been checked. Right before turning it on, run the backfill and cutoff statements of migration 037 again (the second and the fourth), so that every account created while it was off counts as existing, including any the old checkout email already welcomed.
+`WELCOME_EMAIL_ENABLED` is the kill switch: only the exact value `true` sends, and unset means off. Pages variables apply at the next deployment, so every change to it, on or off, takes effect only once a new deployment is live. Leave it unset until the environment has been checked.
+
+## Turning it on
+
+Every time the switch is turned on, in each environment, with the owner's approval, in this order:
+
+1. Deploy the release that no longer sends a welcome email from checkout, with `WELCOME_EMAIL_ENABLED` unset. Never turn the switch on in that release deployment itself. Once it is deployed, a later switch on starts at step 2.
+2. Once that deployment is live in that environment, run the backfill and cutoff statements of migration 037 again (the second and the fourth). Every account created until then counts as existing, including any the old checkout email already welcomed; running them before the old checkout code is gone would leave a gap in which it could still welcome a new account that then gets a second email. In dev or QA, also wait until the switch is off in the other one and that deployment is live (see below) before running them.
+3. Then set `WELCOME_EMAIL_ENABLED=true` and redeploy, a separate deployment after the release. The switch is on only once this deployment is live.
+
+## Dev and QA share a Firebase project
+
+`js/firebase-config.js` serves the dev Firebase project (`jobhackai-90558`) on both `dev.jobhackai.io` and `qa.jobhackai.io`, so one Firebase account, with one UID, can sign in to both. Dev and QA still have separate D1 databases (`jobhackai-dev-db` and `jobhackai-qa-db`), and everything that prevents a second welcome lives in them: the `users.welcome_email_sent_at` marker, the `users.id` and with it the `Idempotency-Key` `welcome/<environment>/<users.id>`, and the cutoff. So the guarantee is once per account in each environment's database, and an account used on both dev and QA would get one welcome email from each while the switch is on in both.
+
+Operator rule: while dev and QA share a Firebase project, `WELCOME_EMAIL_ENABLED` may be `true` in at most one of the dev and QA Pages projects at a time. Turn it off in one, and wait until that deployment is live, before turning it on in the other. Step 2 above then moves the other environment's cutoff past the creation of every account the first one could have welcomed, so those accounts count as existing there and no account gets a second welcome across dev and QA.
+
+Production uses its own Firebase project (`jobhackai-prod-510a4`) and its own database, so it is independent of this rule: its switch can be on whatever dev and QA do.
 
 ## Expected volume
 

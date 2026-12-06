@@ -62,9 +62,10 @@ export async function onRequest(context) {
   }
   try {
     return await withAccountOperation(context, uid, async () => {
-      // The welcome email (once per verified account, never to an existing
-      // one) is background work of this operation. An account already
-      // welcomed costs no extra query: its marker comes with the identity read.
+      // The welcome email (once per verified account in this environment's
+      // database, never to an existing one) is background work of this
+      // operation. An account already welcomed costs no extra query: its
+      // marker comes with the identity read.
       const welcome = welcomeEmailWanted(env, payload);
       const { welcomeEmail } = await syncUserIdentity(env, uid, payload?.email ?? null, path, welcome);
       if (welcome) queueWelcomeEmail(context, { uid, payload, state: welcomeEmail });

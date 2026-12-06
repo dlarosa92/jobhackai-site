@@ -1,4 +1,5 @@
-// Welcome email: one per account, once its address is verified.
+// Welcome email: one per account in each environment's database, once its
+// address is verified.
 //
 // The API middleware calls queueWelcomeEmail on every authenticated request,
 // inside that request's account operation. A Google or LinkedIn signup
@@ -13,11 +14,20 @@
 // appears, its Firebase creation time decides: before the cutoff, it is
 // marked 'existing' and never emailed.
 //
-// Exactly once. One atomic statement claims users.welcome_email_sent_at before
-// anything is sent, and the Resend Idempotency-Key covers a repeated request
-// within Resend's 24 hour window. Only a refused API key (401 or 403) or an
-// inconclusive Firebase lookup releases the claim, and neither sent anything.
-// Every ambiguous delivery keeps it: a missing welcome is better than a second.
+// At most once per account in each environment's database. One atomic
+// statement claims users.welcome_email_sent_at before anything is sent, and
+// the Resend Idempotency-Key covers a repeated request within Resend's 24 hour
+// window. Only a refused API key (401 or 403) or an inconclusive Firebase
+// lookup releases the claim, and neither sent anything. Every ambiguous
+// delivery keeps it: a missing welcome is better than a second.
+//
+// Not across environments. Dev and QA serve one Firebase project
+// (js/firebase-config.js) but keep separate D1 databases, so the marker, the
+// users.id and the key welcome/<environment>/<users.id> are all per
+// environment: an account used on both gets one welcome from each while the
+// switch is on in both. Operator rule (docs/welcome-email.md): the switch is
+// on in at most one of dev and QA at a time. Production has its own Firebase
+// project and is unaffected.
 //
 // The queued task never rejects. A rejected task would leave the request's
 // operation claim uncertain and hold account deletion for reconciliation.
