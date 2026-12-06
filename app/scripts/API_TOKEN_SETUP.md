@@ -92,8 +92,17 @@ wrangler. Node scripts call `runWrangler` / `d1Execute` from
   directory that is removed after each call, plus telemetry and error reports
   off.
 
-Failures surface as fixed codes (`wrangler_failed`, `wrangler_auth_failed`,
-`wrangler_timeout`, ...), never wrangler's output or the SQL. A guard test
+Sourcing `wrangler-env.sh` exports only the `WRANGLER_*` switches; the npm
+settings apply inside `wrangler_pinned` alone, so later npm commands in the
+same shell keep their own logging. In an interactive terminal, run it in a
+subshell, as in the examples below, so nothing stays set afterwards.
+
+Errors thrown by `app/scripts/lib/wrangler-exec.mjs` carry only a fixed code
+(`wrangler_failed`, `wrangler_auth_failed`, `wrangler_timeout`, ...), never
+wrangler's output or the SQL. wrangler's own terminal output is not filtered:
+shell scripts, and Node scripts that pass stderr through (`billing-reconcile`,
+`check-resume-length`, `load-dictionaries-to-kv`), still show it, and a D1
+error message from wrangler can quote the SQL. A guard test
 (`app/functions/_lib/__tests__/wrangler-invocation-guard.test.mjs`) fails on
 any other wrangler invocation under those directories.
 
@@ -126,11 +135,13 @@ CLOUDFLARE_ACCOUNT_ID="fabf4409ef32f8c64354a1a099bef2a2" \
 ```bash
 export CLOUDFLARE_API_TOKEN="your-token-here"
 export CLOUDFLARE_ACCOUNT_ID="fabf4409ef32f8c64354a1a099bef2a2"
-source app/scripts/lib/wrangler-env.sh
-wrangler_pinned d1 execute jobhackai-dev-db \
-  --command "SELECT 1;" \
-  --remote \
-  --json
+(
+  source app/scripts/lib/wrangler-env.sh
+  wrangler_pinned d1 execute jobhackai-dev-db \
+    --command "SELECT 1;" \
+    --remote \
+    --json
+)
 ```
 
 If successful, you'll see:
@@ -210,8 +221,7 @@ If successful, you'll see:
 If you prefer not to use API tokens, you can use OAuth:
 
 ```bash
-source app/scripts/lib/wrangler-env.sh
-wrangler_pinned login
+( source app/scripts/lib/wrangler-env.sh && wrangler_pinned login )
 ```
 
 This will open a browser and authenticate via OAuth. After login, wrangler commands will work without an API token, but you'll need to be logged in to the same account.

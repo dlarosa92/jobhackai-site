@@ -16,7 +16,9 @@
 //     unless logs-max is 0. Both switches are forced below, and each call also
 //     points WRANGLER_LOG_PATH and npm's logs-dir at a private temporary
 //     directory that is removed afterwards, so a future pin that ignored a
-//     switch would still leave nothing behind;
+//     switch would still leave nothing behind. A signal that kills Node
+//     during a call (Ctrl-C while execFileSync blocks) skips that removal:
+//     the directory stays in the temp dir, empty while the switches hold;
 //   * a failure surfaces as a fixed code (WranglerError), never stdout,
 //     stderr, argv or SQL.
 //
@@ -148,7 +150,8 @@ export function resolveDatabaseId(target) {
 // Executes one SQL command against a pinned remote D1 database and returns
 // its result rows. A private temporary wrangler.jsonc pins the account and
 // the database id, so no repository config or database name lookup is
-// involved; it is removed afterwards.
+// involved; it is removed afterwards, unless a signal kills Node during the
+// call, which leaves that file (the two ids only, no SQL) in the temp dir.
 export function d1Execute(target, sql, { execute, env, timeout = 60000, maxBuffer = 2 * 1024 * 1024 } = {}) {
   const databaseId = resolveDatabaseId(target);
   if (typeof sql !== 'string' || sql.trim() === '') throw new WranglerError('wrangler_arguments_invalid');

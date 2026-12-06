@@ -51,14 +51,30 @@ if (scenario === 'auth') {
   process.stderr.write('A request to the Cloudflare API failed.\\n  Authentication error [code: 10000]\\n');
   process.exit(1);
 }
+// As wrangler 4.135.0 does (wrangler-dist/cli.js): \`kv:key\` is no longer a
+// command, and a kv command without --remote writes or reads local storage
+// and still exits 0.
+if (args[2] === 'kv:key') {
+  process.stderr.write('Unknown arguments: kv:key\\n');
+  process.exit(1);
+}
+if (args[2] === 'kv' && !args.includes('--remote') && !args.includes('--local')) {
+  process.stdout.write('Resource location: local\\n');
+  process.exit(0);
+}
+const at = args.indexOf('--command');
+const inline = args.find(arg => arg.startsWith('--command='));
+const command = inline ? inline.slice(10) : at >= 0 ? args[at + 1] : null;
 if (scenario === 'sleep') {
   setTimeout(() => {}, 30000);
 } else if (scenario === 'stdin') {
   process.stdout.write('stdin:' + fs.readFileSync(0, 'utf8'));
+} else if (scenario === 'resume' && command !== null) {
+  // check-resume-length reads a { success, results } object.
+  const results = / FROM users /.test(command) ? [{ id: 7, email: null, created_at: 'fixture-created' }]
+    : /FROM resume_sessions/.test(command) ? [{ id: 1, user_id: 7, created_at: 'fixture-created', raw_text_location: 'resume:fixture-resume' }] : [];
+  process.stdout.write(JSON.stringify({ success: true, results }));
 } else {
-  const at = args.indexOf('--command');
-  const inline = args.find(arg => arg.startsWith('--command='));
-  const command = inline ? inline.slice(10) : at >= 0 ? args[at + 1] : null;
   if (args.includes('--json') && command !== null) {
     const results = /^PRAGMA table_info\\(users\\)/.test(command) ? [{ name: 'id' }, { name: 'current_period_start' }] : [];
     process.stdout.write(JSON.stringify([{ results, success: true, meta: {} }]));
@@ -345,7 +361,7 @@ test('billing-reconcile runs every wrangler call pinned and quiet, and fails wit
   }
 });
 
-test('check-resume-length and load-dictionaries-to-kv run the pinned wrangler with argv arrays', { skip: !posix }, t => {
+test('check-resume-length runs the pinned wrangler with argv arrays and fails with a fixed code', { skip: !posix }, t => {
   const resume = fakeNpx(t, 'fail');
   const checked = spawnSync(process.execPath, [join(ROOT, 'app/scripts/check-resume-length.js'), 'fixture-uid', 'dev'], { env: resume.env, encoding: 'utf8' });
   assert.equal(checked.status, 1);
@@ -356,15 +372,35 @@ test('check-resume-length and load-dictionaries-to-kv run the pinned wrangler wi
     "SELECT id, auth_id, email, created_at FROM users WHERE auth_id = 'fixture-uid' LIMIT 1", '--json']);
   assert.equal(lookup.cwd, resolve(ROOT, '..'), 'same working directory as before the migration');
   assertQuietChildEnv(lookup);
+});
 
+// The migration changes how wrangler is launched, never the arguments. Both
+// scripts keep their `kv:key` spelling, which wrangler 4 rejects, so they fail
+// loudly as they already did before the pin. Respelling it `kv key` without
+// --remote made wrangler 4.135.0 write the dictionary to local storage and
+// the loader report success while the remote namespace stayed empty.
+test('the kv callers keep their arguments and never report a local write as success', { skip: !posix }, t => {
   const kv = fakeNpx(t, 'ok', { KV_NAMESPACE_ID: 'fixture-namespace' });
   const loaded = spawnSync(process.execPath, [join(ROOT, 'scripts/load-dictionaries-to-kv.mjs')], { env: kv.env, encoding: 'utf8', input: '' });
-  assert.equal(loaded.status, 0, loaded.stderr);
   const [put] = kv.calls();
-  assert.deepEqual(put.args, ['--yes', 'wrangler@4.135.0', 'kv', 'key', 'put', '--namespace-id=fixture-namespace', 'dictionary:english-words',
+  assert.deepEqual(put.args, ['--yes', 'wrangler@4.135.0', 'kv:key', 'put', '--namespace-id=fixture-namespace', 'dictionary:english-words',
     `--path=${join(ROOT, 'app/functions/dictionaries/english-words.txt')}`]);
   assert.equal(put.cwd, join(ROOT, 'app'));
   assertQuietChildEnv(put);
+  assert.equal(loaded.status, 1, 'the loader fails loudly');
+  assert.ok(!loaded.stdout.includes('successfully'), 'the loader never reports success');
+  assert.match(loaded.stderr, /Failed to load dictionary into KV: wrangler_failed/);
+
+  const resume = fakeNpx(t, 'resume');
+  const checked = spawnSync(process.execPath, [join(ROOT, 'app/scripts/check-resume-length.js'), 'fixture-uid', 'dev'], { env: resume.env, encoding: 'utf8' });
+  const calls = resume.calls();
+  assert.equal(calls.length, 3, 'the KV step is reached');
+  assert.deepEqual(calls[2].args, ['--yes', 'wrangler@4.135.0', 'kv:key', 'get', 'resume:fixture-resume', '--env=dev']);
+  assert.equal(calls[2].cwd, resolve(ROOT, '..'));
+  assertQuietChildEnv(calls[2]);
+  assert.equal(checked.status, 1);
+  assert.match(checked.stderr, /Error: wrangler_failed/);
+  assert.ok(!checked.stdout.includes('Resume data retrieved'));
 });
 
 test('the shell helper exports the same quiet settings and runs the same pinned version', { skip: !posix }, t => {
@@ -373,9 +409,10 @@ test('the shell helper exports the same quiet settings and runs the same pinned 
   const script = `set -euo pipefail
 source ${JSON.stringify(SHELL_HELPER)}
 test "$JOBHACKAI_WRANGLER_VERSION" = ${JSON.stringify(WRANGLER_VERSION)}
-env | grep -E '^(WRANGLER_|npm_config_|NPM_CONFIG_)' | sort > "$FAKE_NPX_LOG.env"
+env | grep -E '^(WRANGLER_|npm_config_|NPM_CONFIG_)' | sort > "$FAKE_NPX_LOG.sourced"
 wrangler_pinned d1 execute "a b" --command "$1"
 printf 'piped' | FAKE_NPX_SCENARIO=stdin wrangler_pinned pages secret put X
+env | grep -E '^(WRANGLER_|npm_config_|NPM_CONFIG_)' | sort > "$FAKE_NPX_LOG.after"
 FAKE_NPX_SCENARIO=fail wrangler_pinned whoami
 echo not-reached`;
   const run = spawnSync('bash', ['-c', script, 'bash', `${SQL}; $(touch ${sentinel})`], { env: fake.env, encoding: 'utf8' });
@@ -383,10 +420,22 @@ echo not-reached`;
   assert.ok(!run.stdout.includes('not-reached'));
   assert.match(run.stdout, /stdin:piped/);
   assert.equal(existsSync(sentinel), false);
-  const exported = Object.fromEntries(readFileSync(fake.env.FAKE_NPX_LOG + '.env', 'utf8').trim().split('\n').map(line => line.split(/=(.*)/s).slice(0, 2)));
-  for (const [key, value] of Object.entries(QUIET_ENV)) assert.equal(exported[key], value, `sourcing exports ${key}`);
-  assert.equal(exported.NPM_CONFIG_LOGS_MAX, undefined);
-  assert.equal(exported.WRANGLER_OUTPUT_FILE_PATH, undefined);
+  // The sourcing shell gets the WRANGLER_* switches, which only wrangler
+  // reads. npm's settings stay inside wrangler_pinned: exported into the
+  // caller, logs-max 0 would make every later npm command there delete the
+  // existing debug logs in npm's default logs dir, and loglevel error would
+  // hide its warnings.
+  for (const stage of ['sourced', 'after']) {
+    const exported = Object.fromEntries(readFileSync(`${fake.env.FAKE_NPX_LOG}.${stage}`, 'utf8').trim().split('\n').map(line => line.split(/=(.*)/s).slice(0, 2)));
+    for (const [key, value] of Object.entries(QUIET_ENV)) {
+      if (key.startsWith('WRANGLER_')) assert.equal(exported[key], value, `${stage}: sourcing exports ${key}`);
+      else assert.equal(exported[key], undefined, `${stage}: ${key} must not reach the calling shell`);
+    }
+    assert.equal(exported.npm_config_logs_dir, undefined, `${stage}: npm logs dir`);
+    assert.equal(exported.NPM_CONFIG_LOGS_MAX, '10', `${stage}: the caller's own npm setting is left alone`);
+    assert.equal(exported.WRANGLER_LOG_PATH, undefined, `${stage}: the per call log path stays inside wrangler_pinned`);
+    assert.equal(exported.WRANGLER_OUTPUT_FILE_PATH, undefined);
+  }
   const calls = fake.calls();
   assert.equal(calls.length, 3);
   assert.deepEqual(calls[0].args, ['--yes', 'wrangler@4.135.0', 'd1', 'execute', 'a b', '--command', `${SQL}; $(touch ${sentinel})`]);
