@@ -45,8 +45,9 @@ name: E2E Tests
 # dev0/develop, manual "full"): Stripe test mode Checkout and portal
 # sessions, a submitted test Checkout when the account is not on Essential,
 # sync-stripe-plan, resume upload and scoring, feedback emails to the team
-# inbox, and a new signup whose verification email goes to the TEST_EMAIL
-# mailbox (plus addressed). marketing-auth.spec.js browses the production
+# inbox (pull request and manual runs only: push runs skip tests tagged
+# @sends-email), and a new signup whose verification email goes to the
+# TEST_EMAIL mailbox (plus addressed). marketing-auth.spec.js browses the production
 # marketing site jobhackai.io unless MARKETING_BASE_URL is set. CI retries a
 # failed test up to twice, which repeats its side effects.
 #
@@ -285,7 +286,9 @@ jobs:
           CI: true
           TEST_EMAIL: ${{ secrets.TEST_EMAIL_POSTDEPLOY || secrets.TEST_EMAIL }}
           TEST_PASSWORD: ${{ secrets.TEST_PASSWORD_POSTDEPLOY || secrets.TEST_PASSWORD }}
-        run: npx playwright test --config tests/playwright.config.js --trace off --reporter=list
+        # Tests tagged @sends-email post real feedback through Resend; every
+        # merge would spend the shared email quota, so push runs skip them.
+        run: npx playwright test --config tests/playwright.config.js --trace off --reporter=list --grep-invert @sends-email
 
       # A push that deploys while the suite runs changes what it tests. Say so
       # next to the results; this step only warns and never fails the job.
