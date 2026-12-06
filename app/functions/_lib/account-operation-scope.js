@@ -33,22 +33,42 @@ export function observeBillingWrite(env, method, run) {
 
 export async function withAccountOperation(context, uid, handler, kind = 'account') {
   if (!context.data || context.data[SCOPE]) throw new Error('account_operation_context_invalid');
-  const claim = await admitAccountOperation(context.env, uid, kind);
+  // Cloudflare cancels every task of a request whose client disconnects, unless
+  // waitUntil holds the invocation (for up to 30 seconds). Without this hold, a
+  // reload, a cancelled fetch or a closed tab between admission and settlement
+  // cancelled the handler and left its claim active with no invocation left to
+  // settle it. Hold from before admission, so a claim committed while the client
+  // leaves is still settled, and release only once the claim is settled or
+  // admission was refused. An isolate that is killed outright still leaves the
+  // claim active: never implicitly safe for deletion.
+  let releaseHold;
+  context.waitUntil(new Promise(resolve => { releaseHold = resolve; }));
+  let claim;
+  try {
+    claim = await admitAccountOperation(context.env, uid, kind);
+  } catch (error) {
+    releaseHold();
+    throw error;
+  }
   const scope = { claim, pending: [], uncertain: false, closed: false };
   context.data[SCOPE] = scope;
 
   async function finish() {
-    // Background work may itself enqueue work. Drain until no registered
-    // operation remains, without leaving a gap between the check and close.
-    let offset = 0;
-    while (offset < scope.pending.length) {
-      const batch = scope.pending.slice(offset);
-      offset += batch.length;
-      const results = await Promise.allSettled(batch);
-      if (results.some(result => result.status === 'rejected')) scope.uncertain = true;
+    try {
+      // Background work may itself enqueue work. Drain until no registered
+      // operation remains, without leaving a gap between the check and close.
+      let offset = 0;
+      while (offset < scope.pending.length) {
+        const batch = scope.pending.slice(offset);
+        offset += batch.length;
+        const results = await Promise.allSettled(batch);
+        if (results.some(result => result.status === 'rejected')) scope.uncertain = true;
+      }
+      scope.closed = true;
+      await settleAccountOperation(context.env, claim, scope.uncertain ? 'uncertain' : 'finished');
+    } finally {
+      releaseHold();
     }
-    scope.closed = true;
-    await settleAccountOperation(context.env, claim, scope.uncertain ? 'uncertain' : 'finished');
   }
 
   try {
