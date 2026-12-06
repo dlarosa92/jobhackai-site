@@ -21,14 +21,17 @@ name: E2E Tests
 # for jobhackai-app-marketing-seo when the push changed marketing/ or the
 # change set is unknown), failing on any conclusion other than success. It
 # then waits, at most 5 minutes, until the custom domain serves that very
-# deployment: the same Next.js build id and the same bytes for a fixed set of
-# js/ and css/ files (plus any the push changed) as the deployment's own
-# Preview URL. dev's Preview URLs are behind Cloudflare Access; without the
-# optional service token the files are compared with the commit's own copies
-# instead, which cannot tell apart two deployments whose compared files are
-# identical. If a newer push's deployment is already served, the run ends
-# green without tests and says "Superseded by a newer push"; that push's own
-# run tests it. Only then does the FULL suite run, which changes state.
+# deployment: /deploy-commit.txt, which app/package.json postbuild writes from
+# CF_PAGES_COMMIT_SHA, must name this commit, and the Next.js build id and the
+# bytes of a fixed set of js/ and css/ files (plus any the push changed) must
+# equal those of the deployment's own Preview URL. dev's Preview URLs are
+# behind Cloudflare Access; without the optional service token the files are
+# compared with the commit's own copies, and the stamp alone tells two
+# deployments apart. If a newer push's deployment is already served, the run
+# ends green without tests and says "Superseded by a newer push"; the run of
+# that push (or of a later one) tests it. Only then does the FULL suite run,
+# which changes state. Afterwards the stamp and build id are read once more,
+# with a warning if a newer push deployed while the suite ran.
 #
 # MANUAL RUN: workflow_dispatch → target_env (dev|qa) + suite, against the
 # CURRENT deployment of that environment (dispatch from automation answers
@@ -264,6 +267,20 @@ jobs:
           TEST_EMAIL: ${{ secrets.TEST_EMAIL }}
           TEST_PASSWORD: ${{ secrets.TEST_PASSWORD }}
         run: npx playwright test --config tests/playwright.config.js --trace off --reporter=list
+
+      # A push that deploys while the suite runs changes what it tests. Say so
+      # next to the results; this step only warns and never fails the job.
+      - name: Check the deployment did not change during the suite
+        if: always() && steps.deploy.outputs.run_tests == 'true'
+        continue-on-error: true
+        timeout-minutes: 3
+        env:
+          SERVED_COMMIT: ${{ steps.deploy.outputs.served_commit }}
+          SERVED_BUILD_ID: ${{ steps.deploy.outputs.build_id }}
+        run: >-
+          node scripts/wait-for-pages-deploy.mjs --mode verify
+          --repo "$GITHUB_REPOSITORY" --sha "$GITHUB_SHA" --env "$TEST_ENV"
+          --served-commit "$SERVED_COMMIT" --build-id "$SERVED_BUILD_ID"
 
       # Screenshots and videos only; never the HTML report (see ARTIFACTS).
       - name: Upload test results
