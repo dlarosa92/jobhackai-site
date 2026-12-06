@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { generateKeyPairSync, webcrypto } from 'node:crypto';
 import { sqliteD1 } from './sqlite-d1-helper.mjs';
-import { beginDeletionAdmission } from '../account-deletion-admission.js';
+import { assertDeletionOperationsFinished, beginDeletionAdmission } from '../account-deletion-admission.js';
 import { ensureUserIdentity } from '../db.js';
 import { sendEmail } from '../email.js';
 import { isWelcomeEmailEligible, welcomeEmailEnabled } from '../welcome-email.js';
@@ -110,9 +110,16 @@ async function loadEndpoint(relativePath) {
 }
 const middleware = () => loadEndpoint('../../api/_middleware.js');
 
+function deferred() {
+  let resolve;
+  const promise = new Promise(done => { resolve = done; });
+  return { promise, resolve };
+}
+
 // One request through the middleware, then every task it left for waitUntil
-// (background work and the operation settlement).
-async function call(onRequest, env, token, { path = '/api/plan/me', method = 'GET', body, next } = {}) {
+// (background work and the operation settlement). responded runs as soon as
+// the HTTP response exists, before that work is awaited.
+async function call(onRequest, env, token, { path = '/api/plan/me', method = 'GET', body, next, responded } = {}) {
   const waits = [];
   const headers = { Authorization: 'Bearer ' + token };
   if (body) headers['Content-Type'] = 'application/json';
@@ -122,6 +129,7 @@ async function call(onRequest, env, token, { path = '/api/plan/me', method = 'GE
   };
   context.next = next ? () => next(context) : async () => new Response('handled');
   const response = await onRequest(context);
+  responded?.(response);
   for (let done = 0; done < waits.length;) await Promise.allSettled(waits.slice(done, done = waits.length));
   return response;
 }
@@ -453,6 +461,35 @@ test('a tombstoned account, a deletion begun mid request and a changed address g
   assertNoIdentity(logs.all());
 });
 
+test('account deletion waits for a welcome email that is still being sent', async t => {
+  const f = setup(t); const logs = captureLogs(t); const onRequest = await middleware();
+  const deletion = { JOBHACKAI_DB: f.db };
+  globalThis.__welcomeTokens = { google: verified('in-flight-uid', 'in.flight@example.test') };
+  // Resend has the request and has not answered yet.
+  const reached = deferred(), answer = deferred();
+  f.resend = () => { reached.resolve(); return answer.promise; };
+  let response = null;
+  const request = call(onRequest, f.env, 'google', { responded: value => { response = value; } });
+  try {
+    await Promise.race([reached.promise, request]);
+    assert.equal(f.emails.length, 1, 'the send reached Resend');
+    assert.equal(response?.status, 200, 'the HTTP response does not wait for the send');
+    assert.match(await f.marker('in-flight-uid'), TIMESTAMP);
+    assert.equal(await f.claim('in-flight-uid'), 'active', 'the send holds the request\'s operation claim');
+    await beginDeletionAdmission(deletion, { origin: 'user_request', uid: 'in-flight-uid' });
+    await assert.rejects(assertDeletionOperationsFinished(deletion, 'in-flight-uid'), /deletion_operations_pending/);
+  } finally {
+    // Even after a failed assertion, finish the send inside this test.
+    answer.resolve(Response.json({ id: 'email-fixture' }));
+    await request;
+  }
+  assert.equal(await f.claim('in-flight-uid'), 'finished');
+  assert.ok(await assertDeletionOperationsFinished(deletion, 'in-flight-uid'), 'deletion proceeds once the send has settled');
+  assert.equal(f.emails.length, 1);
+  assert.deepEqual(logs.welcome(), ['[WELCOME-EMAIL] {"outcome":"sent","status":200}']);
+  assertNoIdentity(logs.all());
+});
+
 test('an account created in Firebase before migration 037 is never welcomed, even when its record is new', async t => {
   const f = setup(t); const logs = captureLogs(t); const onRequest = await middleware();
   globalThis.__welcomeTokens = { returning: verified('firebase-only-uid', 'returning@example.test') };
@@ -486,6 +523,38 @@ test('an inconclusive Firebase lookup sends nothing and leaves the account due',
   assert.deepEqual(logs.welcome(), [
     '[WELCOME-EMAIL] {"outcome":"lookup_failed","reason":"unavailable","marker":"released"}',
     '[WELCOME-EMAIL] {"outcome":"lookup_failed","reason":"not_found","marker":"released"}',
+    '[WELCOME-EMAIL] {"outcome":"sent","status":200}'
+  ]);
+  assertNoIdentity(logs.all());
+});
+
+test('a Firebase account without a valid creation time is never treated as new', async t => {
+  const f = setup(t); const logs = captureLogs(t);
+  globalThis.__welcomeTokens = { google: verified('created-at-uid', 'created.at@example.test') };
+  // No creation time, or one that is not whole epoch milliseconds, cannot
+  // show the account is newer than the cutoff: the lookup failed.
+  const answers = [
+    uid => Response.json({ users: [{ localId: uid }] }),
+    uid => Response.json({ users: [{ localId: uid, createdAt: '12.5' }] }),
+    uid => Response.json({ users: [{ localId: uid, createdAt: null }] })
+  ];
+  for (const answer of answers) {
+    const onRequest = await middleware();
+    f.lookup = answer;
+    f.calls.length = 0;
+    await call(onRequest, f.env, 'google');
+    await call(onRequest, f.env, 'google');
+    assert.deepEqual(f.calls, ['oauth', 'lookup'], 'no send, and this isolate pauses as for an unreachable Firebase');
+    assert.equal(await f.marker('created-at-uid'), null, 'released: the account stays due');
+    assert.equal(await f.claim('created-at-uid'), 'finished');
+  }
+  assert.deepEqual(f.emails, []);
+  // A later lookup with a valid creation time sends once.
+  f.lookup = uid => Response.json({ users: [{ localId: uid, createdAt: CREATED_NEW }] });
+  await call(await middleware(), f.env, 'google');
+  assert.equal(f.emails.length, 1);
+  assert.deepEqual(logs.welcome(), [
+    ...Array(answers.length).fill('[WELCOME-EMAIL] {"outcome":"lookup_failed","reason":"unavailable","marker":"released"}'),
     '[WELCOME-EMAIL] {"outcome":"sent","status":200}'
   ]);
   assertNoIdentity(logs.all());
