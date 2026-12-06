@@ -274,7 +274,7 @@ for (const status of [200,307]) it(`completion email handles native request and 
     const request=new Request(input,init);expect(request.redirect).toBe('manual');requests.push(request.url);
     return status===200?Response.json({id:'fixture_mail_receipt'}):new Response(null,{status,headers:{Location:'https://example.invalid/redirect'}});
   });
-  const settings={...env,ENVIRONMENT:'qa',INACTIVITY_MODE:'execute',INACTIVITY_TEST_UID:uid,
+  const settings={...env,ENVIRONMENT:'qa',INACTIVITY_MODE:'execute',INACTIVITY_TEST_UID:uid,DELETION_NOTICE_SENDING:'enabled',
     FRONTEND_URL:'https://qa.jobhackai.io',RESEND_API_KEY:'fixture_only'};
   const result=await deliverDeletionNotifications(settings);
   expect(requests).toEqual(['https://api.resend.com/emails']);
