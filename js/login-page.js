@@ -357,6 +357,12 @@ document.addEventListener('DOMContentLoaded', async function() {
         // A Google redirect sign in completes here: record its held terms
         // acceptance first. Nothing pending means no request and no delay.
         await retryPendingTermsAcceptance(user);
+        // Recording can take up to 2 s. A login, signup or logout started in
+        // that time owns navigation, as it did before the wait.
+        if (loginInProgress || sessionStorage.getItem('logout-intent') === '1') {
+          console.log('[LOGIN] checkAuth: Login or logout started while recording Terms acceptance, not redirecting');
+          return false;
+        }
         
         // EDGE CASE FIX: Try redirect with error handling
         try {
