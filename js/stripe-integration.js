@@ -943,6 +943,32 @@ async function upgradePlan(targetPlan, options = {}) {
   const source = options.source || 'unknown';
   const returnUrl = options.returnUrl || window.location.href;
   const button = options.button || null;
+  let navigationStarted = false;
+  let navigationRecoveryTimer = null;
+  const restoreAfterNavigation = () => {
+    window.clearTimeout(navigationRecoveryTimer);
+    window.removeEventListener('pageshow', restoreAfterNavigation);
+    if (restoreButton) restoreButton();
+  };
+  const notifyNavigation = () => {
+    navigationStarted = true;
+    try {
+      if (typeof options.onNavigation === 'function') {
+        // Pricing owns its original label and navigation recovery state.
+        options.onNavigation();
+        return;
+      }
+    } catch (_) {
+      // A caller's UI-state hook must not block a billing navigation.
+    }
+    if (restoreButton) {
+      // Standalone callers (including Account Settings) also need to recover
+      // after Back/Forward or a redirect that never leaves this document.
+      // Register only after billing has answered; pending requests stay locked.
+      window.addEventListener('pageshow', restoreAfterNavigation);
+      navigationRecoveryTimer = window.setTimeout(restoreAfterNavigation, 5000);
+    }
+  };
   let restoreButton = null;
   let originalText = null;
   if (button) {
@@ -976,6 +1002,7 @@ async function upgradePlan(targetPlan, options = {}) {
   try {
     const user = window.FirebaseAuthManager?.getCurrentUser?.();
     if (!user) {
+      notifyNavigation();
       window.location.href = 'login.html';
       return;
     }
@@ -993,19 +1020,26 @@ async function upgradePlan(targetPlan, options = {}) {
       });
       const data = await res.json().catch(() => ({}));
       if (data?.ok && data?.url) {
+        notifyNavigation();
         window.location.href = data.url;
         return;
       }
       throw new Error(data?.error || data?.code || 'Checkout failed');
     }
 
+    // This endpoint can create a fresh Checkout if the subscription ended
+    // since pricing checked it. Optional measurement must not block billing.
+    let analytics = null;
+    try {
+      analytics = await window.JHA?.cookieConsent?.getCheckoutAnalyticsContext?.();
+    } catch (_) { /* Continue without attribution when analytics is unavailable. */ }
     const res = await fetch('/api/upgrade-plan', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         'Authorization': `Bearer ${idToken}`
       },
-      body: JSON.stringify({ targetPlan: plan, source, returnUrl })
+      body: JSON.stringify({ targetPlan: plan, source, returnUrl, ...(analytics ? { analytics } : {}) })
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
@@ -1033,6 +1067,7 @@ async function upgradePlan(targetPlan, options = {}) {
     }
 
     if (data?.action === 'redirect' && data?.url) {
+      notifyNavigation();
       window.location.href = data.url;
       return;
     }
@@ -1099,7 +1134,7 @@ async function upgradePlan(targetPlan, options = {}) {
     }
   } finally {
     if (hideLoading) hideLoading();
-    if (restoreButton) restoreButton();
+    if (restoreButton && !navigationStarted) restoreButton();
   }
 }
 
