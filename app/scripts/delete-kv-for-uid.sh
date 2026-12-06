@@ -5,6 +5,9 @@
 
 set -euo pipefail
 
+# Pinned, quiet wrangler: every call goes through wrangler_pinned.
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/wrangler-env.sh"
+
 TARGET_UID="${1:?Usage: $0 <UID>}"
 KV_ID="5237372648c34aa6880f91e1a0c9708a"
 
@@ -42,7 +45,7 @@ keys=(
 
 deleted=0
 for k in "${keys[@]}"; do
-  if npx wrangler kv key delete "$k" --namespace-id="$KV_ID" --remote 2>/dev/null; then
+  if wrangler_pinned kv key delete "$k" --namespace-id="$KV_ID" --remote 2>/dev/null; then
     echo "  Deleted: $k"
     deleted=$((deleted + 1))
   fi
@@ -50,12 +53,12 @@ done
 
 echo "  Searching for resume:* keys containing UID..."
 resume_deleted=0
-list=$(npx wrangler kv key list --namespace-id="$KV_ID" --remote 2>/dev/null) || true
+list=$(wrangler_pinned kv key list --namespace-id="$KV_ID" --remote 2>/dev/null) || true
 if [ -n "$list" ]; then
   for key in $(echo "$list" | jq -r '.[].name // empty' 2>/dev/null); do
     [ -z "$key" ] && continue
     if [[ "$key" == resume:* ]] && [[ "$key" == *"${TARGET_UID}"* ]]; then
-      if npx wrangler kv key delete "$key" --namespace-id="$KV_ID" --remote 2>/dev/null; then
+      if wrangler_pinned kv key delete "$key" --namespace-id="$KV_ID" --remote 2>/dev/null; then
         echo "  Deleted: $key"
         resume_deleted=$((resume_deleted + 1))
       fi

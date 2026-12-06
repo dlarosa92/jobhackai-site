@@ -10,6 +10,9 @@
 
 set -e
 
+# Pinned, quiet wrangler: every call goes through wrangler_pinned.
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/wrangler-env.sh"
+
 # Colors for output
 RED='\033[0;31m'
 GREEN='\033[0;32m'
@@ -42,7 +45,7 @@ fi
 check_table_exists() {
     local db_uuid=$1
     # Use UUID as positional argument (wrangler accepts UUIDs as database names)
-    local result=$(wrangler d1 execute "$db_uuid" \
+    local result=$(wrangler_pinned d1 execute "$db_uuid" \
         --command="SELECT name FROM sqlite_master WHERE type='table' AND name='feature_daily_usage';" \
         2>/dev/null | grep -o "feature_daily_usage" | wc -l | tr -d ' ' || echo "0")
     
@@ -80,7 +83,7 @@ run_migration() {
     
     # Run migration using UUID as positional argument
     # wrangler d1 execute accepts UUIDs directly as the database identifier
-    if wrangler d1 execute "$db_uuid" --file="$MIGRATION_FILE"; then
+    if wrangler_pinned d1 execute "$db_uuid" --file="$MIGRATION_FILE"; then
         echo -e "${GREEN}✓ Migration applied successfully to $env_name database${NC}"
         
         # Verify table was created

@@ -15,7 +15,8 @@
 //   must only be used for an explicitly reviewed legacy reset.
 //
 // Requirements:
-//   * wrangler authenticated locally (see app/scripts/API_TOKEN_SETUP.md)
+//   * wrangler authenticated locally (see app/scripts/API_TOKEN_SETUP.md);
+//     every call runs the pinned, quiet wrangler from lib/wrangler-exec.mjs
 //   * STRIPE_SECRET_KEY in the shell env for preflight/apply verification
 //     (read-only GETs; the key is never printed and never written to disk).
 //     Its MODE must match the target: --env=prod requires sk_live_/rk_live_,
@@ -39,7 +40,6 @@
 //   * no DELETE statements exist anywhere in this tool
 //   * rollback restores the audit's before-images by run id
 
-import { execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -60,6 +60,7 @@ import {
   assertStripeAccountMatches,
   notFoundSignal
 } from './lib/billing-reconcile-core.mjs';
+import { runWrangler, WranglerError } from './lib/wrangler-exec.mjs';
 
 const DB_BY_ENV = {
   prod: 'jobhackai-prod-db',
@@ -118,20 +119,23 @@ function parseArgs(argv) {
   return args;
 }
 
+// Failures surface as fixed codes (wrangler_failed, wrangler_auth_failed,
+// wrangler_output_invalid, ...), never the SQL or the returned rows.
 function wranglerD1Json(db, sql) {
-  const out = execFileSync('npx', ['wrangler', 'd1', 'execute', db, '--remote', '--json', `--command=${sql}`], {
-    encoding: 'utf8',
-    stdio: ['ignore', 'pipe', 'inherit'],
+  const out = runWrangler(['d1', 'execute', db, '--remote', '--json', `--command=${sql}`], {
+    stdout: 'pipe',
+    stderr: 'inherit',
     maxBuffer: 64 * 1024 * 1024
   });
-  const parsed = JSON.parse(out);
+  let parsed;
+  try { parsed = JSON.parse(out); } catch { throw new WranglerError('wrangler_output_invalid'); }
   return parsed?.[0]?.results ?? [];
 }
 
 function wranglerD1File(db, filePath) {
-  execFileSync('npx', ['wrangler', 'd1', 'execute', db, '--remote', `--file=${filePath}`], {
-    encoding: 'utf8',
-    stdio: ['ignore', 'inherit', 'inherit']
+  runWrangler(['d1', 'execute', db, '--remote', `--file=${filePath}`], {
+    stdout: 'inherit',
+    stderr: 'inherit'
   });
 }
 
@@ -304,9 +308,9 @@ function invalidateKvForUids(uids) {
   for (const uid of uids) {
     for (const key of kvKeysForUid(uid)) {
       try {
-        execFileSync('npx', ['wrangler', 'kv', 'key', 'delete', key, `--namespace-id=${namespaceId}`, '--remote'], {
-          encoding: 'utf8',
-          stdio: ['ignore', 'ignore', 'inherit']
+        runWrangler(['kv', 'key', 'delete', key, `--namespace-id=${namespaceId}`, '--remote'], {
+          stdout: 'ignore',
+          stderr: 'inherit'
         });
       } catch (e) {
         console.warn(`KV delete failed for ${key} (non-fatal — cache expires on its own): ${e?.message || e}`);

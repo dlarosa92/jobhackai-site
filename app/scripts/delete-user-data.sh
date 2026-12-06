@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -eo pipefail
 
+# Pinned, quiet wrangler: every call goes through wrangler_pinned.
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/wrangler-env.sh"
+
 # Script to delete all data for a specific user from D1 and KV
 # Usage: 
 #   export CLOUDFLARE_API_TOKEN="your_token"
@@ -26,14 +29,14 @@ fi
 USER_UID="$1"
 EMAIL="$2"
 
-# Check if wrangler is available
-if ! command -v wrangler &> /dev/null; then
-  echo -e "${RED}❌ wrangler CLI is required. Install with: npm install -g wrangler${NC}"
+# Check that npx, which runs the pinned wrangler, is available
+if ! command -v npx &> /dev/null; then
+  echo -e "${RED}❌ npx (Node.js) is required to run the pinned wrangler.${NC}"
   exit 1
 fi
 
 # Verify wrangler authentication
-if ! wrangler whoami &> /dev/null; then
+if ! wrangler_pinned whoami &> /dev/null; then
   echo -e "${RED}❌ Not authenticated with wrangler. Run: wrangler login${NC}"
   exit 1
 fi
@@ -69,7 +72,7 @@ delete_d1_user_data() {
   echo -e "${BLUE}Deleting D1 database records...${NC}"
   
   # First, get the user's internal ID from users table
-  local user_result=$(wrangler d1 execute "$D1_DB_ID" \
+  local user_result=$(wrangler_pinned d1 execute "$D1_DB_ID" \
     --command="SELECT id FROM users WHERE auth_id = '${firebase_uid}';" 2>/dev/null || echo "")
   
   local user_id=$(echo "$user_result" | grep -oE '[0-9]+' | head -1 || echo "")
@@ -81,18 +84,18 @@ delete_d1_user_data() {
     
     # Delete from users table (this will cascade delete related records)
     echo -e "${BLUE}  Deleting from users table (cascades to related tables)...${NC}"
-    wrangler d1 execute "$D1_DB_ID" \
+    wrangler_pinned d1 execute "$D1_DB_ID" \
       --command="DELETE FROM users WHERE id = ${user_id};" 2>/dev/null || true
     echo -e "${GREEN}  ✅ Deleted user record${NC}"
   fi
   
   # Delete from linkedin_runs (uses auth_id directly)
   echo -e "${BLUE}  Deleting from linkedin_runs...${NC}"
-  local linkedin_count=$(wrangler d1 execute "$D1_DB_ID" \
+  local linkedin_count=$(wrangler_pinned d1 execute "$D1_DB_ID" \
     --command="SELECT COUNT(*) as count FROM linkedin_runs WHERE user_id = '${firebase_uid}';" 2>/dev/null | grep -oE '[0-9]+' | head -1 || echo "0")
   
   if [ "$linkedin_count" != "0" ]; then
-    wrangler d1 execute "$D1_DB_ID" \
+    wrangler_pinned d1 execute "$D1_DB_ID" \
       --command="DELETE FROM linkedin_runs WHERE user_id = '${firebase_uid}';" 2>/dev/null || true
     echo -e "${GREEN}  ✅ Deleted ${linkedin_count} linkedin_runs records${NC}"
   else
@@ -101,11 +104,11 @@ delete_d1_user_data() {
   
   # Delete from role_usage_log (uses auth_id directly)
   echo -e "${BLUE}  Deleting from role_usage_log...${NC}"
-  local role_usage_count=$(wrangler d1 execute "$D1_DB_ID" \
+  local role_usage_count=$(wrangler_pinned d1 execute "$D1_DB_ID" \
     --command="SELECT COUNT(*) as count FROM role_usage_log WHERE user_id = '${firebase_uid}';" 2>/dev/null | grep -oE '[0-9]+' | head -1 || echo "0")
   
   if [ "$role_usage_count" != "0" ]; then
-    wrangler d1 execute "$D1_DB_ID" \
+    wrangler_pinned d1 execute "$D1_DB_ID" \
       --command="DELETE FROM role_usage_log WHERE user_id = '${firebase_uid}';" 2>/dev/null || true
     echo -e "${GREEN}  ✅ Deleted ${role_usage_count} role_usage_log records${NC}"
   else
@@ -115,12 +118,12 @@ delete_d1_user_data() {
   # Also try deleting by email as a fallback
   if [ -n "$email" ]; then
     echo -e "${BLUE}  Checking for records by email...${NC}"
-    local email_user_id=$(wrangler d1 execute "$D1_DB_ID" \
+    local email_user_id=$(wrangler_pinned d1 execute "$D1_DB_ID" \
       --command="SELECT id FROM users WHERE email = '${email}';" 2>/dev/null | grep -oE '[0-9]+' | head -1 || echo "")
     
     if [ -n "$email_user_id" ] && [ "$email_user_id" != "$user_id" ]; then
       echo -e "${YELLOW}  ⚠️  Found additional user record by email (ID: ${email_user_id})${NC}"
-      wrangler d1 execute "$D1_DB_ID" \
+      wrangler_pinned d1 execute "$D1_DB_ID" \
         --command="DELETE FROM users WHERE id = ${email_user_id};" 2>/dev/null || true
       echo -e "${GREEN}  ✅ Deleted additional user record${NC}"
     fi
@@ -164,7 +167,7 @@ delete_kv_keys_for_uid() {
   
   local deleted=0
   for key in "${key_patterns[@]}"; do
-    if wrangler kv key delete "$key" --namespace-id="$KV_NAMESPACE_ID" --remote &> /dev/null; then
+    if wrangler_pinned kv key delete "$key" --namespace-id="$KV_NAMESPACE_ID" --remote &> /dev/null; then
       deleted=$((deleted + 1))
       echo -e "    ${GREEN}✅ Deleted: $key${NC}"
     fi
@@ -175,14 +178,14 @@ delete_kv_keys_for_uid() {
   local resume_deleted=0
   
   # List all keys in the namespace and filter for resume keys containing the UID
-  local all_keys=$(wrangler kv key list --namespace-id="$KV_NAMESPACE_ID" --remote 2>/dev/null | jq -r '.[].name // empty' || echo "")
+  local all_keys=$(wrangler_pinned kv key list --namespace-id="$KV_NAMESPACE_ID" --remote 2>/dev/null | jq -r '.[].name // empty' || echo "")
   
   if [ -n "$all_keys" ]; then
     while IFS= read -r key; do
       if [ -n "$key" ]; then
         # Delete resume keys that contain the UID
         if [[ "$key" == resume:* ]] && [[ "$key" == *"${firebase_uid}"* ]]; then
-          if wrangler kv key delete "$key" --namespace-id="$KV_NAMESPACE_ID" --remote &> /dev/null; then
+          if wrangler_pinned kv key delete "$key" --namespace-id="$KV_NAMESPACE_ID" --remote &> /dev/null; then
             resume_deleted=$((resume_deleted + 1))
             echo -e "    ${GREEN}✅ Deleted: $key${NC}"
           fi
