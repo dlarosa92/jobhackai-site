@@ -177,6 +177,8 @@
     <changefreq>monthly</changefreq>
     <priority>0.8</priority>
   </url>
+  <url><loc>https://jobhackai.io/blog/questions-to-ask-the-interviewer</loc></url>
+  <url><loc>https://jobhackai.io/blog/dumpster-rental-or-junk-removal-cincinnati-nky</loc></url>
 
   <url><loc>https://jobhackai.io/directory/mobile-detailing/zg-mobile-detailing</loc><changefreq>weekly</changefreq></url>
   <url><loc>https://jobhackai.io/directory/mobile-detailing/pearls-auto-recon</loc><changefreq>weekly</changefreq></url>
@@ -254,6 +256,4 @@
   <url><loc>https://jobhackai.io/directory/ev-charger-installation/velasco-electric</loc><changefreq>weekly</changefreq></url>
   <url><loc>https://jobhackai.io/directory/ev-charger-installation/veneman-electric</loc><changefreq>weekly</changefreq></url>
   <!-- DIRECTORY CATEGORIES END -->
-  <url><loc>https://jobhackai.io/blog/questions-to-ask-the-interviewer</loc></url>
-  <url><loc>https://jobhackai.io/blog/dumpster-rental-or-junk-removal-cincinnati-nky</loc></url>
 </urlset>
