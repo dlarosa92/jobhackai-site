@@ -1,6 +1,7 @@
 // Bulk release of API operation claims stranded before the client-disconnect
-// fix. Pure: builds the read-only preview, the guarded apply statement and the
-// receipt check. ../stale-api-claim-release.mjs does the reading and writing.
+// fix. Pure: builds the read-only preview, the guarded apply statement, the
+// receipt check and the production approval check.
+// ../stale-api-claim-release.mjs does the reading and writing.
 //
 // Eligible, and only eligible: kind 'account', purpose 'api', state 'active',
 // created at least MIN_AGE_HOURS earlier, on an account with no voice provider
@@ -51,4 +52,23 @@ export function receiptSql(batchRef) {
   return `SELECT COUNT(*) AS released, COUNT(DISTINCT auth_id) AS accounts,
     MIN(claim_created_at) AS oldest_claim, MAX(claim_created_at) AS newest_claim
   FROM account_operation_stale_releases WHERE batch_ref=${literal(batchRef)}`;
+}
+
+// One production approval covers the first apply and one rerun.
+export const APPROVAL_BATCHES = 2;
+
+/**
+ * Read only, before a production apply writes anything: the receipts already
+ * in its batch, and the batches already released under its approval. A
+ * production receipt's operator_ref holds exactly one '/approval:', followed by
+ * the approval, so comparing its end finds that approval and no other. Batches
+ * are counted from their receipts: a run that released nothing leaves none.
+ */
+export function approvalUseSql({ batchRef, approval }) {
+  if (!ref(batchRef) || !ref(approval)) throw Error('stale_release_reference_invalid');
+  const marker = literal(`/approval:${approval}`);
+  return `SELECT
+  (SELECT COUNT(*) FROM account_operation_stale_releases WHERE batch_ref=${literal(batchRef)}) AS batch_receipts,
+  (SELECT COUNT(DISTINCT batch_ref) FROM account_operation_stale_releases
+    WHERE substr(operator_ref, -length(${marker}))=${marker}) AS approval_batches`;
 }

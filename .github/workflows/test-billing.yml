@@ -20,6 +20,7 @@ on:
       - 'workers/voice-deadlines/**'
       - 'app/db/**'
       - 'app/scripts/**'
+      - 'docs/account-operation-reconciliation.md'
       - 'scripts/verify-billing-migrations.sh'
       - '.github/workflows/test-billing.yml'
   pull_request:
@@ -38,6 +39,7 @@ on:
       - 'workers/voice-deadlines/**'
       - 'app/db/**'
       - 'app/scripts/**'
+      - 'docs/account-operation-reconciliation.md'
       - 'scripts/verify-billing-migrations.sh'
       - '.github/workflows/test-billing.yml'
 
