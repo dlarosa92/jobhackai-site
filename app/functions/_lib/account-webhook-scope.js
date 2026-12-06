@@ -13,13 +13,14 @@ export async function withWebhookAccountScope(context, handler, { eventId }) {
   // the handler and left its billing claim active with no invocation left to
   // settle it. Hold from before any admission, so a claim committed while the
   // caller leaves is still settled, and release only once the claim is settled,
-  // or once the handler and its queued work are done when no claim was ever
-  // admitted (a refusal, a failed admission or a financial-only event). An
-  // isolate that is killed outright still leaves the claim active: never
-  // implicitly safe for deletion.
+  // or once the handler, its queued work and any admission it started are done
+  // when no claim was admitted (a refusal, a failed admission or a
+  // financial-only event). An isolate that is killed outright still leaves the
+  // claim active: never implicitly safe for deletion.
   let releaseHold;
   context.waitUntil(new Promise(resolve => { releaseHold = resolve; }));
   let claim = null, owner = null, allowed = false, closed = false, uncertain = false, finishing = null;
+  let admitting = null;
   const pending = [];
   const scope = {
     async admit(uid) {
@@ -29,18 +30,24 @@ export async function withWebhookAccountScope(context, handler, { eventId }) {
         return allowed;
       }
       owner = uid;
-      try {
-        claim = await admitAccountOperation(context.env, uid, 'billing', { webhookEventId: eventId });
-      } catch (error) {
-        if (error?.message === 'account_deletion_pending') return false;
-        throw error;
-      }
-      // Older deletions have a tombstone without a durable admission. Read
-      // D1 strictly, including for an existing users row; never fail open.
-      const deleted = await getDb(context.env).prepare('SELECT 1 FROM deleted_auth_ids WHERE auth_id = ?').bind(uid).first();
-      const cached = await context.env.JOBHACKAI_KV?.get(`deleted:${uid}`);
-      allowed = !deleted && !cached;
-      return allowed;
+      // Kept so that finish() waits for this admission even when the handler
+      // does not, or throws while it is still in flight: its claim could
+      // otherwise commit after the scope closed and stay active.
+      admitting = (async () => {
+        try {
+          claim = await admitAccountOperation(context.env, uid, 'billing', { webhookEventId: eventId });
+        } catch (error) {
+          if (error?.message === 'account_deletion_pending') return false;
+          throw error;
+        }
+        // Older deletions have a tombstone without a durable admission. Read
+        // D1 strictly, including for an existing users row; never fail open.
+        const deleted = await getDb(context.env).prepare('SELECT 1 FROM deleted_auth_ids WHERE auth_id = ?').bind(uid).first();
+        const cached = await context.env.JOBHACKAI_KV?.get(`deleted:${uid}`);
+        allowed = !deleted && !cached;
+        return allowed;
+      })();
+      return admitting;
     },
     background(task) {
       if (closed || typeof task !== 'function') throw new Error('webhook_account_scope_closed');
@@ -57,12 +64,15 @@ export async function withWebhookAccountScope(context, handler, { eventId }) {
   function finish() {
     finishing ??= (async () => {
       try {
-        // Background work may itself enqueue work. Drain until no registered
-        // task remains, without leaving a gap between the check and close.
-        let offset = 0;
-        while (offset < pending.length) {
+        // Background work may itself enqueue work or start the admission.
+        // Drain until no registered task and no admission remains unawaited,
+        // without leaving a gap between the check and close. An admission
+        // error is the handler's to answer, so it does not mark uncertainty.
+        let offset = 0, admission = null;
+        while (offset < pending.length || admission !== admitting) {
           const batch = pending.slice(offset);
           offset += batch.length;
+          if (admission !== admitting) batch.push((admission = admitting).catch(() => {}));
           if ((await Promise.allSettled(batch)).some(result => result.status === 'rejected')) uncertain = true;
         }
         closed = true;
