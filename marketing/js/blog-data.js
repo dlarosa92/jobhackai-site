@@ -13,13 +13,23 @@
 
 window.BLOG_POSTS = [
   {
+  "slug": "questions-to-ask-the-interviewer",
+  "title": "Good Questions to Ask in an Interview: How to Prepare Yours",
+  "category": "Interview Prep",
+  "author": "JobHackAI",
+  "excerpt": "Prepare questions for the end of an interview by what you still need to learn, who can answer, and what the conversation has already covered.",
+  "sourceCheckedAt": "2026-12-04",
+  "readTime": 7,
+  "featured": false
+},
+  {
   "slug": "dumpster-rental-or-junk-removal-cincinnati-nky",
-  "title": "Dumpster Rental or Junk Removal in Cincinnati and Northern Kentucky: How to Choose",
-  "excerpt": "Compare municipal pickup, a rented container and a full-service haul, including who does the lifting, how long a container can stay, and what to confirm before booking.",
-  "category": "Local Directory",
-  "date": "2026-11-28",
-  "readTime": 4,
+  "title": "Dumpster Rental or Junk Removal in Cincinnati and Northern Kentucky",
+  "category": "Local Services",
   "author": "JobHackAI Local",
+  "excerpt": "Compare a rented container, a full-service haul and municipal pickup using published local rules and a practical quote worksheet.",
+  "sourceCheckedAt": "2026-11-27",
+  "readTime": 4,
   "featured": false
 },
   {
@@ -36,7 +46,7 @@ window.BLOG_POSTS = [
     "slug": "compare-mobile-detailing-cincinnati-nky",
     "title": "Comparing mobile detailers in Cincinnati and Northern Kentucky",
     "excerpt": "A practical guide to comparing mobile detailing quotes in Cincinnati and Northern Kentucky: what packages include, how vehicle condition and on-site requirements change the price, and the questions to ask before you book.",
-    "category": "Local Directory",
+    "category": "Local Services",
     "date": "2026-09-22",
     "readTime": 3,
     "author": "JobHackAI Local",
