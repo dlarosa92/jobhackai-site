@@ -36,11 +36,13 @@ const COMMANDS = Object.freeze({
   served: { values: ['env', 'against-env', 'commit', 'site', 'allow', 'paths-from', 'concurrency', 'html'], flags: [] }
 });
 
-// Refs reach git as single argv entries (no shell). A leading dash, a range
-// or a reflog shorthand is refused so a ref can never become an option.
+// Refs reach git as single argv entries (no shell). A leading dash, a range,
+// and any brace form (a reflog entry such as HEAD@{1}, or a peel such as
+// main^{tree} that names no commit) are refused, so a ref can never become an
+// option. Ancestry suffixes such as HEAD~1 and HEAD^2 stay valid.
 export function assertRef(ref) {
-  if (typeof ref !== 'string' || ref.length > 200 || !/^[A-Za-z0-9][A-Za-z0-9._/@{}^~-]*$/.test(ref) ||
-      ref.includes('..') || ref.includes('@{')) throw parityError('release_parity_ref_invalid');
+  if (typeof ref !== 'string' || ref.length > 200 || !/^[A-Za-z0-9][A-Za-z0-9._/@^~-]*$/.test(ref) ||
+      ref.includes('..')) throw parityError('release_parity_ref_invalid');
   return ref;
 }
 
@@ -128,6 +130,8 @@ function git(args, { cwd = REPO_ROOT, input, buffer = false } = {}) {
   }
 }
 
+// A ref as this clone has it. The commit date is reported so that a stale
+// local ref (no recent `git fetch`) is visible in every report.
 export function resolveRef(ref, { cwd = REPO_ROOT } = {}) {
   assertRef(ref);
   const peel = suffix => {
@@ -137,16 +141,8 @@ export function resolveRef(ref, { cwd = REPO_ROOT } = {}) {
       throw parityError('release_parity_ref_unknown', { ref });
     }
   };
-  return { ref, commit: peel('commit'), tree: peel('tree') };
-}
-
-function refExists(ref, cwd) {
-  try {
-    resolveRef(ref, { cwd });
-    return true;
-  } catch {
-    return false;
-  }
+  const commit = peel('commit');
+  return { ref, commit, tree: peel('tree'), committedAt: git(['show', '-s', '--format=%cI', commit], { cwd }).trim() };
 }
 
 // Regular files of a commit (symbolic links and submodules are not served).
@@ -199,7 +195,8 @@ export async function runSchema(options, { query = d1Query } = {}) {
   for (const env of options.envs) models[env] = await readSchema(env, query, { pragmaFallback: options.pragmaFallback });
   const report = schemaReport({ envs: options.envs, models, allowlist: options.allowlist.parsed });
   return { command: report.command, ok: report.ok, mode: options.pragmaFallback ? 'pragma-fallback' : 'select',
-    allowlist: options.allowlist.info, environments: report.environments, counts: report.counts, pairs: report.pairs, notes: report.notes };
+    allowlist: options.allowlist.info, environments: report.environments, counts: report.counts, pairs: report.pairs,
+    violations: report.violations, notes: report.notes };
 }
 
 // The current page of a served environment, as observations of `files`.
@@ -216,14 +213,16 @@ export function servedFilesAt(ref, site, { cwd = REPO_ROOT } = {}) {
   const configObject = objectByPath.get(BUILD_CONFIG_FILES[site]);
   if (!configObject) throw parityError('release_parity_build_config_unrecognized', { file: BUILD_CONFIG_FILES[site] });
   const config = siteBuildConfig(site, readBlobs([configObject], { cwd }).get(configObject).toString('utf8'));
-  return { commit: resolved.commit, objectByPath, files: servedFilesForTree([...objectByPath.keys()], site, config) };
+  return { commit: resolved.commit, committedAt: resolved.committedAt, objectByPath,
+    files: servedFilesForTree([...objectByPath.keys()], site, config) };
 }
 
 // Files a site serves at `commit`, with their expected observations.
 export function expectedFilesAtCommit({ commit, site, cwd = REPO_ROOT }) {
-  const { commit: resolved, objectByPath, files } = servedFilesAt(commit, site, { cwd });
+  const { commit: resolved, committedAt, objectByPath, files } = servedFilesAt(commit, site, { cwd });
   const blobs = readBlobs(files.map(file => objectByPath.get(file.path)), { cwd });
-  return { commit: resolved, files, expected: files.map(file => expectedObservation(file, blobs.get(objectByPath.get(file.path)))) };
+  return { commit: resolved, committedAt, files,
+    expected: files.map(file => expectedObservation(file, blobs.get(objectByPath.get(file.path)))) };
 }
 
 export async function runServed(options, { cwd = REPO_ROOT, fetchImpl, sleep, token } = {}) {
@@ -234,12 +233,14 @@ export async function runServed(options, { cwd = REPO_ROOT, fetchImpl, sleep, to
     allowlist: options.allowlist.info, sites: {}, counts: {} };
   let refs = null;
   if (options.againstEnv) {
-    // Check the union of the files served at every relevant ref, so a file
-    // that only one side's branch has is still fetched from both environments.
-    const requested = options.pathsFrom ?? ['HEAD', ...envs.map(env => `origin/${ENV_BRANCHES[env]}`)];
-    refs = (options.pathsFrom ? requested : requested.filter(ref => refExists(ref, cwd))).map(ref => resolveRef(ref, { cwd }));
+    // The union of the files that the branches of both environments serve
+    // (or the refs of --paths-from), so a file that only one side's branch
+    // has is still requested from both. Every ref must exist in this clone:
+    // a missing one would silently shrink the file set. The operator's own
+    // branch is not part of it: environments serve only their branches.
+    refs = (options.pathsFrom ?? envs.map(env => `origin/${ENV_BRANCHES[env]}`)).map(ref => resolveRef(ref, { cwd }));
     report.against = { env: options.againstEnv };
-    report.pathsFrom = refs.map(({ ref, commit }) => ({ ref, commit }));
+    report.pathsFrom = refs.map(({ ref, commit, committedAt }) => ({ ref, commit, committedAt }));
   }
   for (const site of sites) {
     let files, left, right;
@@ -253,7 +254,7 @@ export async function runServed(options, { cwd = REPO_ROOT, fetchImpl, sleep, to
       right = await servedSnapshot({ env: options.againstEnv, site, files, ...fetchOptions });
     } else {
       const expected = expectedFilesAtCommit({ commit: options.commit, site, cwd });
-      report.against = { commit: expected.commit, ref: options.commit };
+      report.against = { commit: expected.commit, ref: options.commit, committedAt: expected.committedAt };
       files = expected.files;
       left = await servedSnapshot({ env: options.env, site, files, ...fetchOptions });
       right = expected.expected;
@@ -264,7 +265,7 @@ export async function runServed(options, { cwd = REPO_ROOT, fetchImpl, sleep, to
     if (options.againstEnv) origins[options.againstEnv] = SITE_ORIGINS[site][options.againstEnv];
     report.sites[site] = { origins, ok: compared.ok, counts: compared.counts, differences: compared.differences,
       htmlContentReported: compared.htmlContent, allowed: compared.allowed, errors: compared.errors,
-      absentBoth: compared.absentBoth, normalized: compared.normalized };
+      normalized: compared.normalized };
     report.ok &&= compared.ok;
     for (const [name, value] of Object.entries(compared.counts)) report.counts[name] = (report.counts[name] || 0) + value;
   }
