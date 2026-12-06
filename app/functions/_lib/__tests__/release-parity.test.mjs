@@ -1055,6 +1055,47 @@ test('a served comparison never passes on files that neither environment served'
   assert.deepEqual(down.calls.map(call => isCanary(call.url)), [true, true, true]);
 });
 
+test('only a redirect status with a Location is a redirect, and the redirect keeps its fragment', async () => {
+  const origin = SITE_ORIGINS.app.qa;
+  const urls = ['/not-modified', '/no-location', '/fragment', '/elsewhere', '/plain'];
+  const files = urls.map(url => ({ site: 'app', path: url.slice(1) + '.css', url, html: false }));
+  const answers = new Map(Object.entries({
+    '/not-modified': () => respond(304),
+    '/no-location': () => respond(302),
+    '/fragment': url => respond(301, '', { location: `${origin}/login?${url.searchParams}#signup` }),
+    '/elsewhere': () => respond(308, '', { location: 'https://example.test/next?a=1#top' }),
+    '/plain': () => respond(307, '', { location: '/plain/' })
+  }));
+  const observed = await hashServedFiles({ origin, files, fetchImpl: fakeFetch({ [origin]: answers }).fetchImpl, sleep: noWait });
+  assert.deepEqual(observed.map(item => [item.url, item.status, item.location ?? null]), [['/not-modified', 304, null],
+    ['/no-location', 302, null], ['/fragment', 301, '/login#signup'], ['/elsewhere', 308, 'https://example.test/next?a=1#top'],
+    ['/plain', 307, '/plain/']]);
+
+  const compare = (subset, left, right) => compareServed({ files: subset, left, right, leftLabel: 'qa', rightLabel: 'prod',
+    allowlist: defaultAllowlist(), envs: ['qa', 'prod'] });
+  // A 304 or a 3xx without a Location serves nothing, even when both sides answer it alike.
+  const same = compare(files, observed, observed);
+  assert.deepEqual([same.ok, same.counts.identical, same.errors.map(item => `${item.kind} ${item.url}`)],
+    [false, 3, ['unserved /not-modified', 'unserved /no-location']]);
+  // Against a page that is served, it is a status difference.
+  const page = { status: 200, sha256: 'a' };
+  const oneSide = compare(files.slice(0, 2), observed.slice(0, 2), [page, page]);
+  assert.deepEqual(oneSide.differences.map(item => `${item.kind} ${item.url}`), ['status /not-modified', 'status /no-location']);
+  // Redirects to the same path with another fragment differ.
+  const elsewhere = observed.slice(2).map(item => (item.url === '/fragment' ? { ...item, location: '/login#pricing' } : item));
+  const moved = compare(files.slice(2), observed.slice(2), elsewhere);
+  assert.deepEqual([moved.ok, moved.differences.map(item => [item.kind, item.url, item.qa.location, item.prod.location])],
+    [false, [['redirect', '/fragment', '/login#signup', '/login#pricing']]]);
+
+  // A canary answered with a 304, or with a 3xx without a Location, refuses the origin before any file.
+  for (const answer of [() => respond(304), () => respond(302), () => respond(301, '', { location: '' })]) {
+    const refusing = fakeFetch({ [origin]: everything(answer) });
+    await assert.rejects(hashServedFiles({ origin, files, fetchImpl: refusing.fetchImpl, sleep: noWait }),
+      error => error.message === 'release_parity_origin_refused' && error.detail.origin === origin);
+    assert.deepEqual(refusing.calls.map(call => isCanary(call.url)), [true]);
+  }
+});
+
 test('served hashing retries transient failures with backoff and bounds concurrency', async () => {
   const files = ['a.css', 'b.css', 'c.css', 'd.css', 'e.css', 'flaky.css', 'down.css', 'page.html']
     .map(path => ({ site: 'app', path, url: urlPathFor(path), html: path.endsWith('.html') }));

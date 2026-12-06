@@ -847,14 +847,19 @@ export const CACHE_BUST_PARAMETER = 'parity';
 // The canary: a path that no deployment has, requested first from every
 // origin to learn how that origin answers a file it does not have.
 export const CANARY_PATH_PREFIX = '/release-parity-absent-';
-const isRedirect = status => status >= 300 && status < 400;
+// A redirect is one of these statuses with a Location to follow. A 304, or
+// any 3xx without a Location, sends no content and no target, so it serves
+// nothing; it counts as an unexpected status and fails closed.
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+const isRedirect = observation => REDIRECT_STATUSES.has(observation.status) && Boolean(observation.location);
 
 function sameOriginLocation(location, origin) {
   if (!location) return null;
   try {
     const url = new URL(location, origin);
     url.searchParams.delete(CACHE_BUST_PARAMETER);
-    return url.origin === new URL(origin).origin ? url.pathname + url.search : url.href;
+    // The fragment is kept: a redirect to /login#signup is not one to /login.
+    return url.origin === new URL(origin).origin ? url.pathname + url.search + url.hash : url.href;
   } catch {
     return location;
   }
@@ -902,7 +907,10 @@ export async function hashServedFiles({ origin, files, fetchImpl = globalThis.fe
         const result = { path: file.path, url: file.url, status: response.status, contentType, attempts: attempt + 1 };
         // A challenge page is Cloudflare questioning the client, not the site.
         if (/^challenge$/i.test(response.headers.get('cf-mitigated') || '')) return { ...result, error: 'challenged' };
-        if (isRedirect(response.status)) result.location = sameOriginLocation(response.headers.get('location'), origin);
+        if (REDIRECT_STATUSES.has(response.status)) {
+          const location = sameOriginLocation(response.headers.get('location'), origin);
+          if (location) result.location = location;
+        }
         if (response.status === 200) {
           result.sha256 = sha256(body);
           // A missing asset answered by an HTML fallback page is not the asset.
@@ -925,12 +933,12 @@ export async function hashServedFiles({ origin, files, fetchImpl = globalThis.fe
   if (canary.error && canary.error !== 'challenged') {
     throw parityError('release_parity_origin_unreachable', { origin, cause: canary.cause ?? canary.error });
   }
-  if (canary.error || (![200, 404, 410].includes(canary.status) && !isRedirect(canary.status))) {
+  if (canary.error || (![200, 404, 410].includes(canary.status) && !isRedirect(canary))) {
     throw parityError('release_parity_origin_refused', { origin, status: canary.status, ...(canary.error ? { cause: canary.error } : {}) });
   }
   const isFallback = (file, result) => {
     if (file.url === '/' || result.status !== canary.status) return false;
-    if (isRedirect(canary.status)) return result.location === canary.location;
+    if (isRedirect(canary)) return result.location === canary.location;
     return canary.status === 200 && (result.sha256 === canary.sha256 || (file.html && result.htmlSha256 === canary.htmlSha256));
   };
   const results = new Array(files.length);
@@ -964,7 +972,7 @@ export function expectedObservation(file, content) {
 function outcome(observation) {
   if (!observation || observation.error) return 'error';
   if (observation.status === 404 || observation.status === 410 || observation.fallback) return 'missing';
-  if (isRedirect(observation.status)) return 'redirect';
+  if (isRedirect(observation)) return 'redirect';
   if (observation.status === 200) return 'ok';
   return 'status';
 }

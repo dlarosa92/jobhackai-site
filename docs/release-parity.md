@@ -83,7 +83,7 @@ Any other build configuration, including a postbuild step of any other form, sto
 
 With `--against-env`, the file set is the union of the files that the branches of both environments serve (`origin/develop` and `origin/main` for QA against production), or of the refs given in `--paths-from`. Every ref must exist. The operator's own branch is not part of it, since no environment serves it. A file that only one branch has is still requested from both environments.
 
-A file counts as identical only when an environment actually served it. When neither did, because it is missing on both sides or both answer it with another status than 200 or a redirect (a 403 from a firewall, say), nothing was compared: the file is an error of kind `unserved` and the run exits 2, unless an allowlist entry covers that path (the dev only intake page, fetched from QA and production, for example).
+A file counts as identical only when an environment actually served it. When neither did, because it is missing on both sides or both answer it with another status than 200 or a redirect (a 403 from a firewall, say), nothing was compared: the file is an error of kind `unserved` and the run exits 2, unless an allowlist entry covers that path. The checked in allowlist declares no such page.
 
 ### Requests
 
@@ -95,7 +95,7 @@ Then one GET per file and environment, with a random `parity` query parameter pl
 
 * Assets (anything that is not `.html`): SHA-256 of the exact bytes.
 * Pages: SHA-256 of the normalized text, computed the same way for both sides. `htmlRawIdentical` counts the pages whose raw bytes matched as well.
-* Redirects compare status and location (a same origin location without the `parity` parameter).
+* Redirects compare status and location (a same origin location without the `parity` parameter, its fragment kept). A redirect is a 301, 302, 303, 307 or 308 answer with a `Location` header. A 304, or any 3xx without a `Location`, serves nothing: it is a `status` difference against a served file and `unserved` when both sides answer that way. A canary answered that way refuses the origin.
 * Missing: 404, 410, an asset answered with an HTML page, and any answer equal to the origin's answer to the canary (marked `fallback`). The app hosts answer a missing path with 404. The marketing hosts, which have no `404.html`, answer it with their home page and status 200; such an answer equals the canary's and so counts as missing, except at `/`, where the home page is the file itself.
 
 Difference kinds are `missing`, `redirect`, `status` and `content`; errors are of kind `request` (fetching failed) or `unserved`. `--html=report` lists page content changes under `htmlContentReported` without failing on them; the default, `strict`, fails on them.
