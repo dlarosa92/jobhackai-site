@@ -148,8 +148,13 @@ test('identical environments exit 0, and a narrower run compares only the reques
   assert.equal(report.ok, true);
   assert.deepEqual(Object.keys(report.environments), ['qa', 'prod']);
   assert.deepEqual(report.pairs, [{ pair: 'qa:prod', identical: true, differences: [], allowed: [] }]);
-  // The dev only entries cannot apply to a qa and prod run, so they are not unused notes.
+  // The checked in allowlist declares no schema entry, so there is nothing to note.
   assert.deepEqual(report.notes, []);
+  // A dev only entry cannot apply to a qa and prod run: it is neither a
+  // violation nor an unused note there.
+  const models = { qa: await readSchema('qa', queryOf(database(t, ...script))), prod: await readSchema('prod', queryOf(database(t, ...script))) };
+  const narrow = schemaReport({ envs: ['qa', 'prod'], models, allowlist: parseAllowlist(DEV_ONLY_INTAKE) });
+  assert.deepEqual([narrow.ok, narrow.violations, narrow.notes], [true, [], []]);
 });
 
 // One table written two ways that SQLite treats as the same definition, and a
@@ -361,7 +366,10 @@ test('a dev only object outside dev is a violation, even when every environment 
   assert.deepEqual(describeDifferences(report.pairs[1].differences), ['missing index directory_requests_abuse in qa',
     'missing index directory_requests_category_created in qa', 'missing index directory_requests_notifications in qa',
     'missing table directory_requests in qa']);
-  assert.equal(report.pairs[2].allowed.length, 4);
+  assert.deepEqual([report.pairs[2].pair, describeDifferences(report.pairs[2].allowed)], ['dev:prod', [
+    'missing index directory_requests_abuse in dev', 'missing index directory_requests_category_created in dev',
+    'missing index directory_requests_notifications in dev', 'missing table directory_requests in dev']]);
+  assert.deepEqual([...new Set(report.pairs[2].allowed.map(item => `${item.presentIn}>${item.missingIn}`))], ['dev>prod']);
   const violations = result => result.violations.map(item => `${item.violation} ${item.type} ${item.name} ${item.presentIn}`).sort();
   const intakeObjects = ['index directory_requests_abuse', 'index directory_requests_category_created',
     'index directory_requests_notifications', 'table directory_requests'];
@@ -425,8 +433,10 @@ test('SQL normalization drops formatting only', () => {
 test('the allowlist is explicit: every entry has a reason and nothing else is implied', () => {
   const parsed = defaultAllowlist();
   // No content or schema exception is declared. The directory request intake
-  // is live in every environment (its code is the same on dev0, develop and
-  // main, and its table is in all three databases), so it is compared.
+  // is live in every environment (its API, admin endpoint, their app test and
+  // migrations 030 and 031 are the same on dev0, develop and main, and its
+  // table is in all three databases), so it is compared. Its Get listed page
+  // and form still differ between develop and main; B10 back ports main's.
   assert.deepEqual([parsed.content, parsed.schema], [[], []]);
   assert.deepEqual(parsed.served.map(entry => `${entry.glob} ${entry.envs ? entry.envs.join(',') : 'all'}`),
     ['pricing-a.html all', 'voice-connection-check.html prod', 'voice-coaching-check.html prod', 'text-model-check.html prod']);
