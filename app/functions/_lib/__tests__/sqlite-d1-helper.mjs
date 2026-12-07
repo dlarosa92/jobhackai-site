@@ -9,6 +9,10 @@ const runner = `import json, sqlite3, sys
 request = json.load(sys.stdin)
 db = sqlite3.connect(sys.argv[1])
 db.row_factory = sqlite3.Row
+# D1 rejects LIKE and GLOB patterns longer than 50 characters with "LIKE or
+# GLOB pattern too complex"; SQLite's own default is 50000. Apply D1's limit
+# so a pattern D1 refuses fails here too.
+db.setlimit(sqlite3.SQLITE_LIMIT_LIKE_PATTERN_LENGTH, 50)
 db.execute('PRAGMA foreign_keys=ON')
 try:
   if 'script' in request:

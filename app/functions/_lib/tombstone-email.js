@@ -4,8 +4,15 @@
 // output of these functions, or the rows they read.
 
 export const TOMBSTONE_EMAIL_PREFIX='sha256:';
-// Case sensitive SQLite GLOB that matches exactly one stored hash.
-export const TOMBSTONE_EMAIL_HASH_GLOB=TOMBSTONE_EMAIL_PREFIX+'[0-9a-f]'.repeat(64);
+/** SQL that is true exactly when `column` holds one stored hash: the prefix,
+ * 64 lowercase hex digits, nothing else. D1 rejects any LIKE or GLOB pattern
+ * longer than 50 characters ("LIKE or GLOB pattern too complex"), so the
+ * shape is checked with short case sensitive patterns and a length instead of
+ * one pattern per digit. `column` must be a trusted identifier, never input. */
+export function tombstoneEmailHashSql(column) {
+  if(!/^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)?$/.test(column))throw new Error('tombstone_column_invalid');
+  return `(${column} GLOB 'sha256:*' AND length(${column})=71 AND substr(${column},8) NOT GLOB '*[^0-9a-f]*')`;
+}
 // Rows converted per run. Each row costs one D1 UPDATE, so this bound keeps
 // a scheduled run with a conversion backlog to a small number of queries.
 export const TOMBSTONE_CONVERSION_BATCH=20;
@@ -26,7 +33,7 @@ export function isTombstoneEmailHash(value) {
   return typeof value==='string' && /^sha256:[0-9a-f]{64}$/.test(value);
 }
 
-const unconverted='email IS NOT NULL AND NOT (email GLOB ?)';
+const unconverted=`email IS NOT NULL AND NOT ${tombstoneEmailHashSql('email')}`;
 
 /** Converts tombstones written before hashing, at most `limit` rows per call.
  * D1 has no SQL hash function, so each row is hashed here and written back
@@ -41,7 +48,7 @@ export async function convertTombstoneEmails(db,{limit=TOMBSTONE_CONVERSION_BATC
   if(!Number.isSafeInteger(limit) || limit<1 || limit>TOMBSTONE_CONVERSION_BATCH)throw new Error('tombstone_conversion_limit_invalid');
   const result={converted:0,skipped:0,failed:0,remaining:0};
   const rows=await db.prepare(`SELECT auth_id,email FROM deleted_auth_ids WHERE ${unconverted} ORDER BY auth_id LIMIT ?`)
-    .bind(TOMBSTONE_EMAIL_HASH_GLOB,limit).all();
+    .bind(limit).all();
   for(const row of rows.results) {
     try {
       // An empty or blank value is not an address; it is cleared, not hashed.
@@ -56,7 +63,7 @@ export async function convertTombstoneEmails(db,{limit=TOMBSTONE_CONVERSION_BATC
   // remaining rows as unknown and counts one failure.
   try {
     result.remaining=await db.prepare(`SELECT COUNT(*) AS n FROM deleted_auth_ids WHERE ${unconverted}`)
-      .bind(TOMBSTONE_EMAIL_HASH_GLOB).first('n');
+      .first('n');
   } catch (_) { result.remaining=null;result.failed++; }
   return result;
 }
