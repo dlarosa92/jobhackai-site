@@ -5,6 +5,7 @@ One welcome email per account in each environment's database, once its address i
 * Email and password signups: after the verification link is applied. The action page (`js/auth-action.js`) refreshes the Firebase ID token before it leaves, as `js/verify-email.js` already did, so the next API request carries the verified address.
 * Google and LinkedIn signups: at the first authenticated API request.
 * Never to an account that existed before migration 037, and at most once per account in each environment's database. Dev and QA share one Firebase project, so an account used on both could get one from each; the operator rule below prevents that.
+* Never to an account being deleted, including a deletion requested while the send is being prepared.
 
 Checkout no longer sends a welcome email of its own.
 
@@ -14,21 +15,22 @@ The API middleware (`app/functions/api/_middleware.js`) reads `users.welcome_ema
 
 1. claims the marker with one atomic `UPDATE ... RETURNING`: still NULL, the record's address equal to the token's verified address, no deletion tombstone and no deletion in progress. Only the request that claims it goes on;
 2. reads the account's creation time from Firebase. An account created before the cutoff that migration 037 recorded is marked `existing` and gets nothing;
-3. sends through Resend with `Idempotency-Key: welcome/<Firebase project id>/<SHA-256 of the UID, lowercase hex>` and a 10 second timeout. The project id is `FIREBASE_PROJECT_ID`, the binding the middleware verifies tokens against; the key never carries the UID, the address or `users.id`.
+3. right before the send, runs one more guarded `UPDATE ... RETURNING` that asserts this attempt still holds its own claim and that there is still no deletion tombstone and no deletion in progress. The lookup can take seconds, and a deletion requested meanwhile leaves no row: nothing is sent, the claim is kept (never released) and the line logs `withdrawn`. A database error there also sends nothing and keeps the claim, and logs `recheck_failed`;
+4. sends through Resend with `Idempotency-Key: welcome/<Firebase project id>/<SHA-256 of the UID, lowercase hex>` and a 10 second timeout. The project id is `FIREBASE_PROJECT_ID`, the binding the middleware verifies tokens against; the key never carries the UID, the address or `users.id`.
 
 A token qualifies when `email_verified` is `true`. A LinkedIn sign in (`oidc.linkedin.com`) whose token carries no `email_verified` claim also qualifies; a claim that is present always decides.
 
 | `welcome_email_sent_at` | Meaning |
 | --- | --- |
 | NULL | due |
-| a timestamp | claimed for a send; kept once Resend accepted it and whenever the outcome is unknown, because a missing welcome is better than a second one |
+| a timestamp | claimed for a send; kept once Resend accepted it, whenever the outcome is unknown, and when the check right before the send stopped it, because a missing welcome is better than a second one |
 | `rejected` | Resend rejected the request (400 or 422); never retried |
 | `existing` | the Firebase account predates the cutoff |
 | `backfill-037` | the record existed when migration 037 ran |
 
 A refused API key (401 or 403) or an unreachable Firebase releases the claim back to NULL, and that isolate stops sending for ten minutes; the lookup logs `lookup_failed` with `"reason":"unavailable"`. A Firebase answer that cannot be used, such as an account without a valid creation time (missing, null, or not whole epoch milliseconds), is handled the same way but logs `"reason":"invalid_response"`, so it can never make an existing account look new and the log tells it from an outage. A Firebase lookup that finds no account also releases it, without the pause, and logs `"reason":"not_found"`.
 
-Logs: one `[WELCOME-EMAIL]` line per attempt with the outcome only, never an address, UID, key or provider response. Outcomes: `sent`, `not_claimed`, `existing`, `rejected`, `refused`, `ambiguous`, `lookup_failed`, `schema_outdated`, `config_invalid`, `unavailable`, `invalid_request`, `failed`. `config_invalid` carries `"reason":"project_id_missing"` when `FIREBASE_PROJECT_ID` is missing or blank. `schema_outdated`, `config_invalid` and `unavailable` are logged once per isolate for each reason.
+Logs: one `[WELCOME-EMAIL]` line per attempt with the outcome only, never an address, UID, key or provider response. Outcomes: `sent`, `not_claimed`, `existing`, `withdrawn`, `recheck_failed`, `rejected`, `refused`, `ambiguous`, `lookup_failed`, `schema_outdated`, `config_invalid`, `unavailable`, `invalid_request`, `failed`. `config_invalid` carries `"reason":"project_id_missing"` when `FIREBASE_PROJECT_ID` is missing or blank. `schema_outdated`, `config_invalid` and `unavailable` are logged once per isolate for each reason.
 
 ## Rollout, each step with the owner's approval
 

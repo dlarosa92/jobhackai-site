@@ -21,6 +21,11 @@
 // lookup releases the claim, and neither sent anything. Every ambiguous
 // delivery keeps it: a missing welcome is better than a second.
 //
+// Never to an account being deleted. The claim refuses one, and right before
+// the send a second statement asserts again that this attempt still holds its
+// claim and that no deletion exists, so a deletion requested during the
+// Firebase lookup sends nothing. That statement failing sends nothing either.
+//
 // Not across environments. Dev and QA serve one Firebase project
 // (js/firebase-config.js) but keep separate D1 databases, so the marker is per
 // environment: an account used on both would get one welcome from each while
@@ -66,6 +71,14 @@ const CLAIM = `UPDATE users SET welcome_email_sent_at = ?
     AND NOT EXISTS (SELECT 1 FROM deleted_auth_ids WHERE auth_id = ?)
     AND NOT EXISTS (SELECT 1 FROM account_deletion_admissions WHERE auth_id = ?)
   RETURNING id, email`;
+// Right before the send: this attempt's own claim still stands, and no
+// deletion was requested since it was taken. It writes back the value it
+// checks, so it changes nothing.
+const RECHECK = `UPDATE users SET welcome_email_sent_at = ?
+  WHERE id = ? AND welcome_email_sent_at = ?
+    AND NOT EXISTS (SELECT 1 FROM deleted_auth_ids WHERE auth_id = ?)
+    AND NOT EXISTS (SELECT 1 FROM account_deletion_admissions WHERE auth_id = ?)
+  RETURNING id`;
 
 // Isolate state, never account state: the outcomes already logged once, and
 // a pause after Resend refused the key or Firebase could not be reached, so a
@@ -137,14 +150,14 @@ async function welcomeIdempotencyKey(projectId, uid) {
 }
 
 function report(result) {
-  if (result.outcome === 'paused') return;
+  if (result.outcome === 'paused' || result.outcome === 'disabled') return;
   if (LOGGED_ONCE.has(result.outcome)) {
     const kind = `${result.outcome}/${result.reason ?? ''}`;
     if (logged.has(kind)) return;
     logged.add(kind);
   }
   const line = JSON.stringify(result);
-  if (['sent', 'not_claimed', 'existing'].includes(result.outcome)) console.log('[WELCOME-EMAIL]', line);
+  if (['sent', 'not_claimed', 'existing', 'withdrawn'].includes(result.outcome)) console.log('[WELCOME-EMAIL]', line);
   else console.warn('[WELCOME-EMAIL]', line);
 }
 
@@ -180,7 +193,8 @@ export function queueWelcomeEmail(context, { uid, payload, state } = {}) {
 
 /**
  * Claims the account's marker and sends the welcome email to the verified
- * address. Resolves with the outcome name and never rejects.
+ * address. Resolves with the outcome name and never rejects. Checks the kill
+ * switch itself: with it off, nothing is read, claimed or sent.
  */
 export async function sendWelcomeEmail(env, { uid, email } = {}) {
   let result;
@@ -195,6 +209,7 @@ export async function sendWelcomeEmail(env, { uid, email } = {}) {
 }
 
 async function claimAndSend(env, uid, email) {
+  if (!welcomeEmailEnabled(env)) return { outcome: 'disabled' };
   const { config, invalid } = welcomeEmailConfig(env);
   if (invalid) return invalid;
   if (Date.now() < pausedUntil) return { outcome: 'paused' };
@@ -235,11 +250,21 @@ async function claimAndSend(env, uid, email) {
     return { outcome: 'lookup_failed', reason: 'not_found', marker: await settleClaim(db, id, claimedAt, null) };
   }
   if (createdAt < cutoff) return { outcome: 'existing', marker: await settleClaim(db, id, claimedAt, 'existing') };
-  return deliver(db, config, { id, to, claimedAt, idempotencyKey });
+  return deliver(db, config, { id, uid, to, claimedAt, idempotencyKey });
 }
 
-async function deliver(db, config, { id, to, claimedAt, idempotencyKey }) {
+async function deliver(db, config, { id, uid, to, claimedAt, idempotencyKey }) {
   const { subject, html } = welcomeEmail(to.split('@')[0], config.origin);
+  // The Firebase lookup can take seconds, and a deletion requested meanwhile
+  // must still win. No row: the claim is no longer this attempt's, or a
+  // deletion exists. A database error: nothing proves it is safe. Either way
+  // nothing is sent and the claim stays, so no later attempt sends either.
+  try {
+    const { results } = await db.prepare(RECHECK).bind(claimedAt, id, claimedAt, uid, uid).all();
+    if (!Array.isArray(results) || results.length !== 1) return { outcome: 'withdrawn' };
+  } catch (_) {
+    return { outcome: 'recheck_failed' };
+  }
   let response;
   try {
     response = await fetch(RESEND_API_URL, {
