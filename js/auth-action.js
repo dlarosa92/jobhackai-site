@@ -12,7 +12,7 @@ import {
   confirmPasswordReset 
 } from "https://www.gstatic.com/firebasejs/12.1.0/firebase-auth.js";
 import { firebaseConfig } from "/js/firebase-config.js";
-import authManager from "/js/firebase-auth.js";
+import authManager from "/js/firebase-auth.js?v=20261207-3";
 import { createVerificationToolReturn } from "/js/auth-tool-return.js";
 const toolReturn = createVerificationToolReturn(window.location);
 

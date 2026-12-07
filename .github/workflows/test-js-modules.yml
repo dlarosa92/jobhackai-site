@@ -1,22 +1,36 @@
 name: Browser module imports
 
-# The site serves js/*.js as written, with no bundler. This checks that every
-# name a module imports from a sibling file is exported there.
+# The site serves its scripts as written, with no bundler, and browsers keep
+# them for hours. This checks that every name a module imports from a sibling
+# file is exported there, and that a browser still holding scripts from the
+# commit before can run this one (app/scripts/js-module-compat.mjs).
 on:
   push:
     branches: [main, dev0, develop]
     paths:
-      - "js/*.js"
-      - "marketing/js/*.js"
+      - "js/**"
+      - "marketing/**/*.js"
+      - "marketing/scripts/build.mjs"
+      - "**/*.html"
+      - "app/package.json"
+      - "app/scripts/js-module-compat.mjs"
+      - "app/scripts/release-parity.mjs"
       - "app/scripts/lib/js-module-graph.mjs"
+      - "app/scripts/lib/release-parity-core.mjs"
       - "app/functions/_lib/__tests__/js-module-graph.test.mjs"
       - ".github/workflows/test-js-modules.yml"
   pull_request:
     branches: [main, dev0, develop]
     paths:
-      - "js/*.js"
-      - "marketing/js/*.js"
+      - "js/**"
+      - "marketing/**/*.js"
+      - "marketing/scripts/build.mjs"
+      - "**/*.html"
+      - "app/package.json"
+      - "app/scripts/js-module-compat.mjs"
+      - "app/scripts/release-parity.mjs"
       - "app/scripts/lib/js-module-graph.mjs"
+      - "app/scripts/lib/release-parity-core.mjs"
       - "app/functions/_lib/__tests__/js-module-graph.test.mjs"
       - ".github/workflows/test-js-modules.yml"
 
@@ -28,7 +42,17 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          # The commit and its first parent: for a pull request, the merge
+          # result and the branch it goes into.
+          fetch-depth: 2
       - uses: actions/setup-node@v4
         with:
           node-version: 20
       - run: node --test app/functions/_lib/__tests__/js-module-graph.test.mjs
+      - name: A browser holding the previous scripts can run this commit
+        run: node app/scripts/js-module-compat.mjs --against=HEAD^1
+      # Into production, no changed script may keep an address production used.
+      - name: No changed script keeps a production address
+        if: github.event_name == 'pull_request' && github.base_ref == 'main'
+        run: node app/scripts/js-module-compat.mjs --against=HEAD^1 --strict

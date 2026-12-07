@@ -6,7 +6,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <style>html.auth-pending{visibility:hidden}</style>
   <script src="js/redirect-tracer.js?v=1"></script>
-  <script src="js/static-auth-guard.js?v=20260125-1"></script>
+  <script src="js/static-auth-guard.js?v=20261207-1"></script>
   <title>JobHackAI</title>
   <link rel="icon" type="image/png" sizes="128x128" href="assets/jobhackai_icon_Favicon_128.png">
   <link rel="apple-touch-icon" sizes="180x180" href="assets/jobhackai_apple_touch_icon_180.png">
@@ -21,7 +21,7 @@
   <script src="js/components/usage-indicator.js"></script>
   <script src="js/plan-cache.js"></script>
   <script type="module">
-    import authManager, { AUTH_PENDING } from './js/firebase-auth.js?v=20261207-2';
+    import authManager, { AUTH_PENDING } from './js/firebase-auth.js?v=20261207-3';
     document.documentElement.classList.add('auth-pending');
     const ensurePendingIndicator = () => {
       let el = document.getElementById('auth-pending-indicator');
@@ -804,7 +804,7 @@
     </div>
   </footer>
   <script src="js/free-account-manager.js"></script>
-  <script src="js/universal-logout.js?v=20260208-1"></script>
+  <script src="js/universal-logout.js?v=20261207-1"></script>
   <!-- Inactivity tracker - auto-logout after 30 minutes of inactivity -->
   <script src="js/inactivity-tracker.js?v=20250115-1"></script>
   
@@ -3573,9 +3573,9 @@
     }
   </script>
   <!-- Load Firebase auth for token retrieval -->
-  <script type="module" src="js/firebase-auth.js?v=20261207-2"></script>
+  <script type="module" src="js/firebase-auth.js?v=20261207-3"></script>
   <!-- Load navigation system -->
-  <script src="js/navigation.js?v=20261031-directory-nav-1"></script>
+  <script src="js/navigation.js?v=20261207-1"></script>
   <script src="js/stripe-integration.js?v=20260930-tracking-1"></script>
   <script>
     // DO NOT call initializeNavigation synchronously on dashboard
@@ -3596,7 +3596,7 @@
   <script src="js/welcome-popup.js" type="module"></script>
   <script src="js/main.js" type="module"></script>
   <script type="module">
-    import authManager from './js/firebase-auth.js?v=20261207-2';
+    import authManager from './js/firebase-auth.js?v=20261207-3';
 
     (async () => {
       console.log('📋 dashboard guard v3 running');
