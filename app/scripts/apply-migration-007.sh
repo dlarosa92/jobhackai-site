@@ -4,6 +4,9 @@
 
 set -e
 
+# Pinned, quiet wrangler: every call goes through wrangler_pinned.
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/wrangler-env.sh"
+
 # Colors for output
 RED='\033[0;31m'
 GREEN='\033[0;32m'
@@ -43,7 +46,7 @@ check_column_exists() {
     temp_stderr=$(mktemp)
     
     # Capture stdout and stderr separately
-    stdout_output=$(wrangler d1 execute "$db_name" \
+    stdout_output=$(wrangler_pinned d1 execute "$db_name" \
         --command="PRAGMA table_info(users);" \
         --json 2>"$temp_stderr")
     exit_code=$?
@@ -133,7 +136,7 @@ run_migration() {
         echo -e "${YELLOW}Migration columns not found. Running migration...${NC}"
     fi
     
-    if wrangler d1 execute "$db_name" --file="$MIGRATION_FILE"; then
+    if wrangler_pinned d1 execute "$db_name" --file="$MIGRATION_FILE"; then
         echo -e "${GREEN}✓ Migration applied successfully to $env_name database${NC}"
         
         # Verify all columns exist after migration

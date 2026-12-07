@@ -2,6 +2,124 @@ const { test, expect } = require('../fixtures/auth-fixture');
 const path = require('path');
 const fs = require('fs');
 
+// Every page.waitForFunction call here passes its options as the third
+// argument. All but the score ring wait used to pass them as the second (the
+// page function's argument), where Playwright ignores them, so the config's
+// actionTimeout of 20 s applied to those waits. WAIT_MS keeps that value.
+const WAIT_MS = 20000;
+
+// The only storage this test clears: resume caches that could open the page on
+// earlier results instead of the upload form. Auth state is never touched.
+// Firebase keeps the session in sessionStorage (browserSessionPersistence).
+// Clearing it while Firebase is still reading it at page load starts the page
+// signed out; the app then writes user-authenticated=false to localStorage, the
+// auth fixture takes that for a logout and does not restore the session, and
+// the reload stays signed out. That race failed this test in about half of
+// all runs.
+const RESUME_CACHE_PREFIXES = [
+  // js/state-persistence.js STORAGE_KEYS, stored per user as `${key}:${uid}`
+  'jh_last_ats_score',
+  'jh_last_ats_breakdown',
+  'jh_last_role_feedback',
+  'jh_last_resume_id',
+  'jh_last_resume_text',
+  'jh_last_job_title',
+  'jh_last_score_timestamp',
+  'jh_last_extraction_quality',
+];
+const RESUME_CACHE_KEYS = [
+  // js/state-persistence.js LEGACY_FALLBACK_KEYS
+  'lastATSScore',
+  'lastATSSummary',
+  'lastATSBreakdown',
+  'currentAtsScore',
+  'currentAtsBreakdown',
+  // resume-feedback-pro.html
+  'currentResumeId',
+  'currentResumeText',
+  'currentJobTitle',
+  'lastUploadedResumeName',
+  'lastUploadedResumeSize',
+  'rf_role_tips_status',
+  // names this test cleared before js/state-persistence.js existed
+  'jobhackai_ats_score',
+  'jobhackai_resume_data',
+];
+
+async function clearResumeCache(page) {
+  return page.evaluate(({ prefixes, keys }) => {
+    const isResumeCacheKey = (key) =>
+      keys.includes(key) || prefixes.some((prefix) => key === prefix || key.startsWith(`${prefix}:`));
+    let removed = 0;
+    for (const storage of [window.localStorage, window.sessionStorage]) {
+      const matches = [];
+      for (let i = 0; i < storage.length; i += 1) {
+        const key = storage.key(i);
+        if (key && isResumeCacheKey(key)) matches.push(key);
+      }
+      for (const key of matches) {
+        storage.removeItem(key);
+        removed += 1;
+      }
+    }
+    return removed;
+  }, { prefixes: RESUME_CACHE_PREFIXES, keys: RESUME_CACHE_KEYS });
+}
+
+// Signed in means Firebase reports a user. The localStorage flag alone is not
+// enough: it still says true while Firebase starts a signed out page. The
+// failure message carries flags and counts only, never account details.
+async function waitForSignedIn(page) {
+  try {
+    await page.waitForFunction(() => {
+      const manager = window.FirebaseAuthManager;
+      return !!(manager && typeof manager.getCurrentUser === 'function' && manager.getCurrentUser());
+    }, null, { timeout: WAIT_MS });
+  } catch (error) {
+    const state = await page.evaluate(() => {
+      const read = (storage, key) => {
+        try { return storage.getItem(key); } catch (_) { return 'unreadable'; }
+      };
+      let firebaseSessionEntries = 0;
+      try {
+        firebaseSessionEntries = Object.keys(window.sessionStorage)
+          .filter((key) => key.startsWith('firebase:authUser:')).length;
+      } catch (_) {}
+      return {
+        path: window.location.pathname,
+        authManagerLoaded: typeof window.FirebaseAuthManager?.getCurrentUser === 'function',
+        previewMode: window.__JHA_PREVIEW_MODE__ === true,
+        sessionAuthFlag: read(window.sessionStorage, 'user-authenticated'),
+        sharedAuthFlag: read(window.localStorage, 'user-authenticated'),
+        firebaseSessionEntries,
+      };
+    }).catch(() => null);
+    throw new Error(`Not signed in after ${WAIT_MS} ms: ${JSON.stringify(state)} (${error.message})`);
+  }
+}
+
+// resume-feedback-pro.html admits every plan, free included, so a redirect to
+// pricing is a failure. It used to skip the test, which hid signed out pages.
+async function waitForPlanHydration(page) {
+  try {
+    await page.waitForFunction(() => {
+      // Hydration is complete when plan-pending is removed, the pending flag is
+      // cleared and the page is still Resume Feedback (not redirected).
+      const planPendingRemoved = !document.documentElement.classList.contains('plan-pending');
+      const planFlagCleared = window.__JOBHACKAI_PLAN_PENDING__ === false ||
+                              window.__JOBHACKAI_PLAN_PENDING__ === undefined;
+      const stillOnPage = window.location.pathname.includes('resume-feedback');
+      return planPendingRemoved && planFlagCleared && stillOnPage;
+    }, null, { timeout: WAIT_MS });
+  } catch (error) {
+    if (page.url().includes('/pricing')) {
+      const userPlan = await page.evaluate(() => localStorage.getItem('user-plan') || 'unknown').catch(() => 'unknown');
+      throw new Error(`Redirected to pricing during plan hydration (user-plan=${userPlan})`);
+    }
+    console.log('⚠️ Plan hydration wait timed out, but page not redirected; continuing');
+  }
+}
+
 async function safeReloadTo(page, fallbackPath = '/resume-feedback-pro.html') {
   try {
     await page.reload({ waitUntil: 'domcontentloaded' });
@@ -15,13 +133,32 @@ async function safeReloadTo(page, fallbackPath = '/resume-feedback-pro.html') {
   }
 }
 
+// After a load: signed in, plan hydrated, still on Resume Feedback. A redirect
+// elsewhere (dashboard) is followed by one return to the page.
+async function settleOnResumeFeedback(page) {
+  await waitForSignedIn(page);
+  // Give redirects time to complete before checking hydration
+  await page.waitForTimeout(3000);
+  await waitForPlanHydration(page);
+
+  const currentURL = page.url();
+  if (!currentURL.includes('resume-feedback')) {
+    console.log(`⚠️ Page redirected to ${currentURL} during plan hydration, navigating back to resume-feedback-pro.html`);
+    await page.goto('/resume-feedback-pro.html');
+    await page.waitForLoadState('domcontentloaded');
+    await waitForSignedIn(page);
+    await waitForPlanHydration(page);
+  }
+}
+
 test.describe('Resume Feedback', () => {
   test('should upload resume and receive ATS score', async ({ page }) => {
     // Upload + ATS scoring can exceed default 30s timeout; allow up to 2 minutes
     test.setTimeout(120000);
     
-    // CRITICAL: Intercept KV fetch to return null (simplest solution - prevents cached state from loading)
-    // This ensures the page always shows upload form, not cached results
+    // Defensive: this page does not request /api/ats-score-persist today (the
+    // dashboard does). If it ever does, answer with no cached score so the
+    // upload form shows instead of earlier results.
     await page.route('**/api/ats-score-persist', async route => {
       // Return empty response to prevent KV cache from loading
       await route.fulfill({
@@ -31,139 +168,18 @@ test.describe('Resume Feedback', () => {
       });
     });
     
-    // CRITICAL: Clear any cached state before navigating
-    // State persistence might be showing results view instead of upload form
-    // Navigate to page first to get context, then clear state
+    // Clear cached resume state that might show results instead of the upload
+    // form. Let Firebase finish restoring the session first, and clear only
+    // resume caches (see RESUME_CACHE_PREFIXES).
     await page.goto('/resume-feedback-pro.html');
     await page.waitForLoadState('domcontentloaded');
-    
-    // Clear state persistence data that might hide the upload form
-    await page.evaluate(() => {
-      // Clear state persistence data
-      if (window.JobHackAIStatePersistence) {
-        // Try to clear using the persistence API if available
-        try {
-          localStorage.removeItem('jobhackai_ats_score');
-          localStorage.removeItem('jobhackai_resume_data');
-        } catch (e) {
-          console.warn('Failed to clear state persistence:', e);
-        }
-      }
-      // Clear all localStorage keys related to resume feedback
-      const keysToRemove = [];
-      for (let i = 0; i < localStorage.length; i++) {
-        const key = localStorage.key(i);
-        if (key && (key.includes('ats_score') || key.includes('resume_data') || key.includes('jobhackai'))) {
-          keysToRemove.push(key);
-        }
-      }
-      keysToRemove.forEach(key => localStorage.removeItem(key));
-      
-      // Clear sessionStorage
-      sessionStorage.clear();
-    });
+    await waitForSignedIn(page);
+    const removedEntries = await clearResumeCache(page);
+    console.log(`🔍 Cleared ${removedEntries} resume cache entries`);
     
     // Reload page to reset to upload form view
     await safeReloadTo(page);
-    
-    // Wait for auth to be ready using FirebaseAuthManager or localStorage fallback
-    await page.waitForFunction(() => {
-      // Preferred: FirebaseAuthManager
-      const mgr = window.FirebaseAuthManager;
-      if (mgr && typeof mgr.getCurrentUser === 'function') {
-        const u = mgr.getCurrentUser();
-        return u !== null && u !== undefined;
-      }
-
-      // Fallback: localStorage flags used by navigation & static-auth-guard
-      try {
-        const isAuth = localStorage.getItem('user-authenticated') === 'true';
-        return isAuth;
-      } catch {
-        return false;
-      }
-    }, { timeout: 10000 });
-    
-    // Wait for auth state to be ready
-    await page.waitForFunction(() => {
-      const user = window.FirebaseAuthManager?.getCurrentUser?.();
-      return user !== null && user !== undefined;
-    }, { timeout: 10000 }).catch(() => {
-      return page.waitForFunction(() => {
-        return localStorage.getItem('user-authenticated') === 'true';
-      }, { timeout: 5000 });
-    });
-    
-    // Wait for page to fully load and any plan checks to complete
-    // The page may redirect to pricing if plan check fails, so wait for either outcome
-    await page.waitForTimeout(3000); // Give more time for redirects to complete
-    
-    // CRITICAL: Wait for plan hydration to complete before interacting with page
-    // This prevents race condition where hydration redirects page after we find elements
-    try {
-      await page.waitForFunction(() => {
-        // Plan hydration is complete when:
-        // 1. plan-pending class is removed (page is visible)
-        // 2. Plan pending flag is cleared
-        // 3. We're still on the resume-feedback page (not redirected)
-        const planPendingRemoved = !document.documentElement.classList.contains('plan-pending');
-        const planFlagCleared = window.__JOBHACKAI_PLAN_PENDING__ === false || 
-                                window.__JOBHACKAI_PLAN_PENDING__ === undefined;
-        const stillOnPage = window.location.pathname.includes('resume-feedback-pro') || 
-                            window.location.pathname.includes('resume-feedback');
-        
-        return planPendingRemoved && planFlagCleared && stillOnPage;
-      }, { timeout: 15000 });
-    } catch (error) {
-      // If wait times out, check if we were redirected
-      const hydrationURL = page.url();
-      if (hydrationURL.includes('/pricing')) {
-        const userPlan = await page.evaluate(() => localStorage.getItem('user-plan') || 'unknown');
-        test.info().skip(`Page redirected to pricing during plan hydration. user-plan=${userPlan}`);
-        return;
-      }
-      // If not redirected, log warning but continue
-      console.log('⚠️ Plan hydration wait timed out, but page not redirected - continuing');
-    }
-    
-    // CRITICAL: Verify we're still on resume-feedback page after plan hydration
-    // If redirected to dashboard, navigate back to resume-feedback-pro.html
-    const currentURL = page.url();
-    if (!currentURL.includes('resume-feedback')) {
-      console.log(`⚠️ Page redirected to ${currentURL} during plan hydration, navigating back to resume-feedback-pro.html`);
-      await page.goto('/resume-feedback-pro.html');
-      await page.waitForLoadState('domcontentloaded');
-      
-      // Wait for auth again after navigation
-      await page.waitForFunction(() => {
-        const user = window.FirebaseAuthManager?.getCurrentUser?.();
-        return user !== null && user !== undefined;
-      }, { timeout: 10000 }).catch(() => {
-        return page.waitForFunction(() => {
-          return localStorage.getItem('user-authenticated') === 'true';
-        }, { timeout: 5000 });
-      });
-      
-      // Wait for plan hydration again
-      try {
-        await page.waitForFunction(() => {
-          const planPendingRemoved = !document.documentElement.classList.contains('plan-pending');
-          const planFlagCleared = window.__JOBHACKAI_PLAN_PENDING__ === false || 
-                                  window.__JOBHACKAI_PLAN_PENDING__ === undefined;
-          const stillOnPage = window.location.pathname.includes('resume-feedback-pro') || 
-                              window.location.pathname.includes('resume-feedback');
-          return planPendingRemoved && planFlagCleared && stillOnPage;
-        }, { timeout: 15000 });
-      } catch (error) {
-        const hydrationURL = page.url();
-        if (hydrationURL.includes('/pricing')) {
-          const userPlan = await page.evaluate(() => localStorage.getItem('user-plan') || 'unknown');
-          test.info().skip(`Page redirected to pricing during plan hydration. user-plan=${userPlan}`);
-          return;
-        }
-        console.log('⚠️ Plan hydration wait timed out after navigation - continuing');
-      }
-    }
+    await settleOnResumeFeedback(page);
     
     // CRITICAL: Wait for KV check to complete, then verify upload form is visible
     // The page fetches from KV storage asynchronously, which may restore cached state
@@ -197,131 +213,21 @@ test.describe('Resume Feedback', () => {
     
     console.log('🔍 [FORM STATE] After KV check:', JSON.stringify(formState, null, 2));
     
-    // If button doesn't exist OR form HTML doesn't contain button, form was replaced
-    // This can happen if KV restored state OR form was replaced by some other code
-    // OR QA is still serving the old interface (expected until PR is deployed)
+    // If the button is missing or the form HTML was replaced, the page is
+    // showing restored results (or something else replaced the form). Clear
+    // the resume caches (never auth state) and reload once.
     if (!formState.buttonExists || !formState.formHasButtonInHTML) {
       console.log('⚠️ Form structure incorrect - button missing or form replaced');
-      
-      // Check if this is the old interface (simplified form without button)
-      // This is expected when testing PRs before QA is updated with new interface
-      const isOldInterface = formState.formHTML && 
-        formState.formHTML.includes('Upload your resume (PDF, max 2 MB)') &&
-        !formState.formHTML.includes('rf-generate-btn') &&
-        !formState.formHTML.includes('rf-job-title');
-      
-      if (isOldInterface) {
-        test.info().skip(`QA is serving the old interface (simplified form without #rf-generate-btn). This is expected until the PR is merged and deployed. The new interface exists in the PR branch.`);
-        return;
-      }
-      
-      // If cached score exists, clear it and reload
       if (formState.hasCachedScore) {
-        console.log('⚠️ KV restored cached state, clearing and reloading...');
-      await page.evaluate(() => {
-        // Clear all state persistence
-        const keysToRemove = [];
-        for (let i = 0; i < localStorage.length; i++) {
-          const key = localStorage.key(i);
-          if (key && (key.includes('ats_score') || key.includes('resume_data') || key.includes('jobhackai'))) {
-            keysToRemove.push(key);
-          }
-        }
-        keysToRemove.forEach(key => localStorage.removeItem(key));
-        sessionStorage.clear();
-      });
-      
-      // Reload page after clearing
-      await safeReloadTo(page);
-      
-      // Wait for auth again
-      await page.waitForFunction(() => {
-        const user = window.FirebaseAuthManager?.getCurrentUser?.();
-        return user !== null && user !== undefined;
-      }, { timeout: 10000 }).catch(() => {
-        return page.waitForFunction(() => {
-          return localStorage.getItem('user-authenticated') === 'true';
-        }, { timeout: 5000 });
-      });
-      
-      // Wait for plan hydration again
-      try {
-        await page.waitForFunction(() => {
-          const planPendingRemoved = !document.documentElement.classList.contains('plan-pending');
-          const planFlagCleared = window.__JOBHACKAI_PLAN_PENDING__ === false || 
-                                  window.__JOBHACKAI_PLAN_PENDING__ === undefined;
-          const stillOnPage = window.location.pathname.includes('resume-feedback-pro') || 
-                              window.location.pathname.includes('resume-feedback');
-          return planPendingRemoved && planFlagCleared && stillOnPage;
-        }, { timeout: 15000 });
-        } catch (error) {
-          const hydrationURL = page.url();
-          if (hydrationURL.includes('/pricing')) {
-            const userPlan = await page.evaluate(() => localStorage.getItem('user-plan') || 'unknown');
-            test.info().skip(`Page redirected to pricing during plan hydration. user-plan=${userPlan}`);
-            return;
-          }
-          console.log('⚠️ Plan hydration wait timed out after reload - continuing');
-        }
-        
-        // Verify we're still on resume-feedback page after reload
-        const reloadURL = page.url();
-        if (!reloadURL.includes('resume-feedback')) {
-          console.log(`⚠️ Page redirected to ${reloadURL} after reload, navigating back to resume-feedback-pro.html`);
-          await page.goto('/resume-feedback-pro.html');
-          await page.waitForLoadState('domcontentloaded');
-          await page.waitForTimeout(3000);
-        }
-        
-        // Wait for KV check again (it will run on reload)
-        await page.waitForTimeout(3000);
+        console.log('⚠️ Cached results restored, clearing resume caches and reloading...');
+        await clearResumeCache(page);
       } else {
-        // Form was replaced but no cached score - might be a different issue
-        // Try reloading anyway to see if form restores
         console.log('⚠️ Form replaced but no cached score - reloading page');
-        await safeReloadTo(page);
-        
-        // Wait for auth again
-        await page.waitForFunction(() => {
-          const user = window.FirebaseAuthManager?.getCurrentUser?.();
-          return user !== null && user !== undefined;
-        }, { timeout: 10000 }).catch(() => {
-          return page.waitForFunction(() => {
-            return localStorage.getItem('user-authenticated') === 'true';
-          }, { timeout: 5000 });
-        });
-        
-        // Wait for plan hydration again
-        try {
-          await page.waitForFunction(() => {
-            const planPendingRemoved = !document.documentElement.classList.contains('plan-pending');
-            const planFlagCleared = window.__JOBHACKAI_PLAN_PENDING__ === false || 
-                                    window.__JOBHACKAI_PLAN_PENDING__ === undefined;
-            const stillOnPage = window.location.pathname.includes('resume-feedback-pro') || 
-                                window.location.pathname.includes('resume-feedback');
-            return planPendingRemoved && planFlagCleared && stillOnPage;
-          }, { timeout: 15000 });
-        } catch (error) {
-          const hydrationURL = page.url();
-          if (hydrationURL.includes('/pricing')) {
-            const userPlan = await page.evaluate(() => localStorage.getItem('user-plan') || 'unknown');
-            test.info().skip(`Page redirected to pricing during plan hydration. user-plan=${userPlan}`);
-            return;
-          }
-          console.log('⚠️ Plan hydration wait timed out after reload - continuing');
-        }
-        
-        // Verify we're still on resume-feedback page after reload
-        const reloadURL2 = page.url();
-        if (!reloadURL2.includes('resume-feedback')) {
-          console.log(`⚠️ Page redirected to ${reloadURL2} after reload, navigating back to resume-feedback-pro.html`);
-          await page.goto('/resume-feedback-pro.html');
-          await page.waitForLoadState('domcontentloaded');
-          await page.waitForTimeout(3000);
-        }
-        
-        await page.waitForTimeout(3000);
       }
+      await safeReloadTo(page);
+      await settleOnResumeFeedback(page);
+      // Wait for the KV check again (it runs on reload)
+      await page.waitForTimeout(3000);
     }
     
     // Now verify upload form is visible with correct structure
@@ -339,7 +245,7 @@ test.describe('Resume Feedback', () => {
       return formStyle.display !== 'none' && 
              buttonStyle.display !== 'none' && 
              buttonStyle.visibility !== 'hidden';
-    }, { timeout: 15000 }).catch(async (error) => {
+    }, null, { timeout: WAIT_MS }).catch(async (error) => {
       // Log diagnostic info if form still not visible
       const diagnostic = await page.evaluate(() => {
         const form = document.getElementById('rf-upload-form');
@@ -394,20 +300,11 @@ test.describe('Resume Feedback', () => {
       }
     }
     
-    // Check if we were redirected to pricing (user doesn't have paid plan)
-    const pricingCheckURL = page.url();
-    if (pricingCheckURL.includes('/pricing')) {
-      // Double-check by waiting a bit more - sometimes redirects are delayed
-      await page.waitForTimeout(2000);
-      const finalURL = page.url();
-      if (finalURL.includes('/pricing')) {
-        const userPlan = await page.evaluate(() => {
-          return localStorage.getItem('user-plan') || 'unknown';
-        });
-        console.log('🔍 [TEST #14] Redirected to pricing. localStorage user-plan:', userPlan);
-        test.info().skip(`User was redirected to pricing - user may not have paid plan access (user-plan=${userPlan}).`);
-        return;
-      }
+    // Every plan may use Resume Feedback, so a redirect to pricing fails here.
+    // It used to skip the test.
+    if (page.url().includes('/pricing')) {
+      const userPlan = await page.evaluate(() => localStorage.getItem('user-plan') || 'unknown').catch(() => 'unknown');
+      console.log('🔍 [TEST #14] Redirected to pricing. localStorage user-plan:', userPlan);
     }
     
     // Verify we're on the resume feedback page
@@ -462,7 +359,7 @@ test.describe('Resume Feedback', () => {
       await page.waitForFunction(() => {
         return !document.documentElement.classList.contains('plan-pending') &&
                window.getComputedStyle(document.documentElement).visibility !== 'hidden';
-      }, { timeout: 10000 }).catch(() => {
+      }, null, { timeout: WAIT_MS }).catch(() => {
         throw new Error('Page remained hidden after file upload');
       });
     }
@@ -489,14 +386,14 @@ test.describe('Resume Feedback', () => {
     await page.waitForFunction(() => {
       const btn = document.getElementById('rf-generate-btn');
       return btn !== null && btn !== undefined;
-    }, { timeout: 10000 }).catch(() => {
+    }, null, { timeout: WAIT_MS }).catch(() => {
       throw new Error('Button #rf-generate-btn not found in DOM after file upload');
     });
     
     // Verify page is still visible (not in plan-pending state)
     await page.waitForFunction(() => {
       return !document.documentElement.classList.contains('plan-pending');
-    }, { timeout: 5000 }).catch(() => {
+    }, null, { timeout: WAIT_MS }).catch(() => {
       console.warn('⚠️ Page still in plan-pending state after file upload');
     });
     
@@ -556,31 +453,34 @@ test.describe('Resume Feedback', () => {
     let atsResponse;
     try {
       atsResponse = await page.waitForResponse(
-        response => response.url().includes('/api/ats-score'),
+        response => new URL(response.url()).pathname === '/api/ats-score',
         { timeout: 60000 }
       );
     } catch (error) {
-      test.info().skip('ATS score API did not respond within 60s – backend may be degraded.');
-      return;
+      throw new Error('ATS score API did not respond within 60 s');
     }
     
     if (!atsResponse.ok()) {
-      const errorText = await atsResponse.text().catch(() => 'Unknown error');
-      test.info().skip(`ATS score API failed (${atsResponse.status()}): ${errorText}`);
-      return;
+      const errorText = await atsResponse.text().catch(() => '');
+      let errorCode = 'unparsed';
+      try { errorCode = JSON.parse(errorText).error || 'none'; } catch (_) {}
+      // A free account has one lifetime ATS score, so the shared test account
+      // gets 403 "Usage limit reached" once it has used it. That alone skips
+      // the score check; any other failure fails the test. Only the status and
+      // the error code are printed, never the body.
+      if (atsResponse.status() === 403 && errorCode === 'Usage limit reached') {
+        console.log('⚠️ [TEST #15] ATS score API returned 403 (Usage limit reached), skipping the score check');
+        test.info().skip('Free plan ATS score already used by the shared test account.');
+        return;
+      }
+      throw new Error(`ATS score API failed with status ${atsResponse.status()} (error: ${errorCode})`);
     }
     
     const atsData = await atsResponse.json().catch(() => null);
-    if (!atsData || typeof atsData.score !== 'number') {
-      test.info().skip('ATS score API response missing numeric score – skipping UI assertion.');
-      return;
+    if (!atsData || typeof atsData.score !== 'number' || !Number.isFinite(atsData.score)) {
+      throw new Error('ATS score API response has no numeric score');
     }
-    
-    const atsScoreValue = Number(atsData.score);
-    if (!Number.isFinite(atsScoreValue)) {
-      test.info().skip(`ATS score value was not numeric: ${atsData.score}`);
-      return;
-    }
+    const atsScoreValue = atsData.score;
     console.log('🔍 [TEST #15] ATS score response:', JSON.stringify(atsData, null, 2));
     
     await page.waitForFunction(expectedScore => {

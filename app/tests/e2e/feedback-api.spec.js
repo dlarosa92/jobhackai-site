@@ -13,7 +13,7 @@ const { waitForAuthReady } = require('../helpers/auth-helpers');
  */
 
 test.describe('Feedback API', () => {
-  test('POST /api/feedback with valid message returns ok', async ({ page }) => {
+  test('POST /api/feedback with valid message returns ok', { tag: '@sends-email' }, async ({ page }) => {
     test.setTimeout(30000);
     await page.goto('/dashboard');
     await page.waitForLoadState('domcontentloaded');
@@ -73,7 +73,7 @@ test.describe('Feedback API', () => {
     expect(result.body).toHaveProperty('error', 'Method not allowed');
   });
 
-  test('feedback error responses do not leak internal details', async ({ page }) => {
+  test('feedback error responses do not leak internal details', { tag: '@sends-email' }, async ({ page }) => {
     test.setTimeout(30000);
     await page.goto('/dashboard');
     await page.waitForLoadState('domcontentloaded');
@@ -105,7 +105,7 @@ test.describe('Feedback API', () => {
     }
   });
 
-  test('feedback returns 500 when email fails', async ({ page }) => {
+  test('feedback returns 500 when email fails', { tag: '@sends-email' }, async ({ page }) => {
     test.setTimeout(30000);
     await page.goto('/dashboard');
     await page.waitForLoadState('domcontentloaded');
@@ -128,7 +128,7 @@ test.describe('Feedback API', () => {
     }
   });
 
-  test('CORS headers include POST and OPTIONS in allowed methods', async ({ page }) => {
+  test('CORS headers include POST and OPTIONS in allowed methods', { tag: '@sends-email' }, async ({ page }) => {
     test.setTimeout(30000);
     await page.goto('/dashboard');
     await page.waitForLoadState('domcontentloaded');

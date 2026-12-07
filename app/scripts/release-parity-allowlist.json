@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "description": "Declared exceptions for app/scripts/release-parity.mjs. Every entry needs a reason. Usage and format: docs/release-parity.md.",
+  "content": [],
+  "schema": [],
+  "served": [
+    { "glob": "pricing-a.html", "reason": "app/functions/pricing-a.js answers /pricing-a with a redirect to /pricing, so this file is never served as itself." },
+    { "glob": "voice-connection-check.html", "envs": ["prod"], "reason": "app/functions/_middleware.js NON_PRODUCTION_ONLY_DEBUG_PATHS answers 404 for this page in production." },
+    { "glob": "voice-coaching-check.html", "envs": ["prod"], "reason": "app/functions/_middleware.js NON_PRODUCTION_ONLY_DEBUG_PATHS answers 404 for this page in production." },
+    { "glob": "text-model-check.html", "envs": ["prod"], "reason": "app/functions/_middleware.js NON_PRODUCTION_ONLY_DEBUG_PATHS answers 404 for this page in production." }
+  ]
+}
