@@ -29,13 +29,17 @@ test.describe('Firestore removal', () => {
     const context = await browser.newContext({ baseURL, storageState: undefined });
     try {
       // Pull request runs test the deployment of the base branch, not the
-      // candidate. Skip until the environment serves the auth bundle without
-      // the profile module.
+      // candidate, so a pull request that removes the profile module cannot
+      // see its own change. Only those runs may skip. Every other run, the
+      // post deploy run included, tests the deployed commit and fails if the
+      // module is back.
       const served = await context.request.get(new URL('/js/firebase-auth.js', baseURL).href);
-      if ((await served.text()).includes('firestore-profiles')) {
-        test.info().skip('Environment still serves the auth bundle that imports the Firestore profile module. Skip until this change is deployed.');
+      const servesProfileModule = (await served.text()).includes('firestore-profiles');
+      if (servesProfileModule && process.env.GITHUB_EVENT_NAME === 'pull_request') {
+        test.info().skip('The base deployment still imports the Firestore profile module.');
         return;
       }
+      expect(servesProfileModule, 'the deployed auth bundle imports the Firestore profile module').toBe(false);
 
       const firestoreRequests = [];
       context.on('request', (request) => {
