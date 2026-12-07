@@ -25,15 +25,16 @@ assert.ok(logoutSource.startsWith('async function logout(e) {') && logoutSource.
 
 // `signOut`: 'ok', 'throws' or 'missing' (the auth script did not load).
 function navigationPage({ signOut = 'ok' } = {}) {
-  const steps = [];
+  const steps = [], signOutArguments = [];
   const sessionStorage = storage({ selectedPlan: 'x' });
   const localStorage = storage({ 'user-authenticated': 'true', 'user-plan': 'pro', 'firebase:authUser:key:[DEFAULT]': '{}' });
   const ctx = {
     sessionStorage, localStorage, console: { log() {}, warn() {}, error() {} }, Promise,
     // No timer ever fires: nothing between the click and the redirect may wait for one.
     setTimeout: () => 0,
-    window: { FirebaseAuthManager: signOut === 'missing' ? undefined : { signOut: async () => {
+    window: { FirebaseAuthManager: signOut === 'missing' ? undefined : { signOut: async (...args) => {
       steps.push(['sign-out', sessionStorage.getItem('logout-intent')]);
+      signOutArguments.push(args);
       if (signOut === 'throws') throw new Error('network');
       return { success: true };
     } } },
@@ -43,7 +44,7 @@ function navigationPage({ signOut = 'ok' } = {}) {
   };
   vm.createContext(ctx);
   vm.runInContext('let logoutInProgress = false;\n' + logoutSource + '\nthis.logout = logout;', ctx);
-  return { steps, sessionStorage, localStorage, logout: () => ctx.logout({ preventDefault() {} }) };
+  return { steps, signOutArguments, sessionStorage, localStorage, logout: (argument = { preventDefault() {} }) => ctx.logout(argument) };
 }
 
 for (const signOut of ['ok', 'throws', 'missing']) test(`logout redirects without waiting for a timer and keeps its intent for the login page (sign out: ${signOut})`, async () => {
@@ -58,6 +59,17 @@ for (const signOut of ['ok', 'throws', 'missing']) test(`logout redirects withou
   assert.equal(p.localStorage.getItem('user-authenticated'), 'false');
   assert.equal(p.localStorage.getItem('user-plan'), null);
   assert.equal([...p.localStorage.values.keys()].some(key => key.startsWith('firebase:authUser:')), false);
+});
+
+test('a logout that follows another tab\'s logout signs out without telling the other tabs again', async () => {
+  const own = navigationPage();
+  await own.logout();
+  assert.deepEqual(own.signOutArguments, [[]], 'the person\'s own logout announces as before');
+
+  const following = navigationPage();
+  await following.logout({ announce: false });
+  assert.deepEqual(JSON.parse(JSON.stringify(following.signOutArguments)), [[{ announce: false }]]);
+  assert.deepEqual(following.steps.filter(step => step[0] === 'redirect'), [['redirect', '/login.html', '1']]);
 });
 
 // ------------------------------------------------------------- firebase-auth
@@ -90,7 +102,7 @@ function authPage({ session = {}, local = {}, signOutFails = false, linkedInToke
     window, localStorage, sessionStorage, document, URL, URLSearchParams, atob, JSON, Promise, Date,
     console: { log() {}, warn() {}, error() {} }, navigator: { userAgent: 'fixture' },
     CustomEvent: class { constructor(type, init) { this.type = type; this.detail = init?.detail; } },
-    BroadcastChannel: class { postMessage(message) { steps.push(['broadcast', message.type]); } close() {} },
+    BroadcastChannel: class { postMessage(message) { steps.push(['broadcast', message.type, ...(message.uid ? [message.uid] : [])]); } close() {} },
     fetch: () => new Promise(() => {}),
     setTimeout: callback => { Promise.resolve().then(callback); return 0; }, clearTimeout() {}, setInterval: () => 0, clearInterval() {},
     initializeApp: () => ({}), getAuth: () => ({ currentUser: null }),
@@ -225,6 +237,20 @@ test('LinkedIn tokens left by an unfinished sign out are cleared, not used to re
   assert.equal(p.count('tokens-cleared'), 1);
   assert.equal(p.confirmed, true);
   assert.equal(p.authManager.getCurrentUser(), null);
+});
+
+test('the logout message names the account that logged out', async () => {
+  const p = authPage();
+  p.firebaseReports(sdkUser('member'));
+  await settle();
+  await p.authManager.signOut();
+  assert.deepEqual(p.steps.filter(step => step[0] === 'broadcast'), [['broadcast', 'logout', 'member']]);
+
+  const quiet = authPage();
+  quiet.firebaseReports(sdkUser('member'));
+  await settle();
+  await quiet.authManager.signOut({ announce: false });
+  assert.deepEqual(quiet.steps.filter(step => step[0] === 'broadcast'), []);
 });
 
 test('a sign out started by the person clears the LinkedIn sign in token too', async () => {

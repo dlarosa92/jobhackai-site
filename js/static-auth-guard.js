@@ -48,19 +48,17 @@
       try { location.replace('/login.html'); } catch (_) {}
     }
 
-    // Cross-tab logout sync
-    try {
-      var ch = new BroadcastChannel('auth');
-      ch.onmessage = function (e) {
-        if (e && (e.type === 'logout' || (e.data && e.data.type === 'logout'))) {
-          redirectToLoggedOutDestination();
-        }
-      };
-    } catch (_) {}
+    // Cross-tab logout sync. js/universal-logout.js, loaded by every page
+    // that loads this guard, ends this tab's own session when the person logs
+    // out in another tab and sends the tab to the login page. This guard only
+    // keeps the signals that script does not handle.
     try {
       window.addEventListener('storage', function (e) {
         if (!e) return;
-        if (e.key === 'user-authenticated' && e.newValue === 'false') {
+        // The shared flag also turns false when a signed out page is merely
+        // opened in another tab: a signal only where there is no
+        // BroadcastChannel to carry a real logout.
+        if (e.key === 'user-authenticated' && e.newValue === 'false' && typeof BroadcastChannel === 'undefined') {
           redirectToLoggedOutDestination();
           return;
         }

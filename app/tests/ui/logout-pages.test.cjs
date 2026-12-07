@@ -124,7 +124,7 @@ for (const address of ['/resume-feedback-pro.html', '/dashboard.html', '/account
       await arrivesAtLogin(page);
       await quiet(page);
       assert.equal(page.url(), origin + '/login.html');
-      assert.deepEqual(elsewhereHosts(s.navigations), [], 'no request for a page on another host');
+      assert.deepEqual(s.navigations, [origin + '/login.html'], 'one request, for the login page of this host');
       assert.deepEqual(await page.evaluate(() => window.__sdk.reports), [null], 'the login page starts signed out');
       assert.equal(await page.evaluate(() => window.__sdk.signOuts), 0, 'and has nothing left to sign out');
       assert.equal(await stored(page, shard), null);
@@ -178,27 +178,105 @@ test('a session Firebase kept elsewhere is signed out by the login page without 
   } finally { await s.close(); }
 });
 
-// What the other tab does next is not this test's subject: its own session is
-// kept per tab, so today the login page sends it on to the dashboard.
-test('a logout in one tab never sends another tab to a different host, and leaves a tab already at the login page alone', async () => {
+test('a logout in one tab signs the other tabs out too, and leaves a tab already at the login page alone', async () => {
   const s = await site();
   try {
     const atLogin = await s.open('/login.html');
     await firstReport(atLogin);
     const first = await s.open('/resume-feedback-pro.html', member);
     const second = await s.open('/interview-questions.html', member);
-    await Promise.all([signedIn(first), signedIn(second)]);
+    const third = await s.open('/dashboard.html', member);
+    await Promise.all([signedIn(first), signedIn(second), signedIn(third)]);
     await atLogin.evaluate(() => { window.__sameDocument = true; });
-    const secondVisited = [];
-    second.on('framenavigated', frame => { if (frame === second.mainFrame()) secondVisited.push(frame.url()); });
     s.navigations.length = 0;
     await logout(first);
-    await arrivesAtLogin(first);
+    await Promise.all([arrivesAtLogin(first), arrivesAtLogin(second), arrivesAtLogin(third)]);
     await quiet(first);
-    assert.equal(first.url(), origin + '/login.html');
-    assert.ok(secondVisited.includes(origin + '/login.html'), 'the other tab was sent to the login page of this host');
-    assert.deepEqual(elsewhereHosts(s.navigations), []);
+    for (const page of [first, second, third]) {
+      assert.equal(page.url(), origin + '/login.html', 'stays on the login page');
+      assert.deepEqual(await page.evaluate(() => window.__sdk.reports), [null], 'signed out there');
+      assert.equal(await stored(page, shard), null);
+      assert.equal(await stored(page, 'logout-intent'), null);
+    }
+    assert.deepEqual(s.navigations.slice().sort(), [origin + '/login.html', origin + '/login.html', origin + '/login.html'], 'each tab asked for the login page once');
     assert.equal(atLogin.url(), origin + '/login.html');
     assert.equal(await atLogin.evaluate(() => window.__sameDocument), true, 'not reloaded');
+    assert.equal(await atLogin.evaluate(() => window.__logoutMessages), 1, 'the tabs that followed did not announce the logout again');
+  } finally { await s.close(); }
+});
+
+test('a tab signed in to another account stays signed in when one account logs out', async () => {
+  const s = await site();
+  try {
+    const other = await s.open('/interview-questions.html', { [shard]: JSON.stringify({ uid: 'other', email: 'other@example.test' }), 'user-authenticated': 'true' });
+    await other.waitForFunction(() => window.__sdk?.reports.includes('other') && typeof window.JobHackAINavigation?.logout === 'function');
+    await other.evaluate(() => { window.__sameDocument = true; });
+    const first = await s.open('/resume-feedback-pro.html', member);
+    await signedIn(first);
+    await logout(first);
+    await arrivesAtLogin(first);
+    await quiet(other);
+    assert.equal(other.url(), origin + '/interview-questions.html');
+    assert.equal(await other.evaluate(() => window.__sameDocument), true, 'not reloaded');
+    assert.equal(await other.evaluate(() => window.__logoutMessages), 1, 'it heard the logout');
+    assert.equal(await other.evaluate(() => window.FirebaseAuthManager.getCurrentUser()?.uid), 'other');
+    assert.equal(await other.evaluate(() => window.__sdk.signOuts), 0);
+    assert.ok(await stored(other, shard), 'its session is kept');
+  } finally { await s.close(); }
+});
+
+// Pages that can hold a session without being tool pages.
+for (const address of ['/help.html', '/features.html', '/privacy.html', '/terms.html', '/cookies.html', '/dashboard-trial.html', '/about.html']) {
+  test(`a logout in another tab signs a tab on ${address} out`, async () => {
+    const s = await site();
+    try {
+      const page = await s.open(address, member);
+      await page.waitForFunction(() => window.__sdk?.reports.includes('member'));
+      const first = await s.open('/dashboard.html', member);
+      await signedIn(first);
+      await logout(first);
+      await Promise.all([arrivesAtLogin(first), arrivesAtLogin(page)]);
+      await quiet(page);
+      assert.equal(page.url(), origin + '/login.html');
+      assert.deepEqual(await page.evaluate(() => window.__sdk.reports), [null], 'signed out there');
+      assert.equal(await stored(page, shard), null);
+    } finally { await s.close(); }
+  });
+}
+
+for (const address of ['/login.html', '/pricing.html', '/index.html']) {
+  test(`a signed out ${address} opened in a second tab leaves a signed in tab where it is`, async () => {
+    const s = await site();
+    try {
+      const first = await s.open('/resume-feedback-pro.html', member);
+      await signedIn(first);
+      await first.evaluate(() => { window.__sameDocument = true; });
+      const firstWentTo = [];
+      first.on('framenavigated', frame => { if (frame === first.mainFrame()) firstWentTo.push(frame.url()); });
+      const second = await s.open(address);
+      await firstReport(second);
+      await quiet(second);
+      await quiet(first);
+      assert.equal(first.url(), origin + '/resume-feedback-pro.html');
+      assert.equal(await first.evaluate(() => window.__sameDocument), true, 'not reloaded');
+      assert.equal(await first.evaluate(() => window.FirebaseAuthManager.getCurrentUser()?.uid), 'member');
+      assert.deepEqual(firstWentTo, [], 'asked for no other page');
+    } finally { await s.close(); }
+  });
+}
+
+test('a tab with no session of its own stays where it is when another tab logs out', async () => {
+  const s = await site();
+  try {
+    const member1 = await s.open('/resume-feedback-pro.html', member);
+    await signedIn(member1);
+    const visitor = await s.open('/pricing.html');
+    await firstReport(visitor);
+    await visitor.evaluate(() => { window.__sameDocument = true; });
+    await logout(member1);
+    await arrivesAtLogin(member1);
+    await quiet(visitor);
+    assert.equal(visitor.url(), origin + '/pricing.html');
+    assert.equal(await visitor.evaluate(() => window.__sameDocument), true, 'not reloaded');
   } finally { await s.close(); }
 });
