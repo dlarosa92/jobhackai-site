@@ -549,7 +549,7 @@ export async function onRequest(context) {
       }
     }
 
-    // Persist ATS score to KV + Firestore hybrid (best effort)
+    // Persist ATS score to KV (best effort)
     if (kv && resumeId) {
       try {
         const lastResumeKey = `user:${uid}:lastResume`;
