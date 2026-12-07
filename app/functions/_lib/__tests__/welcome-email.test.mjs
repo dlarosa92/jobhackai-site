@@ -338,6 +338,11 @@ test('with the switch off nothing is read or sent; turning it on welcomes due ac
   const seen = await f.during(() => call(onRequest, off, 'first'));
   assert.equal(await f.count(), 1);
   assert.ok(!seen.some(text => text.includes('welcome_email')), 'with the switch off the marker is not even read');
+  // The sender itself checks the switch too: nothing read, claimed or logged.
+  const direct = await f.during(async () => {
+    assert.equal(await sendWelcomeEmail(off, { uid: 'switch-uid', email: 'switch@example.test' }), 'disabled');
+  });
+  assert.deepEqual(direct, []);
   assert.deepEqual(f.calls, []);
   assert.equal(await f.marker('switch-uid'), null);
   assert.deepEqual(logs.welcome(), []);
@@ -494,6 +499,87 @@ test('account deletion waits for a welcome email that is still being sent', asyn
   }
   assert.equal(await f.claim('in-flight-uid'), 'finished');
   assert.ok(await assertDeletionOperationsFinished(deletion, 'in-flight-uid'), 'deletion proceeds once the send has settled');
+  assert.equal(f.emails.length, 1);
+  assert.deepEqual(logs.welcome(), ['[WELCOME-EMAIL] {"outcome":"sent","status":200}']);
+  assertNoIdentity(logs.all());
+});
+
+test('a deletion requested while the Firebase lookup runs sends nothing', async t => {
+  const f = setup(t); const logs = captureLogs(t); const onRequest = await middleware();
+  const deletion = { JOBHACKAI_DB: f.db };
+  globalThis.__welcomeTokens = {
+    leaving: verified('leaving-later-uid', 'leaving.later@example.test'),
+    tombstoned: verified('tombstoned-later-uid', 'tombstoned.later@example.test')
+  };
+  // The claim is taken; then, while Firebase is looked up, the account owner
+  // asks for deletion, or an older deletion path leaves only a tombstone.
+  f.lookup = async uid => {
+    if (uid === 'leaving-later-uid') await beginDeletionAdmission(deletion, { origin: 'user_request', uid });
+    else f.db.exec(`INSERT INTO deleted_auth_ids (auth_id) VALUES ('${uid}')`);
+    return Response.json({ users: [{ localId: uid, createdAt: CREATED_NEW }] });
+  };
+  await call(onRequest, f.env, 'leaving');
+  await call(onRequest, f.env, 'tombstoned');
+  assert.ok(!f.calls.includes('resend'), 'nothing reaches Resend');
+  assert.deepEqual(f.emails, []);
+  for (const uid of ['leaving-later-uid', 'tombstoned-later-uid']) {
+    assert.match(await f.marker(uid), TIMESTAMP, 'the claim is kept, never released');
+    assert.equal(await f.claim(uid), 'finished', uid);
+  }
+  assert.ok(await assertDeletionOperationsFinished(deletion, 'leaving-later-uid'), 'the deletion proceeds');
+  assert.deepEqual(logs.welcome(), Array(2).fill('[WELCOME-EMAIL] {"outcome":"withdrawn"}'));
+  assertNoIdentity(logs.all());
+});
+
+test('a recheck that fails on a database error sends nothing and keeps the claim', async t => {
+  const f = setup(t); const logs = captureLogs(t); const onRequest = await middleware();
+  globalThis.__welcomeTokens = { google: verified('recheck-uid', 'recheck@example.test') };
+  // D1 fails after the claim, while Firebase is looked up.
+  f.lookup = uid => {
+    f.db.exec("CREATE TRIGGER deny_user_writes BEFORE UPDATE ON users BEGIN SELECT RAISE(ABORT, 'private storage outage'); END;");
+    return Response.json({ users: [{ localId: uid, createdAt: CREATED_NEW }] });
+  };
+  await call(onRequest, f.env, 'google');
+  assert.ok(!f.calls.includes('resend'), 'nothing reaches Resend');
+  const claimed = await f.marker('recheck-uid');
+  assert.match(claimed, TIMESTAMP, 'the claim is kept');
+  assert.equal(await f.claim('recheck-uid'), 'finished');
+  // Once D1 recovers, the kept claim still rules out a send.
+  f.db.exec('DROP TRIGGER deny_user_writes');
+  await call(onRequest, f.env, 'google');
+  assert.deepEqual(f.emails, []);
+  assert.equal(await f.marker('recheck-uid'), claimed);
+  assert.deepEqual(logs.welcome(), ['[WELCOME-EMAIL] {"outcome":"recheck_failed"}']);
+  assert.ok(!logs.all().some(line => line.includes('private storage outage')), 'no database detail is logged');
+  assertNoIdentity(logs.all());
+});
+
+test("a throwing handler's error response does not wait for queued work", async t => {
+  const f = setup(t); const logs = captureLogs(t); const onRequest = await middleware();
+  const deletion = { JOBHACKAI_DB: f.db };
+  globalThis.__welcomeTokens = { google: verified('throw-uid', 'throw@example.test') };
+  // Resend has the request and has not answered yet.
+  const reached = deferred(), answer = deferred();
+  f.resend = () => { reached.resolve(); return answer.promise; };
+  let response = null;
+  const request = call(onRequest, f.env, 'google', {
+    next: async () => { throw Error('private handler failure'); },
+    responded: value => { response = value; }
+  });
+  try {
+    await reached.promise;
+    await new Promise(resolve => setTimeout(resolve, 50));
+    assert.equal(response?.status, 503, 'the error response is out while the send is still pending');
+    assert.ok(!(await response.text()).includes('private handler failure'));
+    assert.equal(await f.claim('throw-uid'), 'active', 'the send still holds the operation claim');
+    await beginDeletionAdmission(deletion, { origin: 'user_request', uid: 'throw-uid' });
+    await assert.rejects(assertDeletionOperationsFinished(deletion, 'throw-uid'), /deletion_operations_pending/);
+  } finally {
+    answer.resolve(Response.json({ id: 'email-fixture' }));
+    await request;
+  }
+  // The handler failed, so the claim settles uncertain, only after the send.
+  assert.equal(await f.claim('throw-uid'), 'uncertain');
   assert.equal(f.emails.length, 1);
   assert.deepEqual(logs.welcome(), ['[WELCOME-EMAIL] {"outcome":"sent","status":200}']);
   assertNoIdentity(logs.all());

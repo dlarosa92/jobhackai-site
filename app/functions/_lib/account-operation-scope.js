@@ -85,7 +85,17 @@ export async function withAccountOperation(context, uid, handler, kind = 'accoun
     return response;
   } catch (error) {
     scope.uncertain = true;
-    if (!scope.closed) await finish();
+    if (!scope.closed) {
+      if (scope.pending.length && typeof context.waitUntil === 'function') {
+        // The error response does not wait for queued work (a welcome send
+        // can take about 18 seconds). As after a response, the claim stays
+        // active and the hold keeps the invocation until that work and the
+        // settlement finish, so deletion still waits for it.
+        context.waitUntil(finish());
+      } else {
+        await finish();
+      }
+    }
     throw error;
   }
 }
