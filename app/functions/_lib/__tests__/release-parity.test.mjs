@@ -430,6 +430,33 @@ test('SQL normalization drops formatting only', () => {
 
 // ------------------------------------------------------------- allowlist
 
+test('a served entry with expect excuses only that redirect, from every environment compared', () => {
+  const allowlist = parseAllowlist({ version: 1, served: [{ glob: 'alias.html', expect: { status: 301, location: '/target' },
+    reason: 'The alias redirects to the target page.' }] });
+  const files = [{ path: 'alias.html', url: '/alias', html: true }];
+  const file = { status: 200, sha256: 'c', htmlSha256: 'c' };
+  const redirect = (status, location) => ({ status, location });
+  const run = (left, right, rightLabel) => compareServed({ files, left: [left], right: [right], leftLabel: 'qa', rightLabel,
+    allowlist, envs: rightLabel === 'commit' ? ['qa'] : ['qa', rightLabel], html: 'strict' });
+  const verdict = report => [report.ok, report.counts.allowed, report.differences.map(item => item.kind).join(',')];
+  // Against the commit, only the expected redirect is excused.
+  assert.deepEqual(verdict(run(redirect(301, '/target'), file, 'commit')), [true, 1, '']);
+  assert.deepEqual(verdict(run(redirect(301, '/login'), file, 'commit')), [false, 0, 'redirect']);
+  assert.deepEqual(verdict(run(redirect(302, '/target'), file, 'commit')), [false, 0, 'redirect']);
+  assert.deepEqual(verdict(run({ status: 404 }, file, 'commit')), [false, 0, 'missing']);
+  assert.deepEqual(verdict(run({ status: 200, sha256: 'x', htmlSha256: 'x' }, file, 'commit')), [false, 0, 'content']);
+  // Between environments, both must give it; the same redirect on both is identical without the entry.
+  assert.deepEqual(verdict(run(redirect(301, '/target'), redirect(301, '/target'), 'prod')), [true, 0, '']);
+  assert.deepEqual(verdict(run(redirect(301, '/target'), file, 'prod')), [false, 0, 'redirect']);
+  assert.deepEqual(verdict(run(redirect(301, '/target'), { status: 404 }, 'prod')), [false, 0, 'missing']);
+  assert.deepEqual(verdict(run(redirect(301, '/target'), redirect(301, '/elsewhere'), 'prod')), [false, 0, 'redirect']);
+  // Without expect, an entry still excuses any difference on its path.
+  const loose = parseAllowlist({ version: 1, served: [{ glob: 'alias.html', reason: 'Any answer is accepted here.' }] });
+  const looseRun = compareServed({ files, left: [redirect(301, '/login')], right: [file], leftLabel: 'qa', rightLabel: 'commit',
+    allowlist: loose, envs: ['qa'], html: 'strict' });
+  assert.deepEqual(verdict(looseRun), [true, 1, '']);
+});
+
 test('the allowlist is explicit: every entry has a reason and nothing else is implied', () => {
   const parsed = defaultAllowlist();
   // No content or schema exception is declared. The directory request intake
@@ -449,7 +476,10 @@ test('the allowlist is explicit: every entry has a reason and nothing else is im
     'app/db/migrations/031_directory_request_categories.sql', 'docs/directory-request-development.md',
     'marketing/directory/get-listed.html', 'marketing/directory/get-listed.md', 'marketing/directory/request-form.js',
     'marketing/directory/index.html', 'marketing/scripts/build-directory.mjs', 'marketing/sitemap.xml',
-    'app/functions/api/directory-listings.js', 'app/db/migrations/036_stale_api_claim_releases.sql'];
+    'app/functions/api/directory-listings.js', 'app/db/migrations/036_stale_api_claim_releases.sql', 'dashboard-trial.html', 'pricing.html'];
+  // Both redirect entries excuse only the redirect they name.
+  assert.deepEqual(parsed.served.filter(entry => entry.expect).map(entry => `${entry.glob} ${entry.expect.status} ${entry.expect.location}`),
+    ['pricing-a.html 301 /pricing', 'js/dashboard-trial.html 301 /dashboard-trial']);
   for (const path of compared) {
     assert.equal([...parsed.content, ...parsed.served].some(entry => entry.pattern.test(path)), false, path);
   }
@@ -461,7 +491,12 @@ test('the allowlist is explicit: every entry has a reason and nothing else is im
     { version: 1, content: [{ glob: 'a', reason: 'Unknown keys are refused.', envs: ['dev'] }] },
     { version: 1, schema: [{ type: 'column', name: 'a', reason: 'Only object types are allowed.' }] },
     { version: 1, schema: [{ type: 'table', name: 'a', onlyIn: ['staging'], reason: 'Only known environments.' }] },
-    { version: 1, served: [{ glob: 'a', envs: [], reason: 'An empty environment list is refused.' }] }];
+    { version: 1, served: [{ glob: 'a', envs: [], reason: 'An empty environment list is refused.' }] },
+    { version: 1, served: [{ glob: 'a', expect: { status: 200, location: '/b' }, reason: 'Only a redirect can be expected.' }] },
+    { version: 1, served: [{ glob: 'a', expect: { status: 301, location: 'https://x.test/b' }, reason: 'Only a same origin path.' }] },
+    { version: 1, served: [{ glob: 'a', expect: { status: 301, location: '//x.test/b' }, reason: 'Only a same origin path.' }] },
+    { version: 1, served: [{ glob: 'a', expect: { status: 301 }, reason: 'The location is required too.' }] },
+    { version: 1, served: [{ glob: 'a', expect: { status: 301, location: '/b', body: 'x' }, reason: 'Unknown keys are refused.' }] }];
   for (const value of invalid) assert.throws(() => parseAllowlist(value), /release_parity_allowlist_(invalid|reason_required)/);
 
   const glob = globToRegExp('app/functions/**/directory-*.js');

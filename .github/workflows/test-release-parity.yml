@@ -4,6 +4,7 @@ on:
     branches: [dev0, develop, main]
     paths:
       - 'app/scripts/release-parity.mjs'
+      - 'app/public/_redirects'
       - 'app/scripts/release-parity-allowlist.json'
       - 'app/scripts/lib/release-parity-core.mjs'
       - 'app/scripts/deletion-execution-reconcile.mjs'
@@ -19,6 +20,7 @@ on:
     branches: [dev0, develop, main]
     paths:
       - 'app/scripts/release-parity.mjs'
+      - 'app/public/_redirects'
       - 'app/scripts/release-parity-allowlist.json'
       - 'app/scripts/lib/release-parity-core.mjs'
       - 'app/scripts/deletion-execution-reconcile.mjs'
