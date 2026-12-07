@@ -466,10 +466,10 @@ async function cancelOtherSubscriptions(env, subs, keepSubId) {
     try {
       const res = await stripe(env, `/subscriptions/${sub.id}`, { method: 'DELETE' });
       if (!res.ok) {
-        console.warn('[BILLING-UPGRADE] Failed to cancel extra subscription', sub.id, res.status);
+        console.warn('[BILLING-UPGRADE] Failed to cancel extra subscription', redactId(sub.id), res.status);
       }
     } catch (e) {
-      console.warn('[BILLING-UPGRADE] Error canceling extra subscription', sub.id, e?.message || e);
+      console.warn('[BILLING-UPGRADE] Error canceling extra subscription', redactId(sub.id), e?.message || e);
     }
   }
 }
