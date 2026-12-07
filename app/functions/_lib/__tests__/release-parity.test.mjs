@@ -450,6 +450,13 @@ test('a served entry with expect excuses only that redirect, from every environm
   assert.deepEqual(verdict(run(redirect(301, '/target'), file, 'prod')), [false, 0, 'redirect']);
   assert.deepEqual(verdict(run(redirect(301, '/target'), { status: 404 }, 'prod')), [false, 0, 'missing']);
   assert.deepEqual(verdict(run(redirect(301, '/target'), redirect(301, '/elsewhere'), 'prod')), [false, 0, 'redirect']);
+  // A caller whose labels name no environment gets no excuse from expect.
+  const unlabeled = compareServed({ files, left: [redirect(301, '/login')], right: [file], leftLabel: 'left', rightLabel: 'commit',
+    allowlist, envs: ['qa'], html: 'strict' });
+  assert.deepEqual(verdict(unlabeled), [false, 0, 'redirect']);
+  // A query and a fragment in the expected location are compared exactly.
+  assert.deepEqual(parseAllowlist({ version: 1, served: [{ glob: 'a', expect: { status: 302, location: '/b?x=1#top' },
+    reason: 'Query and fragment are allowed.' }] }).served[0].expect, { status: 302, location: '/b?x=1#top' });
   // Without expect, an entry still excuses any difference on its path.
   const loose = parseAllowlist({ version: 1, served: [{ glob: 'alias.html', reason: 'Any answer is accepted here.' }] });
   const looseRun = compareServed({ files, left: [redirect(301, '/login')], right: [file], leftLabel: 'qa', rightLabel: 'commit',
@@ -496,7 +503,11 @@ test('the allowlist is explicit: every entry has a reason and nothing else is im
     { version: 1, served: [{ glob: 'a', expect: { status: 301, location: 'https://x.test/b' }, reason: 'Only a same origin path.' }] },
     { version: 1, served: [{ glob: 'a', expect: { status: 301, location: '//x.test/b' }, reason: 'Only a same origin path.' }] },
     { version: 1, served: [{ glob: 'a', expect: { status: 301 }, reason: 'The location is required too.' }] },
-    { version: 1, served: [{ glob: 'a', expect: { status: 301, location: '/b', body: 'x' }, reason: 'Unknown keys are refused.' }] }];
+    { version: 1, served: [{ glob: 'a', expect: { status: 301, location: '/b', body: 'x' }, reason: 'Unknown keys are refused.' }] },
+    { version: 1, served: [{ glob: 'a', expect: { status: '301', location: '/b' }, reason: 'The status is a number.' }] },
+    { version: 1, served: [{ glob: 'a', expect: null, reason: 'An empty expectation is refused.' }] },
+    ...['/\\x.test/b', '/a b', '/b/../c', '/b\n', '/b?parity=1'].map(location =>
+      ({ version: 1, served: [{ glob: 'a', expect: { status: 301, location }, reason: 'A location that can never match.' }] }))];
   for (const value of invalid) assert.throws(() => parseAllowlist(value), /release_parity_allowlist_(invalid|reason_required)/);
 
   const glob = globToRegExp('app/functions/**/directory-*.js');
