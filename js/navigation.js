@@ -1256,8 +1256,11 @@ function setAuthState(isAuthenticated, plan = null) {
 // EDGE CASE FIX: Prevent multiple rapid logout calls
 let logoutInProgress = false;
 
+// `e` is the click, or `{ announce: false }` when this tab logs out because
+// another tab did: that tab has already told the others.
 async function logout(e) {
   e?.preventDefault?.();
+  const quiet = e?.announce === false;
 
   // EDGE CASE FIX: Debounce rapid logout clicks
   if (logoutInProgress) {
@@ -1341,7 +1344,8 @@ async function logout(e) {
     // NOW do Firebase signOut (async, but UI already updated synchronously above)
     try {
       if (window.FirebaseAuthManager?.signOut) {
-        await window.FirebaseAuthManager.signOut();
+        if (quiet) await window.FirebaseAuthManager.signOut({ announce: false });
+        else await window.FirebaseAuthManager.signOut();
         console.log('[LOGOUT] Firebase signOut complete');
       } else {
         console.warn('[LOGOUT] FirebaseAuthManager.signOut not available');

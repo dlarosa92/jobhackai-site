@@ -1551,6 +1551,9 @@ class AuthManager {
   async signOut(options) {
     // Other tabs are told once, by the page where the person logged out.
     const announce = options?.announce !== false;
+    // Sessions are kept per tab, so another tab may hold a different account:
+    // the message names the one that logged out.
+    const account = auth.currentUser?.uid || this.currentUser?.uid || null;
     // Clear cross-domain cookies immediately (before async signOut) so marketing nav
     // reverts to visitor state even if Firebase sign-out throws a network error.
     clearAuthCookies();
@@ -1576,7 +1579,7 @@ class AuthManager {
       }
       setStoredAuthFlag(false);
       if (announce) {
-        try { new BroadcastChannel('auth').postMessage({ type: 'logout' }); } catch (_) {}
+        try { new BroadcastChannel('auth').postMessage(account ? { type: 'logout', uid: account } : { type: 'logout' }); } catch (_) {}
       }
       // Clear any pending plan selections from both storages
       try { sessionStorage.removeItem('selectedPlan'); } catch (_) {}
