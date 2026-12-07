@@ -4,6 +4,10 @@ https://:preview.jobhackai-app-marketing-seo.pages.dev/*
 https://qa-marketing.jobhackai.io/*
   X-Robots-Tag: noindex, nofollow
 
+/directory/*
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: strict-origin-when-cross-origin
+
 # BEGIN AGENT MARKDOWN
 
 /*

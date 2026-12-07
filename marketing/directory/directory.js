@@ -2,44 +2,57 @@
 // present. The shared consent owner keeps preview analytics off by default.
 (function () {
   'use strict';
-  // Read the rendered page category, retaining the existing detailing fallback.
-  var category = document.body.dataset.directoryCategory || 'mobile-detailing';
-  var isEV = category === 'ev-charger-installation';
-  var isJunk = category === 'junk-removal';
   function track(name, values) {
     if (window.JHA?.cookieConsent?.hasAnalyticsConsent?.() !== true) return;
     if (typeof window.JHA?.gtagSafe !== 'function') return;
     window.JHA.gtagSafe('event', name, Object.assign({
-      business_line: 'local_directory', directory_category: isEV ? 'ev_charger_installation' : isJunk ? 'junk_removal' : 'mobile_detailing',
-      directory_market: isEV || isJunk ? 'greater_cincinnati_tri_state' : 'nky_cincinnati'
+      business_line: 'local_directory', directory_category: (document.body.dataset.directoryCategory || 'mobile-detailing').replaceAll('-','_'),
+      directory_market: 'greater_cincinnati_tri_state', directory_tracking_version: '2'
     }, values));
   }
   var filters = document.getElementById('filters');
   if (filters) {
     var cards = Array.from(document.querySelectorAll('.listing'));
+    var pagination = document.getElementById('directory-pagination');
+    var previous = pagination?.querySelector('[data-page="previous"]');
+    var next = pagination?.querySelector('[data-page="next"]');
+    var pageStatus = pagination?.querySelector('[data-page-status]');
+    var pageSize = 24;
+    var page = 0;
     function filter() {
       var values = new FormData(filters);
-      var count = 0;
-      cards.forEach(function (card) {
-        var matches = Array.from(values.keys()).every(function (key) {
+      var matching = cards.filter(function (card) {
+        return Array.from(values.keys()).every(function (key) {
           return !values.get(key) || (card.dataset[key] || '').split('|').includes(values.get(key));
         });
-        card.hidden = !matches;
-        if (matches) count++;
       });
-      document.getElementById('result-count').textContent = count + ' ' + (isEV ? 'installer' : isJunk ? 'provider' : 'detailer') + (count === 1 ? '' : 's') + ' · alphabetical order';
-      document.getElementById('no-results').hidden = count !== 0;
+      var pages = Math.max(1, Math.ceil(matching.length / pageSize));
+      page = Math.min(page, pages - 1);
+      var visible = new Set(matching.slice(page * pageSize, (page + 1) * pageSize));
+      cards.forEach(function (card) { card.hidden = !visible.has(card); });
+      var noun = document.body.dataset.providerNoun || 'detailer';
+      document.getElementById('result-count').textContent = matching.length + ' ' + noun + (matching.length === 1 ? '' : 's') + ' · alphabetical order';
+      document.getElementById('no-results').hidden = matching.length !== 0;
+      if (pagination) {
+        pagination.hidden = pages <= 1;
+        previous.disabled = page === 0;
+        next.disabled = page >= pages - 1;
+        pageStatus.textContent = 'Page ' + (page + 1) + ' of ' + pages;
+      }
     }
+    previous?.addEventListener('click', function () { page--; filter(); });
+    next?.addEventListener('click', function () { page++; filter(); });
     filters.addEventListener('submit', function (event) { event.preventDefault(); });
-    filters.addEventListener('change', filter);
-    filters.addEventListener('reset', function () { setTimeout(filter, 0); });
+    filters.addEventListener('change', function () { page = 0; filter(); track('directory_filter_change',Object.fromEntries(new FormData(filters))); });
+    filters.addEventListener('reset', function () { page = 0; setTimeout(filter, 0); });
+    filter();
   }
   var viewed = false;
   var categoryViewed = false;
   function listingView() {
     if (!categoryViewed && document.body.dataset.categoryPage === 'true' && document.visibilityState === 'visible' && window.JHA?.cookieConsent?.hasAnalyticsConsent?.() === true && typeof window.JHA?.gtagSafe === 'function') {
       categoryViewed = true;
-      track('directory_category_view', {});
+      track('directory_category_view',{});
     }
     if (!viewed && document.visibilityState === 'visible' && document.body.dataset.listing && window.JHA?.cookieConsent?.hasAnalyticsConsent?.() === true && typeof window.JHA?.gtagSafe === 'function') {
       viewed = true;
@@ -53,11 +66,17 @@
     var link = event.target.closest('a');
     if (!link) return;
     if (link.dataset.directoryContact) {
-      // Report the action type only, never the provider address or query string.
+      // Classify the actual destination, never the visible label. Do not send
+      // phone numbers, email addresses or destination query strings to GA.
       var href = (link.getAttribute('href') || '').trim();
       var method = /^https?:\/\//i.test(href) ? 'provider_website'
         : /^tel:/i.test(href) ? 'phone' : /^mailto:/i.test(href) ? 'email' : '';
-      if (method) track('directory_contact_click', { listing_id: link.dataset.directoryContact, contact_method: method });
+      if (method) track('directory_contact_click', {
+        listing_id: link.dataset.directoryContact, contact_method: method,
+        contact_link: method === 'provider_website'
+          ? (['website', 'source', 'booking'].includes(link.dataset.directoryLink) ? link.dataset.directoryLink : 'website')
+          : method
+      });
     }
     if (link.dataset.directoryInterest) track('directory_interest_click', { interest_type: link.dataset.directoryInterest, contact_method: 'email' });
   });
