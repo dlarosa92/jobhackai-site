@@ -7,6 +7,7 @@ on:
       - 'resume-feedback-pro.html'
       - 'linkedin-optimizer.html'
       - 'pricing.html'
+      - 'js/stripe-integration.js'
       - 'voice-interview.html'
       - 'js/auth-tool-return.js'
       - 'js/login-page.js'
@@ -58,6 +59,8 @@ jobs:
           PREVIEW_TEST_BROWSER: webkit
           TOOL_TELEMETRY_TEST_BROWSER: webkit
       - run: node --test app/functions/_lib/__tests__/allowance-reset.test.mjs app/functions/_lib/__tests__/terms-acceptance-client.test.mjs
+      - run: npm run test:ui:pricing-navigation
+        working-directory: app
       - run: npm run test:ui:free-tools
         working-directory: app
       - run: npm run build
