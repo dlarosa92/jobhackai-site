@@ -255,11 +255,12 @@ test('scheduled retention converts raw tombstone emails in every mode and logs c
 });
 test('scheduled retention tombstone conversion ignores INACTIVITY_TEST_UID and counts every unconverted row',async t=>{
   const f=setup(t),logs=cleanerLogs(t);delete f.env.INACTIVITY_MODE;
-  const rows=[];for(let i=0;i<101;i++)rows.push(`('gone${i}','gone${i}@example.test')`);
+  const rows=[];for(let i=0;i<45;i++)rows.push(`('gone${i}','gone${i}@example.test')`);
   f.db.exec(`INSERT INTO deleted_auth_ids(auth_id,email) VALUES${rows.join(',')}`);
   const first=await f.run();assert.equal(first.mode,'audit');
-  assert.deepEqual(first.tombstones,{converted:100,skipped:0,failed:0,remaining:1});assert.equal(first.retention_failed,0);
-  const second=await f.run();assert.deepEqual(second.tombstones,{converted:1,skipped:0,failed:0,remaining:0});
+  assert.deepEqual(first.tombstones,{converted:20,skipped:0,failed:0,remaining:25});assert.equal(first.retention_failed,0);
+  const second=await f.run();assert.deepEqual(second.tombstones,{converted:20,skipped:0,failed:0,remaining:5});
+  const third=await f.run();assert.deepEqual(third.tombstones,{converted:5,skipped:0,failed:0,remaining:0});
   assert.equal(await f.db.prepare("SELECT COUNT(*) AS n FROM deleted_auth_ids WHERE email LIKE '%@%'").first('n'),0);
   assert.equal(await f.count('users'),1);assert.equal(f.calls.length,0);
   for(const line of logs)assert.doesNotMatch(line,/@|example\.test|sha256:|gone|owner/i);

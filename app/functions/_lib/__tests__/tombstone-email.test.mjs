@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createHash, webcrypto } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { sqliteD1 } from './sqlite-d1-helper.mjs';
-import { tombstoneEmailHash, isTombstoneEmailHash, convertTombstoneEmails } from '../tombstone-email.js';
+import { tombstoneEmailHash, isTombstoneEmailHash, convertTombstoneEmails, TOMBSTONE_CONVERSION_BATCH } from '../tombstone-email.js';
 import { writeDeletedTombstone, isTrialEligible } from '../db.js';
 if(!globalThis.crypto)globalThis.crypto=webcrypto;
 
@@ -93,6 +93,18 @@ test('conversion hashes raw tombstones, skips hashed ones, respects its batch bo
   assert.deepEqual(await convertTombstoneEmails(f.db),{converted:0,skipped:0,failed:0,remaining:0});
   for(const result of [first,second])for(const value of Object.values(result))assert.equal(typeof value,'number');
   assert.equal(await f.raw(),0);assert.deepEqual(logs,[]);
+});
+
+test('a default conversion run converts at most 20 rows and counts the rest as remaining',async t=>{
+  const f=setup(t),logs=captureLogs(t);assert.equal(TOMBSTONE_CONVERSION_BATCH,20);
+  const rows=[];for(let i=0;i<23;i++)rows.push(`('a${String(i).padStart(2,'0')}','raw${i}@example.test')`);
+  f.db.exec(`INSERT INTO deleted_auth_ids(auth_id,email) VALUES${rows.join(',')}`);
+  for(const limit of [0,21,1.5,'20'])await assert.rejects(convertTombstoneEmails(f.db,{limit}),/tombstone_conversion_limit_invalid/);
+  assert.equal(await f.raw(),23);
+  assert.deepEqual(await convertTombstoneEmails(f.db),{converted:20,skipped:0,failed:0,remaining:3});assert.equal(await f.raw(),3);
+  for(let i=0;i<20;i++)assert.equal(await f.email(`a${String(i).padStart(2,'0')}`),expected(`raw${i}@example.test`));
+  assert.deepEqual(await convertTombstoneEmails(f.db),{converted:3,skipped:0,failed:0,remaining:0});assert.equal(await f.raw(),0);
+  assert.deepEqual(logs,[]);
 });
 
 test('a failed remaining count keeps the conversions already made and is counted as a failure',async t=>{
