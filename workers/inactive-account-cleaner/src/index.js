@@ -30,9 +30,11 @@ export async function runInactiveAccountCleanup(env,{afterUserId}={}) {
   const results={mode,database_candidates:0,after_user_id:after,next_user_id:0,resumed:0,completed:0,pending:0,
     withdrawn:0,warnings_accepted:0,warnings_rejected:0,uncertain:0,skipped:0,billing_unverified:0,failed:0,retention_failed:0};
   // Tombstones written before hashing are converted in bounded batches in
-  // every mode. A failure is only counted: it never stops notice handling or
-  // deletion work and never holds the cursor, but it marks the run for review.
-  try { results.tombstones=await convertTombstoneEmails(db,{scope}); }
+  // every mode and outside INACTIVITY_TEST_UID's scope. A failure is only
+  // counted: it never stops notice handling or deletion work and never holds
+  // the cursor, but it marks the run for review. Converted rows match only the
+  // hash aware trial check, so this build follows that Pages change (README).
+  try { results.tombstones=await convertTombstoneEmails(db); }
   catch (_) { results.tombstones={converted:0,skipped:0,failed:1,remaining:null}; }
   results.retention_failed+=results.tombstones.failed;
   // Notices already queued by completed erasure run independently. New erasure

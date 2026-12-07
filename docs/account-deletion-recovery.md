@@ -170,7 +170,7 @@ December 6 update: audit is no longer read-only for notices. Redaction and recei
 
 ## Deletion tombstone hashing (December 6)
 
-The fraud-prevention tombstone no longer stores an address. `deleted_auth_ids.email` keeps a one way hash of the normalized address, the trial check matches that hash (and, until conversion completes everywhere, the raw value of older rows), and the inactive account cleaner converts older rows in bounded batches in every mode. See [deletion tombstone addresses](../workers/inactive-account-cleaner/README.md#deletion-tombstone-addresses).
+The fraud-prevention tombstone no longer stores an address. `deleted_auth_ids.email` keeps a one way hash of the normalized address, the trial check matches that hash (and, until conversion completes everywhere, the raw value of older rows), and the inactive account cleaner converts older rows in bounded batches in every mode, across every tombstone whatever `INACTIVITY_TEST_UID` says, so its `remaining` count covers the whole table. Converted rows match only the hash aware trial check, so an environment's cleaner is deployed only after its Pages deployment includes that check, and Pages is not rolled back past it once conversion has run. See [deletion tombstone addresses](../workers/inactive-account-cleaner/README.md#deletion-tombstone-addresses).
 
 ## Interrupted deletion execution recovery (draft)
 
