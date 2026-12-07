@@ -7,6 +7,7 @@ import { accountOperationEnv } from '../account-operation-scope.js';
 import { assertStripeKeyMatchesEnvironment, redactId } from '../stripe-environment.js';
 import { readSubscriptionPeriod } from '../stripe-identity.js';
 import { planToPrice, priceIdToPlan, planRank, pickBestSubscription, kvCusKey } from '../billing-utils.js';
+import { updateUserPlan as realUpdateUserPlan, resetFeatureDailyUsage as realResetFDU, resetUsageEvents as realResetUE } from '../db.js';
 import { buildUpgradeCheckoutSessionBody, selectSubscriptionsToCancel, ENTITLED_SUBSCRIPTION_STATUSES } from '../billing-ownership.js';
 
 // Runs the shipped /api/upgrade-plan route. Auth, customer lookup, Stripe and
@@ -22,7 +23,7 @@ function harness(t, { subscription = null, checkoutStatus = 200 } = {}) {
   for (const level of LEVELS) t.mock.method(console, level, capture[level]);
   const env = { ENVIRONMENT: 'qa', FIREBASE_PROJECT_ID: 'fixture', STRIPE_SECRET_KEY: 'sk_test_fixture',
     FRONTEND_URL: 'https://qa.jobhackai.io', STRIPE_PRICE_WEEKLY: 'price_weekly', STRIPE_PRICE_MONTHLY: 'price_monthly',
-    STRIPE_PRICE_ESSENTIAL: 'price_essential', JOBHACKAI_KV: { get: async () => 'cus_fixtureCustomer01', put: async () => {} } };
+    STRIPE_PRICE_ESSENTIAL: 'price_essential', DB: { prepare: () => ({ ...{ first: async () => ({ id: 7 }), run: async () => ({ meta: { changes: 1 } }), all: async () => ({ results: [] }) }, bind: () => ({ first: async () => ({ id: 7 }), run: async () => ({ meta: { changes: 1 } }), all: async () => ({ results: [] }) }) }) }, JOBHACKAI_KV: { get: async () => 'cus_fixtureCustomer01', put: async () => {} } };
   const ctx = vm.createContext({ console: capture, Request, Response, URL, URLSearchParams, TextEncoder, Date,
     crypto: { randomUUID: () => 'fixed-upgrade-attempt', subtle: webcrypto.subtle },
     accountOperationEnv, assertStripeKeyMatchesEnvironment, redactId, readSubscriptionPeriod,
@@ -32,8 +33,8 @@ function harness(t, { subscription = null, checkoutStatus = 200 } = {}) {
     verifyFirebaseIdToken: async () => ({ uid: UID, payload: { email: 'owner@example.test' } }),
     resolveStaleCustomerFromKV: async (_env, _uid, customerId) => ({ customerId }),
     cacheCustomerId: async () => {}, listSubscriptions: async () => subscription ? [subscription] : [],
-    invalidateBillingCaches: async () => {}, updateUserPlan: async () => {},
-    resetFeatureDailyUsage: async () => {}, resetUsageEvents: async () => {},
+    invalidateBillingCaches: async () => {}, updateUserPlan: realUpdateUserPlan,
+    resetFeatureDailyUsage: realResetFDU, resetUsageEvents: realResetUE,
     assertNoCrossUserStripeIds: async () => ({ ok: true }), saveCheckoutAttribution: async () => {},
     stripe: async (_env, path) => {
       if (path === '/checkout/sessions') {
@@ -85,7 +86,7 @@ for (const [tag, targetPlan, options, status] of cases) {
     assert.equal(lines.length, 1, `expected one "${tag}" line`);
     assert.ok(h.lines.length > 1);
     for (const args of h.lines) {
-      assert.equal(text(args).includes(UID), false, 'Firebase UID logged in clear: ' + String(args[0]));
+      assert.equal(text(args).includes(UID), false, 'Firebase UID logged in clear: ' + text(args));
       assert.equal(text(args).includes(SUB_ID), false, 'subscription id logged in clear: ' + String(args[0]));
     }
     assert.ok(text(lines[0]).includes(redactId(UID)), 'the line keeps the redacted UID for correlation');
