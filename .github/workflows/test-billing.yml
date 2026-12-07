@@ -20,6 +20,7 @@ on:
       - 'workers/voice-deadlines/**'
       - 'app/db/**'
       - 'app/scripts/**'
+      - 'docs/account-operation-reconciliation.md'
       - 'scripts/verify-billing-migrations.sh'
       # Operator scripts: the pinned wrangler guard scans scripts/ too.
       - 'scripts/**'
@@ -40,6 +41,7 @@ on:
       - 'workers/voice-deadlines/**'
       - 'app/db/**'
       - 'app/scripts/**'
+      - 'docs/account-operation-reconciliation.md'
       - 'scripts/verify-billing-migrations.sh'
       # Operator scripts: the pinned wrangler guard scans scripts/ too.
       - 'scripts/**'
