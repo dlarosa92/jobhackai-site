@@ -1,5 +1,5 @@
 // ATS Score Persistence endpoint
-// Stores ATS scores in KV + Firebase Firestore hybrid for cross-device continuity
+// Stores ATS scores in KV and mirrors them to D1 for cross-device continuity
 
 import { getBearer, verifyFirebaseIdToken } from '../_lib/firebase-auth.js';
 import { getOrCreateUserByAuthId, isD1Available, getDb, upsertResumeSessionWithScores, getFirstResumeSnapshot, setFirstResumeSnapshot } from '../_lib/db.js';
@@ -37,7 +37,7 @@ function json(data, status = 200, origin, env) {
 }
 
 /**
- * Store ATS score in KV + Firestore
+ * Store ATS score in KV and mirror it to D1
  */
 export async function onRequest(context) {
   const { request, env } = context;
@@ -275,15 +275,6 @@ export async function onRequest(context) {
         console.warn('[ATS-SCORE-PERSIST] D1 mirror/first-snapshot failed (non-fatal):', e);
         // TODO: increment metrics counter for D1 write failures here
       }
-    }
-
-    // Mirror to Firestore (for analytics and multi-device continuity)
-    // Note: Firestore write requires Firebase Admin SDK or REST API
-    // For now, we'll log the intent - full Firestore integration can be added later
-    if (env.FIREBASE_PROJECT_ID) {
-      // Firestore write would go here
-      // For now, we rely on KV storage
-      console.log('[ATS-SCORE-PERSIST] Firestore sync intent logged', { uid, resumeId });
     }
 
     return json({
