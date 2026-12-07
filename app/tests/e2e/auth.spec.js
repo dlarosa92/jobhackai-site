@@ -251,7 +251,15 @@ test.describe('Authentication', () => {
       }, { timeout: 15000 });
 
       await expect(page.locator('#resendVerifyBtn')).toBeVisible();
-      await expect(page.locator('#resendVerifyBtn')).toBeEnabled();
+
+      // The login page left as soon as the account existed; this page sends
+      // the verification email itself and reports the outcome. The resend
+      // button is disabled while that send is in flight.
+      await expect(page.locator('#verifyStatus')).toHaveText(
+        /Verification email sent|Automatic send failed|could not send the verification email automatically/i,
+        { timeout: 25000 }
+      );
+      await expect(page.locator('#resendVerifyBtn')).toBeEnabled({ timeout: 25000 });
 
       await page.locator('#resendVerifyBtn').click();
 

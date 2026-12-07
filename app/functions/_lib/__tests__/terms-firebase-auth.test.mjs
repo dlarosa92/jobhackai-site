@@ -95,7 +95,8 @@ function page({ local = {}, session = {}, tokenSession = false, credential = nul
     storeTokens() {}, clearTokens() { sessionStorage.removeItem('firebase_id_token'); },
     tokenManagerIsAuthenticated: () => tokenSession, getIdTokenSync: () => sessionStorage.getItem('firebase_id_token'),
     apiFetchJSON: async () => ({ plan: 'free' }),
-    holdSignupReceipt: () => false, sendHeldSignup: () => false, markSignInConfirmed() {}
+    holdSignupReceipt: () => false, sendHeldSignup: () => false, markSignInConfirmed() {},
+    holdSignupFollowUp: () => false
   };
   ctx.globalThis = ctx;
   vm.createContext(ctx);

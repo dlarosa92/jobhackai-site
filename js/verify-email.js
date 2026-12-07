@@ -1,5 +1,7 @@
 import authManager from './firebase-auth.js';
 import { createAuthToolReturn } from './auth-tool-return.js';
+import { runClaimedSignupFollowUp } from './signup-follow-up.js';
+import { sendHeldSignup } from './signup-receipt.js';
 const toolReturn = createAuthToolReturn(window.location);
 
 document.addEventListener('DOMContentLoaded', async () => {
@@ -10,6 +12,11 @@ document.addEventListener('DOMContentLoaded', async () => {
     window.location.replace(toolReturn.carryTo('/login.html'));
     return;
   }
+
+  // A new account's sign_up event waits in this tab as a one use receipt (the
+  // login page left without sending it). Sending it here does not depend on
+  // which copy of js/firebase-auth.js the browser has cached.
+  try { sendHeldSignup(user); } catch (_) {}
 
   // Social (non-password) users skip verification
   if (!authManager.isEmailPasswordUser(user)) {
@@ -239,6 +246,36 @@ document.addEventListener('DOMContentLoaded', async () => {
       }
     }
   }
+
+  // A new email account arrives here before its verification email exists:
+  // the login page left as soon as the account was created and only noted the
+  // rest on the device. Taking the note comes first, so a reload or a second
+  // tab cannot send a second email.
+  runClaimedSignupFollowUp(user, (account, note) => (typeof authManager.completeSignupFollowUp === 'function'
+    ? authManager.completeSignupFollowUp(account, note)
+    : authManager.sendVerificationEmail().then(result => result?.success === true && !result.alreadyVerified)), {
+    onStart() {
+      applyResendCooldown(0); // Stops a countdown left by an earlier account.
+      setResendButton(true, 'Sending...');
+      setStatus('Sending your verification email...', false);
+    },
+    onDone(sent) {
+      if (routingInProgress) return;
+      if (sent) {
+        setStatus('Verification email sent. Check your inbox (and spam).', false);
+        if (IS_PROD_APP_HOST) {
+          applyResendCooldown(Date.now() + PROD_INITIAL_RESEND_COOLDOWN_MS);
+        } else {
+          setResendButton(false);
+        }
+        return;
+      }
+      applyResendCooldown(0);
+      setStatus(IS_PROD_APP_HOST
+        ? 'We could not send the verification email automatically. Click "Resend link" to try now.'
+        : 'Automatic send failed. Click "Resend link" to send the verification email.', true);
+    }
+  });
 
   window.addEventListener('beforeunload', () => {
     if (resendCooldownTimer) {

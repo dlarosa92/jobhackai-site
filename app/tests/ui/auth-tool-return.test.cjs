@@ -139,6 +139,7 @@ function verificationSenderFixture() {
       await sender._sendVerificationEmail(window.__authFixture.getCurrentUser(),'fixture');
       return {success:true};
     };
+    window.__authFixture.sendSignupEmail=user=>sender._sendVerificationEmail(user,'signup');
   `;
 }
 
@@ -244,11 +245,21 @@ async function fixture(t, { query = '?redirect=%2Flinkedin-optimizer.html', exis
       const terms = "import { retryPendingTermsAcceptance } from '/js/terms-acceptance.js';" +
         'const retryTerms = user => { if (user) retryPendingTermsAcceptance(user); };' +
         'retryTerms(window.__authFixture.getCurrentUser()); window.__authFixture.onAuthStateChange(retryTerms);';
-      return route.fulfill({ contentType: 'application/javascript', body: terms + sender + 'export default window.__authFixture; export const waitForAuthReady=window.__authFixture.waitForAuthReady; export const AUTH_PENDING={_authPending:true};' });
+      // Like js/firebase-auth.js, signUp only notes what the new account
+      // still needs; the verify email page claims the note and does it.
+      const followUp = "import { holdSignupFollowUp } from '/js/signup-follow-up.js';" +
+        '{ const fixture = window.__authFixture, signUp = fixture.signUp;' +
+        'fixture.signUp = async (...args) => { const result = await signUp(...args);' +
+        "return holdSignupFollowUp(result.user, { displayName: 'Synthetic Candidate' }) ? { ...result, verificationEmailSent: null } : result; };" +
+        'fixture.completeSignupFollowUp = async (user, note) => {' +
+        "const done = JSON.parse(sessionStorage.getItem('__fixture_follow_ups') || '[]'); done.push(note.displayName);" +
+        "sessionStorage.setItem('__fixture_follow_ups', JSON.stringify(done));" +
+        'if (fixture.sendSignupEmail) await fixture.sendSignupEmail(user); return true; }; }';
+      return route.fulfill({ contentType: 'application/javascript', body: terms + followUp + sender + 'export default window.__authFixture; export const waitForAuthReady=window.__authFixture.waitForAuthReady; export const AUTH_PENDING={_authPending:true};' });
     }
     if (url.pathname === '/js/firebase-config.js') return route.fulfill({contentType:'application/javascript',body:'export const firebaseConfig={};'});
     if (url.pathname === '/js/analytics.js') return route.fulfill({ contentType: 'application/javascript', body: 'export function identifyUser(){}' });
-    if (url.pathname.startsWith('/js/') && !['/js/login-page.js', '/js/auth-tool-return.js', '/js/terms-acceptance.js', '/js/signup-receipt.js', '/js/auth-timing.js', '/js/verify-email.js', '/js/auth-action.js'].includes(url.pathname)) {
+    if (url.pathname.startsWith('/js/') && !['/js/login-page.js', '/js/auth-tool-return.js', '/js/terms-acceptance.js', '/js/signup-receipt.js', '/js/signup-follow-up.js', '/js/auth-timing.js', '/js/verify-email.js', '/js/auth-action.js'].includes(url.pathname)) {
       return route.fulfill({ contentType: 'application/javascript', body: '' });
     }
     if (!['/login.html', '/verify-email.html', '/auth/action'].includes(url.pathname) && !/^\/(css|js|assets)\//.test(url.pathname)) {
@@ -320,6 +331,37 @@ test('explicit signup mode opens signup and carries the tool after synthetic reg
   await page.waitForURL('**/verify-email.html?*');
   assert.equal(new URL(page.url()).searchParams.get('redirect'), target);
   assert.ok(requests.every(r => r.path === '/api/accept-terms'));
+  assert.deepEqual(errors, []);
+});
+
+test('a new email account leaves at once; the verify page sends its one verification email and its sign_up event', async t => {
+  const { page, errors } = await fixture(t, { query: '?mode=signup', captureEmail: true });
+  for (const [id, value] of [['firstName', 'Synthetic'], ['lastName', 'Candidate'], ['signupEmail', 'synthetic@example.test'], ['signupPassword', 'SyntheticPass123']]) {
+    await page.locator('#' + id).fill(value);
+  }
+  await page.locator('#acceptTerms').check();
+  await page.locator('#signupContinueBtn').click();
+  await page.waitForURL('**/verify-email.html?*');
+  // The login page did not send it, so it does not claim that it was sent.
+  assert.equal(new URL(page.url()).searchParams.get('sent'), null);
+  await page.waitForFunction(() => window.__capturedVerificationSettings?.length === 1);
+  await page.waitForFunction(() => /Verification email sent/.test(document.getElementById('verifyStatus')?.textContent || ''));
+  assert.equal(await page.locator('#resendVerifyBtn').isEnabled(), true);
+  const state = () => page.evaluate(() => ({
+    followUps: JSON.parse(sessionStorage.getItem('__fixture_follow_ups') || '[]'),
+    signups: JSON.parse(sessionStorage.getItem('__fixture_auth_events') || '[]').filter(event => event.name === 'sign_up'),
+    note: localStorage.getItem('jha:signup-follow-up'), receipt: sessionStorage.getItem('jha_signup_receipt') }));
+  const first = await state();
+  assert.deepEqual(first.followUps, ['Synthetic Candidate']);
+  assert.deepEqual(first.signups.map(event => event.params.method), ['email']);
+  assert.equal(first.note, null);
+  assert.equal(first.receipt, null);
+  // A reload sends nothing more: the note and the receipt were taken.
+  await page.reload();
+  await page.waitForFunction(() => Array.isArray(window.__capturedVerificationSettings) && window.FirebaseAuthManager);
+  await page.waitForTimeout(300);
+  assert.equal(await page.evaluate(() => window.__capturedVerificationSettings.length), 0);
+  assert.deepEqual(await state(), first);
   assert.deepEqual(errors, []);
 });
 

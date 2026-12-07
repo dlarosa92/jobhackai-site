@@ -73,7 +73,8 @@ function page({ planAnswers = false, redirectResult = null, isNewUser = true, se
     apiFetchJSON: () => planLookup('apiFetchJSON'), retryPendingTermsAcceptance() {},
     markSignInConfirmed: path => steps.push(['confirmed', path]),
     holdSignupReceipt: (user, isNew, method) => { steps.push(['receipt-held', user?.uid, isNew, method]); return true; },
-    sendHeldSignup: user => { steps.push(['receipt-sent', user?.uid ?? null]); return false; }
+    sendHeldSignup: user => { steps.push(['receipt-sent', user?.uid ?? null]); return false; },
+    holdSignupFollowUp: () => false
   };
   ctx.globalThis = ctx;
   vm.createContext(ctx);
