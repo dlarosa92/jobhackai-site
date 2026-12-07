@@ -11,9 +11,6 @@ on:
       - 'app/package.json'
       - 'app/package-lock.json'
       - 'app/tsconfig.json'
-      - 'marketing/**/*.html'
-      - 'marketing/**/*.js'
-      - 'marketing/_headers'
       - '.github/workflows/test-security-hardening.yml'
   push:
     branches: [dev0, develop, main]
@@ -26,9 +23,6 @@ on:
       - 'app/package.json'
       - 'app/package-lock.json'
       - 'app/tsconfig.json'
-      - 'marketing/**/*.html'
-      - 'marketing/**/*.js'
-      - 'marketing/_headers'
       - '.github/workflows/test-security-hardening.yml'
 permissions:
   contents: read
