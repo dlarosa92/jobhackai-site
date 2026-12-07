@@ -225,7 +225,17 @@ document.addEventListener('DOMContentLoaded', async function() {
     // signed in account, with those from before its wait. Any change means a
     // login, signup or logout owns navigation now.
     let authFlowStarts = 0;
-    const startAuthFlow = () => { loginInProgress = true; authFlowStarts += 1; };
+    const clearLogoutIntent = () => {
+      try { sessionStorage.removeItem('logout-intent'); sessionStorage.removeItem('logout-intent-at'); } catch (_) {}
+    };
+    const startAuthFlow = () => {
+      loginInProgress = true;
+      authFlowStarts += 1;
+      // A sign in the person starts replaces a logout that is still being
+      // confirmed. The auth script still signs out the session that logout
+      // left behind, if Firebase has not reported it yet.
+      clearLogoutIntent();
+    };
     // Returning with Back can restore this page exactly as it was left: in
     // the middle of a sign in, its buttons disabled. Start over instead.
     const restoreOnReturn = [];
@@ -463,26 +473,19 @@ document.addEventListener('DOMContentLoaded', async function() {
   // The checkAuth function will redirect if user is authenticated
   (async () => {
     try {
-      const authCheckResult = await checkAuth();
-      // Only clear logout-intent flag after auth check completes
-      // If checkAuth returned true, user was redirected, so flag clearing doesn't matter
-      // If checkAuth returned false, user is not authenticated, safe to clear flag
-      if (hasLogoutIntent) {
-        sessionStorage.removeItem('logout-intent');
-        console.log('✅ Cleared logout-intent flag after auth check completed');
-      }
+      await checkAuth();
     } catch (error) {
-      // EDGE CASE FIX: Log errors but don't block UI
+      // The form is already showing, so the person can proceed.
       console.error('[LOGIN] Background auth check failed:', error.message);
-      // Form is already showing, so user can proceed
-      // Still clear logout-intent flag after error to prevent permanent blocking
-      if (hasLogoutIntent) {
-        // Wait a bit longer on error to ensure any pending auth operations complete
-        setTimeout(() => {
-          sessionStorage.removeItem('logout-intent');
-          console.log('✅ Cleared logout-intent flag after auth check error');
-        }, 1000);
-      }
+    }
+    // The page that logged out left at once and kept its intent. It is cleared
+    // here only once Firebase reports no session on this page: a session that
+    // survived is signed out by the auth script first, so it can never bring
+    // the account back after the intent is gone.
+    if (hasLogoutIntent) {
+      if (typeof authManager.whenSignedOut === 'function') await authManager.whenSignedOut();
+      clearLogoutIntent();
+      console.log('✅ Cleared logout-intent flag after sign out was confirmed');
     }
   })();
   
@@ -547,6 +550,7 @@ document.addEventListener('DOMContentLoaded', async function() {
   googleSignInBtn?.addEventListener('click', async function(e) {
     e.preventDefault();
     startAuthFlow();
+    let recheckSession = false;
     // Show loading state
     const originalText = this.textContent;
     this.textContent = 'Signing in...';
@@ -587,6 +591,7 @@ document.addEventListener('DOMContentLoaded', async function() {
       } else if (result.error) {
         clearTimeout(fallbackRedirectTimeout);
         releaseHeldTermsAcceptance(termsHold);
+        recheckSession = !googleRedirectStarted();
         // Show error (but not if user just closed popup)
         showError(loginError, result.error);
         this.textContent = originalText;
@@ -594,7 +599,10 @@ document.addEventListener('DOMContentLoaded', async function() {
       } else {
         clearTimeout(fallbackRedirectTimeout);
         // Silent failure (user closed popup), unless a redirect sign in started
-        if (!googleRedirectStarted()) releaseHeldTermsAcceptance(termsHold);
+        if (!googleRedirectStarted()) {
+          releaseHeldTermsAcceptance(termsHold);
+          recheckSession = true;
+        }
         this.textContent = originalText;
         this.disabled = false;
       }
@@ -605,13 +613,20 @@ document.addEventListener('DOMContentLoaded', async function() {
       showError(loginError, 'An unexpected error occurred. Please try again.');
       this.textContent = originalText;
       this.disabled = false;
-    } finally { loginInProgress = false; }
+    } finally {
+      loginInProgress = false;
+      // A sign in that ended without one (a closed popup, an error) leaves the
+      // page as it was. If the browser already had a session, whose check
+      // gave way to this click, act on it now.
+      if (recheckSession) checkAuth();
+    }
   });
   
   // ===== LinkedIn SIGN-IN =====
   linkedinSignInBtn?.addEventListener('click', async function(e) {
     e.preventDefault();
     startAuthFlow();
+    let recheckSession = false;
     
     // Show loading state
     const originalText = this.textContent;
@@ -656,6 +671,7 @@ document.addEventListener('DOMContentLoaded', async function() {
         // A same window sign in keeps the held acceptance for the page load
         // that completes it.
         if (!result.redirecting) releaseHeldTermsAcceptance(termsHold);
+        recheckSession = !result.redirecting;
         // Show error (but not if user just closed popup)
         showError(loginError, result.error);
         this.textContent = originalText;
@@ -664,6 +680,7 @@ document.addEventListener('DOMContentLoaded', async function() {
         clearTimeout(fallbackRedirectTimeout);
         releaseHeldTermsAcceptance(termsHold);
         // Silent failure (user closed popup)
+        recheckSession = true;
         this.textContent = originalText;
         this.disabled = false;
       }
@@ -674,7 +691,13 @@ document.addEventListener('DOMContentLoaded', async function() {
       showError(loginError, 'An unexpected error occurred. Please try again.');
       this.textContent = originalText;
       this.disabled = false;
-    } finally { loginInProgress = false; }
+    } finally {
+      loginInProgress = false;
+      // A sign in that ended without one (a closed popup, an error) leaves the
+      // page as it was. If the browser already had a session, whose check
+      // gave way to this click, act on it now.
+      if (recheckSession) checkAuth();
+    }
   });
   
   // ===== EMAIL/PASSWORD LOGIN =====
