@@ -827,19 +827,20 @@ document.addEventListener('DOMContentLoaded', async function() {
           } catch (_) {}
           // Session recording attribution: queued, never awaited.
           if (newUser?.uid) identifyUser(newUser.uid);
-          holdSignupReceipt(newUser, true, 'email', { plan });
+          if (!holdSignupReceipt(newUser, true, 'email', { plan })) {
+            // Neither held nor sent. An earlier copy of the receipt module,
+            // kept by the browser, does not take email signups.
+            window.JHA?.trackEventSafe?.('sign_up', { method: 'email', transport_type: 'beacon' });
+          }
         } catch (analyticsErr) {
           console.warn('Analytics sign_up receipt failed (non-blocking):', analyticsErr);
         }
 
         // The verify email page sends the verification email (it claims the
-        // note signUp left on the device). `sent` is only passed when this
-        // page had to send it itself.
-        const emailForVerify = newUser?.email || email;
+        // note signUp left in the tab). `sent` is only passed when this page
+        // had to send it itself. The address is not put in the URL: the
+        // verify page reads it from the signed in account.
         const verifyUrl = new URL('verify-email.html', window.location.href);
-        if (emailForVerify) {
-          verifyUrl.searchParams.set('email', emailForVerify);
-        }
         if (result.verificationEmailSent === false) {
           verifyUrl.searchParams.set('sent', '0');
         } else if (result.verificationEmailSent === true) {
