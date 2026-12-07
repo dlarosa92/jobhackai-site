@@ -35,7 +35,7 @@ const deferred = () => {
 // which cannot say when Firebase reports no session.
 function harness({ fail = false, search = '', plan = null, syncUser = false, emailSent = null, receiptHeld = true, afterLogout = false, confirmsSignOut = true } = {}) {
   const signedOut = deferred();
-  const signup = deferred(), authReady = deferred(), login = deferred(), oauth = deferred(), checkout = deferred();
+  const signup = deferred(), authReady = deferred(), login = deferred(), oauth = deferred(), checkout = deferred(), linkedin = deferred();
   const events = [], redirects = [], clicks = {}, marks = [], heldSignups = [], tokenRefreshes = [], pageListeners = {};
   let unsubscribed = 0;
   let timers = [], nextTimer = 1;
@@ -95,7 +95,8 @@ function harness({ fail = false, search = '', plan = null, syncUser = false, ema
         return { success: true, user };
       },
       signInWithGoogle: async () => { events.push(['oauth-call', 'Google']); authListener(user); return oauth.promise; },
-      signInWithLinkedIn: async () => { events.push(['oauth-call', 'LinkedIn']); authListener(user); return oauth.promise; }
+      // `linkedin` answers this one alone, for a test that runs both providers at once.
+      signInWithLinkedIn: async () => { events.push(['oauth-call', 'LinkedIn']); authListener(user); return Promise.race([oauth.promise, linkedin.promise]); }
     },
     signupForm: { addEventListener: (_event, callback) => { submit = callback; } },
     loginForm: { addEventListener: (_event, callback) => { loginSubmit = callback; } },
@@ -131,7 +132,7 @@ function harness({ fail = false, search = '', plan = null, syncUser = false, ema
     section('  signupForm?.addEventListener', '  // ===== FORGOT PASSWORD') +
     '\nthis.backgroundCheck = checkAuth;' +
     (afterLogout ? section('  // UX FIX: Run auth check', "  // Don't return early") : ''), ctx);
-  return { signup, authReady, login, oauth, checkout, events, redirects, fields, marks, heldSignups, tokenRefreshes,
+  return { signup, authReady, login, oauth, linkedin, checkout, events, redirects, fields, marks, heldSignups, tokenRefreshes,
     get pendingTimers() { return timers.length; },
     get unsubscribed() { return unsubscribed; },
     // The browser restored this page from its back/forward cache.
@@ -601,6 +602,22 @@ test('a LinkedIn same window sign in that is leaving the page does not act on an
   h.oauth.resolve({ success: false, error: 'Redirecting to authentication...', redirecting: true });
   await attempt;
   await settle();
+  assert.deepEqual(h.redirects, []);
+});
+
+test('a sign in that ends while a newer one owns the page neither rechecks the session nor frees the page', async () => {
+  const h = harness({ plan: 'pro' });
+  h.authReady.resolve(h.user);
+  const google = h.signInWith('Google'); // Its popup is open.
+  h.signInWith('LinkedIn');              // A second sign in, started before the first ended.
+  h.linkedin.resolve({ success: true, user: h.user }); // It completes and asks for its checkout.
+  await settle();
+  h.oauth.resolve({ success: false });   // Then the Google popup is closed.
+  await google; await settle();
+  assert.equal(h.events.filter(event => event[0] === 'fetch').length, 1, 'one checkout, not a second from a recheck');
+  h.publishAuth(); // Firebase reports the account again: the LinkedIn sign in still owns navigation.
+  await settle();
+  assert.equal(h.events.filter(event => event[0] === 'fetch').length, 1);
   assert.deepEqual(h.redirects, []);
 });
 

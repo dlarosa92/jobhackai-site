@@ -1,6 +1,7 @@
 // Logout leaves the page at once and keeps its intent in the tab. The next
-// page's auth script signs out a session that survived, and the login page
-// clears the intent only once Firebase reports no session.
+// page's auth script drops what the tab kept of the session before Firebase
+// reads it, and the login page clears the intent only once Firebase reports
+// no session.
 // - js/navigation.js logout() runs in a vm with recording stubs; timers never fire.
 // - The real js/firebase-auth.js runs in a vm; the Firebase SDK, sibling
 //   modules and browser globals are stubbed.
@@ -72,9 +73,10 @@ const sdkUser = uid => ({ uid, email: uid + '@example.test', emailVerified: true
   getIdTokenResult: async () => ({ claims: { user_id: uid, firebase: { sign_in_provider: 'password' } } }), reload: async () => {} });
 
 // `signOutFails`: the SDK call rejects. `linkedInTokens`: the tab still holds LinkedIn tokens.
-function authPage({ session = {}, local = {}, signOutFails = false, linkedInTokens = false } = {}) {
+// `holdSignOut`: the SDK sign out stays unanswered until `releaseSignOut()`.
+function authPage({ session = {}, local = {}, signOutFails = false, linkedInTokens = false, holdSignOut = false } = {}) {
   const steps = [], cookies = [];
-  let authListener, tokens = linkedInTokens;
+  let authListener, tokens = linkedInTokens, releaseSignOut = () => {};
   const localStorage = storage(local), sessionStorage = storage(session);
   const window = {
     location: { href: 'https://app.jobhackai.io/login.html', search: '', hostname: 'app.jobhackai.io', origin: 'https://app.jobhackai.io', protocol: 'https:' },
@@ -101,10 +103,14 @@ function authPage({ session = {}, local = {}, signOutFails = false, linkedInToke
     signOut: async () => {
       steps.push(['sdk-sign-out']);
       if (signOutFails) throw Object.assign(new Error('offline'), { code: 'auth/network-request-failed' });
+      if (holdSignOut) await new Promise(resolve => { releaseSignOut = resolve; });
       // Like the SDK: its listeners hear that the session is gone.
       Promise.resolve().then(() => authListener(null));
     },
-    signInWithEmailAndPassword() {}, signInWithPopup() {}, signInWithRedirect() {}, createUserWithEmailAndPassword() {},
+    // Like the SDK: the new account is reported to its listeners.
+    signInWithEmailAndPassword: async () => { steps.push(['sdk-sign-in']); const user = sdkUser('newcomer'); authListener(user); return { user }; },
+    createUserWithEmailAndPassword: async () => { steps.push(['sdk-sign-up']); const user = sdkUser('newcomer'); authListener(user); return { user }; },
+    signInWithPopup() {}, signInWithRedirect() {},
     sendPasswordResetEmail() {}, updateProfile() {}, sendEmailVerification() {}, applyActionCode() {}, checkActionCode() {},
     verifyPasswordResetCode() {}, confirmPasswordReset() {},
     firebaseConfig: {}, createAuthToolReturn: () => ({ carryTo: url => url, destination: () => '/dashboard.html' }),
@@ -120,10 +126,47 @@ function authPage({ session = {}, local = {}, signOutFails = false, linkedInToke
   let confirmed = false;
   ctx.authManager.whenSignedOut().then(() => { confirmed = true; });
   return { steps, cookies, localStorage, sessionStorage, authManager: ctx.authManager, firebaseReports: user => authListener(user),
+    releaseSignOut: () => releaseSignOut(), linkedInSignsIn: () => { tokens = true; sessionStorage.setItem('linkedin_oidc_id_token', 'oidc-new'); },
     count: name => steps.filter(step => step[0] === name).length, get confirmed() { return confirmed; } };
 }
 
-test('a session that outlived the page that logged out is signed out by the next page and never handed to it', async () => {
+const shard = 'firebase:authUser:fixture-key:[DEFAULT]';
+const kept = store => [...store.values.keys()].filter(key => key.startsWith('firebase:authUser:'));
+
+test('after a logout, what the tab kept of the session is dropped while the auth script loads: Firebase starts signed out', async () => {
+  const p = authPage({ linkedInTokens: true, local: { [shard]: '{"uid":"survivor"}' },
+    session: { 'logout-intent': '1', 'logout-intent-at': String(Date.now()), [shard]: '{"uid":"survivor"}', linkedin_oidc_id_token: 'oidc-fixture' } });
+  // Before Firebase has reported anything.
+  assert.deepEqual(kept(p.sessionStorage), []);
+  assert.deepEqual(kept(p.localStorage), []);
+  assert.equal(p.count('tokens-cleared'), 1);
+  assert.equal(p.sessionStorage.getItem('linkedin_oidc_id_token'), null);
+  assert.equal(p.confirmed, false);
+  p.firebaseReports(null);
+  await settle();
+  assert.equal(p.confirmed, true);
+  assert.equal(p.count('sdk-sign-out'), 0, 'nothing was left to sign out');
+  assert.equal(p.count('broadcast'), 0, 'no other tab, and no listener on this page, is told a second time');
+  assert.equal(p.count('linkedin-restore'), 0);
+  assert.equal(p.sessionStorage.getItem('logout-intent'), '1', 'the auth script leaves the intent to the login page');
+});
+
+test('without a logout, or returning from a Google sign in, the kept session is left alone', async () => {
+  const signedIn = authPage({ session: { [shard]: '{"uid":"member"}' }, linkedInTokens: true });
+  assert.deepEqual(kept(signedIn.sessionStorage), [shard]);
+  assert.equal(signedIn.count('tokens-cleared'), 0);
+
+  // The first report on that page is the new Google account, not a kept session.
+  const returning = authPage({ session: { 'logout-intent': '1', 'logout-intent-at': String(Date.now()), 'google-redirect-in-progress': '1', [shard]: '{"uid":"google-user"}' } });
+  assert.deepEqual(kept(returning.sessionStorage), [shard]);
+  returning.sessionStorage.removeItem('logout-intent'); // Cleared when that sign in started.
+  returning.firebaseReports(sdkUser('google-user'));
+  await settle();
+  assert.equal(returning.count('sdk-sign-out'), 0);
+  assert.equal(returning.authManager.getCurrentUser()?.uid, 'google-user');
+});
+
+test('a session Firebase still reports after the logout is signed out by the next page, quietly, and never handed to it', async () => {
   const p = authPage({ session: { 'logout-intent': '1' }, local: { 'auth-user': '{}', 'user-plan': 'pro' } });
   p.firebaseReports(sdkUser('survivor'));
   p.firebaseReports(sdkUser('survivor')); // Firebase may report it again meanwhile.
@@ -132,6 +175,7 @@ test('a session that outlived the page that logged out is signed out by the next
   assert.equal(p.confirmed, false, 'not signed out yet: the login page keeps the intent');
   await settle();
   assert.equal(p.count('sdk-sign-out'), 1);
+  assert.equal(p.count('broadcast'), 0, 'other tabs heard about the logout from the page that logged out');
   assert.equal(p.confirmed, true, 'Firebase then reported no session');
   assert.deepEqual(p.steps.filter(step => step[0] === 'page-notified' && step[1] !== null), [], 'the page never sees the account');
   assert.equal(p.authManager.getCurrentUser(), null);
@@ -174,12 +218,20 @@ test('sign out clears what the browser keeps about the account even when the SDK
 
 test('LinkedIn tokens left by an unfinished sign out are cleared, not used to restore the session', async () => {
   const p = authPage({ session: { 'logout-intent': '1', linkedin_oidc_id_token: 'oidc-fixture' }, linkedInTokens: true });
+  assert.equal(p.count('tokens-cleared'), 1, 'while the auth script loads');
   p.firebaseReports(null);
   await settle();
   assert.equal(p.count('linkedin-restore'), 0);
   assert.equal(p.count('tokens-cleared'), 1);
   assert.equal(p.confirmed, true);
   assert.equal(p.authManager.getCurrentUser(), null);
+});
+
+test('a sign out started by the person clears the LinkedIn sign in token too', async () => {
+  const p = authPage({ session: { linkedin_oidc_id_token: 'oidc-fixture' }, linkedInTokens: true });
+  await p.authManager.signOut();
+  assert.equal(p.sessionStorage.getItem('linkedin_oidc_id_token'), null);
+  assert.deepEqual(p.steps.filter(step => step[0] === 'broadcast'), [['broadcast', 'logout']], 'and other tabs are told');
 });
 
 test('a session kept from the logout is signed out even if a new sign in cleared the intent before Firebase reported it', async () => {
@@ -195,17 +247,63 @@ test('a session kept from the logout is signed out even if a new sign in cleared
   p.firebaseReports(sdkUser('newcomer'));
   await settle();
   assert.equal(p.count('sdk-sign-out'), 1, 'only the first report on a page is the kept session');
+  assert.equal(p.count('broadcast'), 0);
   assert.deepEqual(p.steps.filter(step => step[0] === 'page-notified').at(-1), ['page-notified', 'newcomer']);
   assert.equal(p.authManager.getCurrentUser()?.uid, 'newcomer');
 });
 
-test('LinkedIn tokens kept from the logout are cleared even if a new sign in cleared the intent first', async () => {
-  const p = authPage({ session: { 'logout-intent': '1', linkedin_oidc_id_token: 'oidc-fixture' }, linkedInTokens: true });
+test('a LinkedIn sign in that finishes before Firebase first reports keeps its tokens', async () => {
+  const p = authPage({ session: { 'logout-intent': '1', 'logout-intent-at': String(Date.now()), linkedin_oidc_id_token: 'oidc-kept' }, linkedInTokens: true });
+  assert.equal(p.count('tokens-cleared'), 1, 'the kept ones went while the auth script loaded');
+  // The person signs in with LinkedIn at once: the login page clears the intent, the sign in stores its tokens.
   p.sessionStorage.removeItem('logout-intent');
-  p.firebaseReports(null);
+  p.sessionStorage.removeItem('logout-intent-at');
+  p.linkedInSignsIn();
+  p.firebaseReports(null); // Firebase's first report on this page arrives late.
   await settle();
-  assert.equal(p.count('linkedin-restore'), 0);
-  assert.equal(p.count('tokens-cleared'), 1);
+  assert.equal(p.count('tokens-cleared'), 1, 'the new tokens are not taken for kept ones');
+  assert.equal(p.sessionStorage.getItem('linkedin_oidc_id_token'), 'oidc-new');
+  assert.equal(p.count('linkedin-restore'), 1);
+  assert.equal(p.authManager.getCurrentUser()?.uid, 'linkedin-user');
+});
+
+for (const method of ['signIn', 'signUp']) test(`an email ${method} never overtakes the sign out of a kept session`, async () => {
+  const sdkCall = method === 'signIn' ? 'sdk-sign-in' : 'sdk-sign-up';
+  const start = p => p.authManager[method]('new@example.test', 'correct horse', 'New', 'Person');
+  // Firebase is slow to report, and when it does it still has the session: its sign out takes a while.
+  const p = authPage({ session: { 'logout-intent': '1', 'logout-intent-at': String(Date.now()) }, holdSignOut: true });
+  p.sessionStorage.removeItem('logout-intent'); // The login page, as the person submits the form.
+  const signedIn = start(p);
+  await settle();
+  assert.equal(p.count(sdkCall), 0, 'waits for Firebase to report what the tab kept');
+  p.firebaseReports(sdkUser('survivor'));
+  await settle();
+  assert.equal(p.count('sdk-sign-out'), 1);
+  assert.equal(p.count(sdkCall), 0, 'and for that session to be signed out');
+  p.releaseSignOut();
+  const result = await signedIn;
+  await settle();
+  assert.equal(result.success, true);
+  assert.equal(p.count(sdkCall), 1);
+  assert.equal(p.count('sdk-sign-out'), 1);
+  assert.equal(p.authManager.getCurrentUser()?.uid, 'newcomer', 'the new account stays signed in');
+  assert.deepEqual(p.steps.filter(step => step[0] === 'page-notified').at(-1), ['page-notified', 'newcomer']);
+
+  // The usual case: nothing was kept. The first report releases it.
+  const usual = authPage({ session: { 'logout-intent': '1', 'logout-intent-at': String(Date.now()) } });
+  usual.sessionStorage.removeItem('logout-intent');
+  const usualSignIn = start(usual);
+  await settle();
+  assert.equal(usual.count(sdkCall), 0);
+  usual.firebaseReports(null);
+  assert.equal((await usualSignIn).success, true);
+  assert.equal(usual.count('sdk-sign-out'), 0);
+
+  // No logout before this page: nothing to wait for, even if Firebase never reports.
+  const plain = authPage();
+  const plainSignIn = start(plain);
+  assert.equal(plain.count(sdkCall), 1, 'asked at once');
+  assert.equal((await plainSignIn).success, true);
 });
 
 test('a logout intent that never reached the login page lapses and signs nobody out', async () => {

@@ -1,0 +1,201 @@
+// Logout with the shipped pages and scripts, on a host that is not production.
+// Only the Firebase SDK is replaced (by a stub that keeps its session in the
+// tab, as the real one does); every other request is answered from the
+// repository or with an empty reply. Nothing leaves the machine.
+const { test, before, after } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { chromium, webkit } = require('playwright');
+const root = process.env.UI_SOURCE_ROOT || path.resolve(__dirname, '../../..');
+const origin = 'http://dev.jobhackai.test:4196';
+const shard = 'firebase:authUser:stub:[DEFAULT]';
+const elsewhere = 'stub:session-kept-elsewhere';
+const browserType = process.env.AUTH_TEST_BROWSER === 'webkit' ? webkit : chromium;
+let browser;
+before(async () => { browser = await browserType.launch({ headless: true }); });
+after(async () => { await browser?.close(); });
+
+// The session lives under the SDK's own key, or (for one test) somewhere the
+// auth script cannot reach while it loads. `window.__sdk` records what happened.
+const sdkAuth = `
+const KEY = ${JSON.stringify(shard)}, ELSEWHERE = ${JSON.stringify(elsewhere)};
+let current = null; const listeners = [];
+const sdk = window.__sdk = { reports: [], signOuts: 0 };
+const user = data => data && ({ ...data, emailVerified: true, providerData: [{ providerId: 'password' }], displayName: 'Fixture Person',
+  metadata: {}, getIdToken: async () => 'stub-token', getIdTokenResult: async () => ({ claims: {} }), reload: async () => {} });
+const report = () => { sdk.reports.push(current ? current.uid : null); listeners.forEach(listener => listener(current)); };
+export const auth = { get currentUser() { return current; } };
+export function getAuth() { return auth; }
+export const browserSessionPersistence = {}, inMemoryPersistence = {};
+export async function setPersistence() {}
+export function onAuthStateChanged(_auth, listener) {
+  listeners.push(listener);
+  if (listeners.length === 1) setTimeout(() => {
+    const raw = sessionStorage.getItem(KEY) || sessionStorage.getItem(ELSEWHERE);
+    current = raw ? user(JSON.parse(raw)) : null;
+    report();
+  }, 150);
+  return () => {};
+}
+export async function signOut() {
+  sdk.signOuts += 1;
+  sessionStorage.removeItem(KEY); sessionStorage.removeItem(ELSEWHERE);
+  current = null;
+  Promise.resolve().then(report);
+}
+export async function getRedirectResult() { return null; }
+export function getAdditionalUserInfo() { return null; }
+export class GoogleAuthProvider { setCustomParameters() {} }
+export class OAuthProvider { constructor(id) { this.id = id; } credential(value) { return value; } }
+const never = () => new Promise(() => {});
+export const signInWithEmailAndPassword = never, createUserWithEmailAndPassword = never, signInWithPopup = never,
+  signInWithRedirect = never, sendPasswordResetEmail = never, updateProfile = never, sendEmailVerification = never,
+  applyActionCode = never, checkActionCode = never, verifyPasswordResetCode = never, confirmPasswordReset = never,
+  signInWithCredential = never;
+`;
+
+async function site() {
+  const context = await browser.newContext();
+  const navigations = [];
+  // Counts the logout messages each page hears from other 'auth' channels.
+  await context.addInitScript(() => {
+    window.__logoutMessages = 0;
+    try { new BroadcastChannel('auth').addEventListener('message', event => { if (event.data?.type === 'logout') window.__logoutMessages += 1; }); } catch (_) {}
+  });
+  await context.route('**/*', async route => {
+    const request = route.request();
+    const url = new URL(request.url());
+    if (request.isNavigationRequest() && request.frame().parentFrame() === null) navigations.push(url.origin + url.pathname);
+    if (url.hostname === 'www.gstatic.com' && url.pathname.endsWith('/firebase-auth.js')) return route.fulfill({ contentType: 'text/javascript', body: sdkAuth });
+    if (url.hostname === 'www.gstatic.com' && url.pathname.endsWith('/firebase-app.js')) return route.fulfill({ contentType: 'text/javascript', body: 'export function initializeApp() { return {}; }' });
+    if (url.hostname === 'app.jobhackai.io') return route.fulfill({ contentType: 'text/html', body: '<title>production</title>' });
+    if (url.origin !== origin) return route.fulfill({ status: 204, body: '' });
+    if (url.pathname === '/blank') return route.fulfill({ contentType: 'text/html', body: '<title>blank</title>' });
+    if (url.pathname.startsWith('/api/')) return route.fulfill({ status: 404, contentType: 'application/json', body: '{}' });
+    const file = path.join(root, url.pathname);
+    if (!file.startsWith(root) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) return route.fulfill({ status: 404, body: '' });
+    const type = { '.js': 'text/javascript', '.css': 'text/css', '.html': 'text/html', '.svg': 'image/svg+xml', '.json': 'application/json' }[path.extname(file)] || 'application/octet-stream';
+    return route.fulfill({ contentType: type, body: fs.readFileSync(file) });
+  });
+  // A tab that starts on `address` with `session` already in its storage.
+  async function open(address, session = {}) {
+    const page = await context.newPage();
+    await page.goto(origin + '/blank');
+    await page.evaluate(values => { for (const [name, value] of Object.entries(values)) sessionStorage.setItem(name, value); }, session);
+    await page.goto(origin + address);
+    return page;
+  }
+  return { context, navigations, open, close: () => context.close() };
+}
+const member = { [shard]: JSON.stringify({ uid: 'member', email: 'member@example.test' }), 'user-authenticated': 'true' };
+const signedIn = page => page.waitForFunction(() => window.__sdk?.reports.includes('member') && typeof window.JobHackAINavigation?.logout === 'function');
+const firstReport = page => page.waitForFunction(() => window.__sdk?.reports.length > 0);
+const stored = (page, name) => page.evaluate(key => sessionStorage.getItem(key), name);
+const quiet = page => page.waitForTimeout(700);
+// Started from a timer, so the call returns before the page leaves.
+const logout = page => page.evaluate(() => { setTimeout(() => window.JobHackAINavigation.logout(), 0); });
+// The page's own cross tab listeners may ask for the same login page again
+// while it is on its way there, which restarts the navigation: poll for the
+// page that finally loads instead of following one navigation.
+async function arrivesAtLogin(page) {
+  const until = Date.now() + 15000;
+  for (;;) {
+    try {
+      if (page.url() === origin + '/login.html' && await page.evaluate(() => document.readyState === 'complete' && window.__sdk?.reports.length > 0)) return;
+    } catch (_) {}
+    if (Date.now() > until) throw new Error('never settled on the login page (at ' + page.url() + ')');
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+}
+const elsewhereHosts = navigations => navigations.filter(address => !address.startsWith(origin));
+
+for (const address of ['/resume-feedback-pro.html', '/dashboard.html', '/account-setting.html']) {
+  test(`logout from ${address} ends signed out on this host's login page, not production's`, async () => {
+    const s = await site();
+    try {
+      const page = await s.open(address, member);
+      await signedIn(page);
+      s.navigations.length = 0;
+      await logout(page);
+      await arrivesAtLogin(page);
+      await quiet(page);
+      assert.equal(page.url(), origin + '/login.html');
+      assert.deepEqual(elsewhereHosts(s.navigations), [], 'no request for a page on another host');
+      assert.deepEqual(await page.evaluate(() => window.__sdk.reports), [null], 'the login page starts signed out');
+      assert.equal(await page.evaluate(() => window.__sdk.signOuts), 0, 'and has nothing left to sign out');
+      assert.equal(await stored(page, shard), null);
+      assert.equal(await stored(page, 'logout-intent'), null, 'cleared once the sign out was confirmed');
+      assert.equal(await stored(page, 'logout-intent-at'), null);
+    } finally { await s.close(); }
+  });
+}
+
+test('the login page drops a session the logout left in the tab: it stays put, signs nobody out and tells no other tab', async () => {
+  const s = await site();
+  try {
+    const other = await s.open('/login.html');
+    await firstReport(other);
+    s.navigations.length = 0;
+    const page = await s.open('/login.html', { ...member, 'logout-intent': '1', 'logout-intent-at': String(Date.now()) });
+    await firstReport(page);
+    await quiet(page);
+    assert.equal(page.url(), origin + '/login.html');
+    assert.deepEqual(s.navigations.filter(address => address.endsWith('/login.html')), [origin + '/login.html'], 'loaded once');
+    assert.deepEqual(elsewhereHosts(s.navigations), []);
+    assert.deepEqual(await page.evaluate(() => window.__sdk.reports), [null]);
+    assert.equal(await page.evaluate(() => window.__sdk.signOuts), 0);
+    assert.equal(await stored(page, shard), null);
+    assert.equal(await stored(page, 'logout-intent'), null);
+    assert.equal(await page.evaluate(() => window.__logoutMessages), 0);
+    assert.equal(await other.evaluate(() => window.__logoutMessages), 0);
+    assert.equal(other.url(), origin + '/login.html');
+  } finally { await s.close(); }
+});
+
+test('a session Firebase kept elsewhere is signed out by the login page without a reload or a message to other tabs', async () => {
+  const s = await site();
+  try {
+    const other = await s.open('/login.html');
+    await firstReport(other);
+    s.navigations.length = 0;
+    const page = await s.open('/login.html', { [elsewhere]: JSON.stringify({ uid: 'member', email: 'member@example.test' }),
+      'logout-intent': '1', 'logout-intent-at': String(Date.now()) });
+    await page.waitForFunction(() => window.__sdk?.reports.length >= 2);
+    await quiet(page);
+    assert.deepEqual(await page.evaluate(() => window.__sdk.reports), ['member', null]);
+    assert.equal(await page.evaluate(() => window.__sdk.signOuts), 1);
+    assert.equal(page.url(), origin + '/login.html');
+    assert.deepEqual(s.navigations.filter(address => address.endsWith('/login.html')), [origin + '/login.html'], 'loaded once');
+    assert.deepEqual(elsewhereHosts(s.navigations), []);
+    assert.equal(await stored(page, 'logout-intent'), null);
+    assert.equal(await page.evaluate(() => window.__logoutMessages), 0);
+    assert.equal(await other.evaluate(() => window.__logoutMessages), 0);
+    assert.equal(await page.evaluate(() => window.FirebaseAuthManager.getCurrentUser()), null, 'never handed to the page');
+  } finally { await s.close(); }
+});
+
+// What the other tab does next is not this test's subject: its own session is
+// kept per tab, so today the login page sends it on to the dashboard.
+test('a logout in one tab never sends another tab to a different host, and leaves a tab already at the login page alone', async () => {
+  const s = await site();
+  try {
+    const atLogin = await s.open('/login.html');
+    await firstReport(atLogin);
+    const first = await s.open('/resume-feedback-pro.html', member);
+    const second = await s.open('/interview-questions.html', member);
+    await Promise.all([signedIn(first), signedIn(second)]);
+    await atLogin.evaluate(() => { window.__sameDocument = true; });
+    const secondVisited = [];
+    second.on('framenavigated', frame => { if (frame === second.mainFrame()) secondVisited.push(frame.url()); });
+    s.navigations.length = 0;
+    await logout(first);
+    await arrivesAtLogin(first);
+    await quiet(first);
+    assert.equal(first.url(), origin + '/login.html');
+    assert.ok(secondVisited.includes(origin + '/login.html'), 'the other tab was sent to the login page of this host');
+    assert.deepEqual(elsewhereHosts(s.navigations), []);
+    assert.equal(atLogin.url(), origin + '/login.html');
+    assert.equal(await atLogin.evaluate(() => window.__sameDocument), true, 'not reloaded');
+  } finally { await s.close(); }
+});

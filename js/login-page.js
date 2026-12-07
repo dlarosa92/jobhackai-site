@@ -232,9 +232,10 @@ document.addEventListener('DOMContentLoaded', async function() {
       loginInProgress = true;
       authFlowStarts += 1;
       // A sign in the person starts replaces a logout that is still being
-      // confirmed. The auth script still signs out the session that logout
-      // left behind, if Firebase has not reported it yet.
+      // confirmed. What that logout left in the tab was dropped when the auth
+      // script loaded.
       clearLogoutIntent();
+      return authFlowStarts;
     };
     // Returning with Back can restore this page exactly as it was left: in
     // the middle of a sign in, its buttons disabled. Start over instead.
@@ -549,7 +550,7 @@ document.addEventListener('DOMContentLoaded', async function() {
   // ===== GOOGLE SIGN-IN =====
   googleSignInBtn?.addEventListener('click', async function(e) {
     e.preventDefault();
-    startAuthFlow();
+    const thisFlow = startAuthFlow();
     let recheckSession = false;
     // Show loading state
     const originalText = this.textContent;
@@ -614,18 +615,21 @@ document.addEventListener('DOMContentLoaded', async function() {
       this.textContent = originalText;
       this.disabled = false;
     } finally {
-      loginInProgress = false;
-      // A sign in that ended without one (a closed popup, an error) leaves the
-      // page as it was. If the browser already had a session, whose check
-      // gave way to this click, act on it now.
-      if (recheckSession) checkAuth();
+      // A newer sign in on this page owns the page now: leave it alone.
+      if (authFlowStarts === thisFlow) {
+        loginInProgress = false;
+        // A sign in that ended without one (a closed popup, an error) leaves
+        // the page as it was. If the browser already had a session, whose
+        // check gave way to this click, act on it now.
+        if (recheckSession) checkAuth();
+      }
     }
   });
   
   // ===== LinkedIn SIGN-IN =====
   linkedinSignInBtn?.addEventListener('click', async function(e) {
     e.preventDefault();
-    startAuthFlow();
+    const thisFlow = startAuthFlow();
     let recheckSession = false;
     
     // Show loading state
@@ -692,11 +696,14 @@ document.addEventListener('DOMContentLoaded', async function() {
       this.textContent = originalText;
       this.disabled = false;
     } finally {
-      loginInProgress = false;
-      // A sign in that ended without one (a closed popup, an error) leaves the
-      // page as it was. If the browser already had a session, whose check
-      // gave way to this click, act on it now.
-      if (recheckSession) checkAuth();
+      // A newer sign in on this page owns the page now: leave it alone.
+      if (authFlowStarts === thisFlow) {
+        loginInProgress = false;
+        // A sign in that ended without one (a closed popup, an error) leaves
+        // the page as it was. If the browser already had a session, whose
+        // check gave way to this click, act on it now.
+        if (recheckSession) checkAuth();
+      }
     }
   });
   
