@@ -7,9 +7,9 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import {
-  WORKERS, WORKERS_NOT_DEPLOYED, WORKER_ENVIRONMENTS, builtModules, compareWorkerModules, configScriptNames, moduleHash,
+  WORKERS, WORKERS_NOT_DEPLOYED, WORKER_ENVIRONMENTS, WORKER_SOURCE_PATHS, builtModules, compareWorkerModules, configScriptNames, moduleHash,
   servedModules
 } from '../../../scripts/lib/worker-parity-core.mjs';
 import { REPO_ROOT, buildWorker, exitCode, fetchWorkerModules, main, parseArgs, runWorkers } from '../../../scripts/release-parity.mjs';
@@ -61,8 +61,46 @@ test('the worker table names what each config deploys, and every worker folder i
   }
   const folders = readdirSync(join(REPO_ROOT, 'workers'), { withFileTypes: true }).filter(entry => entry.isDirectory())
     .map(entry => `workers/${entry.name}`)
-    .filter(dir => existsSync(join(REPO_ROOT, dir, 'wrangler.toml')) || existsSync(join(REPO_ROOT, dir, 'wrangler.jsonc')));
+    .filter(dir => ['wrangler.toml', 'wrangler.jsonc', 'wrangler.json'].some(file => existsSync(join(REPO_ROOT, dir, file))));
   assert.deepEqual(folders.sort(), [...WORKERS.map(worker => worker.dir), ...WORKERS_NOT_DEPLOYED].sort());
+});
+
+// Relative specifiers of static imports, re-exports, side effect imports and
+// dynamic imports with a literal specifier.
+const IMPORTS = /(?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s+)(['"])(\.{1,2}\/[^'"]+)\1/g;
+
+function importedFiles(entry) {
+  const seen = new Set([entry]);
+  const queue = [entry];
+  while (queue.length) {
+    const file = queue.pop();
+    const source = readFileSync(join(REPO_ROOT, file), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+    for (const match of source.matchAll(IMPORTS)) {
+      const base = resolve(dirname(join(REPO_ROOT, file)), match[2]);
+      const found = [base, `${base}.ts`, `${base}.js`, base.replace(/\.js$/, '.ts')].find(candidate => existsSync(candidate) && /\.[cm]?[jt]s$/.test(candidate));
+      assert.ok(found, `unresolved import ${match[2]} in ${file}`);
+      const target = relative(REPO_ROOT, found).split(sep).join('/');
+      if (!seen.has(target)) {
+        seen.add(target);
+        queue.push(target);
+      }
+    }
+  }
+  return [...seen];
+}
+
+test('every file a worker imports lies in a folder the uncommitted change check covers', () => {
+  let outsideWorkerFolders = 0;
+  for (const worker of WORKERS) {
+    const config = readFileSync(join(REPO_ROOT, worker.dir, worker.config), 'utf8');
+    const main = (/^main\s*=\s*"([^"]+)"/m.exec(config) ?? /"main":\s*"([^"]+)"/.exec(config))?.[1];
+    assert.ok(main, `${worker.id} main`);
+    const files = importedFiles(`${worker.dir}/${main}`);
+    outsideWorkerFolders += files.filter(file => !file.startsWith('workers/')).length;
+    assert.deepEqual(files.filter(file => !WORKER_SOURCE_PATHS.some(path => file.startsWith(`${path}/`))), [], worker.id);
+  }
+  // The walk must really leave the worker folders, or the check proves nothing.
+  assert.ok(outsideWorkerFolders > 10);
 });
 
 test('config script names are read from both config formats', () => {
@@ -148,6 +186,17 @@ test('the checkout must be the named commit and hold no uncommitted worker sourc
   git('commit', '--quiet', '-am', 'second');
   await assert.rejects(runWorkers(parseArgs(['workers', '--env=qa', `--commit=${first}`]), dependencies), /release_parity_checkout_mismatch/);
   assert.equal((await runWorkers(parseArgs(['workers', '--env=qa', '--commit=HEAD']), dependencies)).ok, true);
+  for (const path of WORKER_SOURCE_PATHS) {
+    mkdirSync(join(cwd, path), { recursive: true });
+    writeFileSync(join(cwd, path, 'tracked.js'), 'export const a = 1;\n');
+  }
+  git('add', '.');
+  git('commit', '--quiet', '-m', 'third');
+  for (const path of WORKER_SOURCE_PATHS) {
+    writeFileSync(join(cwd, path, 'tracked.js'), 'export const a = 2;\n');
+    await assert.rejects(runWorkers(parseArgs(['workers', '--env=qa']), dependencies), /release_parity_checkout_dirty/, path);
+    git('checkout', '--', join(path, 'tracked.js'));
+  }
   // Untracked files (node_modules of a worker, for example) do not count.
   writeFileSync(join(cwd, 'workers', 'one', 'untracked.txt'), 'x');
   assert.equal((await runWorkers(parseArgs(['workers', '--env=qa']), dependencies)).ok, true);
