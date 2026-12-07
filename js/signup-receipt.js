@@ -10,9 +10,10 @@ const RECEIPT_KEY = 'jha_signup_receipt';
 const LINKEDIN_RECEIPT_KEY = 'jha_linkedin_signup_receipt';
 const RECEIPT_TTL_MS = 15 * 60 * 1000;
 const METHODS = ['google', 'linkedin', 'email'];
-// An email signup also reports the plan chosen before it.
-const PLAN = /^[a-z][a-z0-9_-]{0,23}$/;
-const planOf = details => (typeof details?.plan === 'string' && PLAN.test(details.plan) ? details.plan : null);
+// An email signup also reports the plan chosen before it. The value comes
+// from the address bar, so only a known plan name is passed on.
+const PLANS = ['free', 'trial', 'essential', 'pro', 'premium', 'weekly', 'monthly', 'pack'];
+const planOf = details => (PLANS.includes(details?.plan) ? details.plan : null);
 const recordedUsers = new Set();
 // Receipts written during this page load: the page is about to leave, so an
 // event sent from it could be lost with its queue.
@@ -25,6 +26,9 @@ export function recordVerifiedSignup(user, isNewUser, method, details) {
   try {
     recordedUsers.add(user.uid);
     analytics.gtagSafe?.('set', { user_id: user.uid });
+    // Session recordings: the page that created the account has left, and its
+    // queued identify went with it.
+    analytics.clarityIdentifySafe?.(user.uid);
     const plan = method === 'email' ? planOf(details) : null;
     analytics.trackEventSafe('sign_up', { method, ...(plan ? { plan } : {}), transport_type: 'beacon' });
     return true;

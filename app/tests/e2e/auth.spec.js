@@ -256,7 +256,7 @@ test.describe('Authentication', () => {
       // the verification email itself and reports the outcome. The resend
       // button is disabled while that send is in flight.
       await expect(page.locator('#verifyStatus')).toHaveText(
-        /Verification email sent|Automatic send failed|could not send the verification email automatically/i,
+        /Verification email sent|Automatic send failed|could not send the verification email automatically|taking longer than usual|may not have sent your verification email/i,
         { timeout: 25000 }
       );
       await expect(page.locator('#resendVerifyBtn')).toBeEnabled({ timeout: 25000 });

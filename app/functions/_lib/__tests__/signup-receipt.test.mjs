@@ -21,6 +21,7 @@ function browser({ analytics = true, storage = true } = {}) {
     ...(analytics ? { JHA: {
       gtagSafe: (...args) => calls.push(args),
       trackEventSafe: (...args) => calls.push(args),
+      clarityIdentifySafe: id => calls.push(['clarity-identify', id]),
       // Sending an event never waits for a flush.
       cookieConsent: { flushAnalyticsBeforeNavigate: async () => calls.push(['flush']) }
     } } : {})
@@ -109,6 +110,8 @@ test('an email signup is held with its plan and sent once by the verify email pa
   assert.equal(verifyPage.sendHeldSignup(user), true);
   assert.deepEqual(signups().map(call => call[1]), [{ method: 'email', plan: 'monthly', transport_type: 'beacon' }]);
   assert.deepEqual(calls[0], ['set', { user_id: 'held-email' }], 'the account id is set before the event');
+  // The login page's queued session recording identity left with it.
+  assert.deepEqual(calls.filter(call => call[0] === 'clarity-identify'), [['clarity-identify', 'held-email']]);
   assert.equal(JSON.stringify(calls).includes('private@example.com'), false);
   assert.equal(JSON.stringify(calls).includes('Private Name'), false);
   assert.equal(values.size, 0);
@@ -119,11 +122,13 @@ test('an email signup is held with its plan and sent once by the verify email pa
   delete global.window;
 });
 
-test('only a well formed plan name travels with an email signup, and never with another method', async () => {
+test('only a known plan name travels with an email signup, and never with another method', async () => {
   for (const [method, plan, expected] of [
     ['email', 'free', { method: 'email', plan: 'free', transport_type: 'beacon' }],
     ['email', undefined, { method: 'email', transport_type: 'beacon' }],
     ['email', 'Monthly <script>', { method: 'email', transport_type: 'beacon' }],
+    // The value comes from the address bar: a word someone typed there is not a plan.
+    ['email', 'firstname-lastname', { method: 'email', transport_type: 'beacon' }],
     ['email', { planId: 'monthly' }, { method: 'email', transport_type: 'beacon' }],
     ['google', 'monthly', { method: 'google', transport_type: 'beacon' }]
   ]) {

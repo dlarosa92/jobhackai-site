@@ -27,7 +27,9 @@ const deferred = () => {
 // `plan`: a plan chosen before sign in; any plan but free needs a checkout.
 // `syncUser`: the auth manager already knows the session when the page
 // subscribes, so it calls back before onAuthStateChange returns.
-function harness({ fail = false, search = '', plan = null, syncUser = false, emailSent = null } = {}) {
+// `receiptHeld`: false stands for a receipt module that neither held nor sent
+// the sign_up event (an earlier copy kept by the browser).
+function harness({ fail = false, search = '', plan = null, syncUser = false, emailSent = null, receiptHeld = true } = {}) {
   const signup = deferred(), authReady = deferred(), login = deferred(), oauth = deferred(), checkout = deferred();
   const events = [], redirects = [], clicks = {}, marks = [], heldSignups = [], tokenRefreshes = [], pageListeners = {};
   let unsubscribed = 0;
@@ -96,7 +98,7 @@ function harness({ fail = false, search = '', plan = null, syncUser = false, ema
     // js/auth-timing.js and js/signup-receipt.js: browser storage only.
     markNavigation: url => marks.push(['navigate', url]),
     markSessionFound: path => marks.push(['found', path]),
-    holdSignupReceipt: (heldUser, isNew, method, details) => { events.push(['signup-receipt', heldUser?.uid, isNew, method, details?.plan]); return true; },
+    holdSignupReceipt: (heldUser, isNew, method, details) => { events.push(['signup-receipt', heldUser?.uid, isNew, method, details?.plan]); return receiptHeld; },
     sendHeldSignup: (heldUser, options) => { heldSignups.push([heldUser?.uid, options?.fromThisPage === true]); return false; },
     // The Terms request never answers: no navigation may wait for it.
     // Each flow's hold has its own nonce; a flow releases and records only its own.
@@ -167,7 +169,9 @@ for (const search of ['', '?redirect=%2Flinkedin-optimizer.html']) test('signup 
   assert.deepEqual(h.events.filter(x => x[0] === 'identity'), [['identity', 'staff-fixture']]);
   const destination = new URL(h.redirects[0], 'https://app.jobhackai.io');
   assert.equal(destination.pathname, '/verify-email.html');
-  assert.equal(destination.searchParams.get('email'), 'staff@example.test');
+  // The address stays out of the URL: analytics and logs see page addresses.
+  assert.equal(destination.searchParams.get('email'), null);
+  assert.equal(h.redirects[0].includes('example.test'), false);
   // The verification email is the verify page's job now: no claim that it was sent.
   assert.equal(destination.searchParams.get('sent'), null);
   assert.equal(destination.searchParams.get('redirect'), search ? '/linkedin-optimizer.html' : null);
@@ -179,6 +183,16 @@ for (const [emailSent, sent] of [[true, '1'], [false, '0']]) test(`a device that
   h.signup.resolve();
   await attempt;
   assert.equal(new URL(h.redirects[0], 'https://app.jobhackai.io').searchParams.get('sent'), sent);
+});
+
+test('a receipt module that neither holds nor sends the event leaves it to the login page, once', async () => {
+  const h = harness({ receiptHeld: false });
+  const attempt = h.submit();
+  h.signup.resolve();
+  await attempt;
+  assert.equal(JSON.stringify(h.events.filter(x => x[0] === 'sign_up')), JSON.stringify([['sign_up', { method: 'email', transport_type: 'beacon' }]]));
+  assert.deepEqual(h.events.filter(x => x[0] === 'flush-call'), [], 'still no wait before leaving');
+  assert.equal(h.redirects.length, 1);
 });
 
 test('a signup with a plan chosen reports that plan on its receipt', async () => {

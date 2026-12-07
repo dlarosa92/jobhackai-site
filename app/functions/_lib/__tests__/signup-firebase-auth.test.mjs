@@ -25,8 +25,10 @@ function storage() {
 
 // `keepsNote`: whether the device can keep the follow up note.
 // `answer`: false leaves the display name update and the email unanswered.
+// Timers only fire when a test calls fireTimers(): that is a timeout running out.
 function page({ keepsNote = true, answer = true, emailFails = false, nameFails = false, createFails = false } = {}) {
   const calls = [], notes = [], marks = [];
+  let timers = [];
   const localStorage = storage(), sessionStorage = storage();
   const user = { uid: 'new-account', email: 'new@example.test', emailVerified: false, displayName: null,
     providerData: [{ providerId: 'password' }], getIdToken: async () => 'token', reload: async () => {} };
@@ -43,7 +45,7 @@ function page({ keepsNote = true, answer = true, emailFails = false, nameFails =
     CustomEvent: class { constructor(type, init) { this.type = type; this.detail = init?.detail; } },
     BroadcastChannel: class { postMessage() {} close() {} },
     fetch: () => new Promise(() => {}),
-    setTimeout: () => 0, clearTimeout() {}, setInterval: () => 0, clearInterval() {},
+    setTimeout: callback => { timers.push(callback); return timers.length; }, clearTimeout() {}, setInterval: () => 0, clearInterval() {},
     // Firebase SDK
     initializeApp: () => ({}), getAuth: () => ({ currentUser: null }),
     onAuthStateChanged() {}, setPersistence: async () => {}, browserSessionPersistence: {}, inMemoryPersistence: {},
@@ -71,7 +73,8 @@ function page({ keepsNote = true, answer = true, emailFails = false, nameFails =
   ctx.globalThis = ctx;
   vm.createContext(ctx);
   vm.runInContext(authSource + '\nthis.authManager = authManager;', ctx);
-  return { calls, notes, marks, user, localStorage, authManager: ctx.authManager };
+  return { calls, notes, marks, user, localStorage, sessionStorage, authManager: ctx.authManager,
+    fireTimers: () => { const due = timers; timers = []; due.forEach(callback => callback()); } };
 }
 
 test('signUp returns once the account exists: the name and the email are only noted, and nothing is awaited', async () => {
@@ -129,4 +132,41 @@ test('a failed account creation notes nothing and sends nothing', async () => {
   assert.deepEqual(p.marks, []);
   await settle();
   assert.deepEqual(p.calls, [['create', 'new@example.test']]);
+});
+
+test('the email waits for the name, and a send with no answer in time is reported as unknown, not as failed', async () => {
+  const p = page({ answer: false });
+  let outcome = 'pending';
+  p.authManager.completeSignupFollowUp(p.user, { displayName: 'New Person' }).then(value => { outcome = value; });
+  await settle();
+  assert.deepEqual(p.calls, [['name', 'New Person']], 'the email greets the user by name, so it is not sent yet');
+  p.fireTimers(); // The name update gives up.
+  await settle();
+  assert.deepEqual(p.calls.map(call => call[0]), ['name', 'email']);
+  assert.equal(outcome, 'pending');
+  p.fireTimers(); // The send has not answered in time; it may still arrive.
+  await settle();
+  assert.equal(outcome, 'unknown');
+
+  // signUp on a device without storage passes neither "sent" nor "not sent" on.
+  const direct = page({ keepsNote: false, answer: false });
+  let result = null;
+  direct.authManager.signUp('new@example.test', 'Test-only-password-1', '', '').then(value => { result = value; });
+  await settle();
+  direct.fireTimers();
+  await settle();
+  assert.equal(result.success, true);
+  assert.equal(result.verificationEmailSent, null);
+});
+
+test('a name only run sets the name again and sends no email; a name that was set is kept for the tab only', async () => {
+  const p = page();
+  assert.equal(await p.authManager.completeSignupFollowUp(p.user, { displayName: 'New Person', nameOnly: true }), false);
+  assert.deepEqual(p.calls, [['name', 'New Person']]);
+  assert.equal(JSON.stringify([...p.sessionStorage.values]).includes('New Person'), true);
+  assert.equal(JSON.stringify([...p.localStorage.values]).includes('New Person'), false);
+
+  const failed = page({ nameFails: true });
+  await failed.authManager.completeSignupFollowUp(failed.user, { displayName: 'New Person', nameOnly: true });
+  assert.equal(JSON.stringify([...failed.sessionStorage.values]).includes('New Person'), false, 'a name the account does not have is not kept');
 });
