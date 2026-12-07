@@ -563,7 +563,7 @@ test('a Firebase account without a valid creation time is never treated as new',
   await call(await middleware(), f.env, 'google');
   assert.equal(f.emails.length, 1);
   assert.deepEqual(logs.welcome(), [
-    ...Array(answers.length).fill('[WELCOME-EMAIL] {"outcome":"lookup_failed","reason":"unavailable","marker":"released"}'),
+    ...Array(answers.length).fill('[WELCOME-EMAIL] {"outcome":"lookup_failed","reason":"invalid_response","marker":"released"}'),
     '[WELCOME-EMAIL] {"outcome":"sent","status":200}'
   ]);
   assertNoIdentity(logs.all());

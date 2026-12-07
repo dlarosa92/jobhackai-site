@@ -224,9 +224,12 @@ async function claimAndSend(env, uid, email) {
   let createdAt;
   try {
     createdAt = await identity.createdAt(uid);
-  } catch (_) {
+  } catch (error) {
     pausedUntil = Date.now() + PAUSE_MS;
-    return { outcome: 'lookup_failed', reason: 'unavailable', marker: await settleClaim(db, id, claimedAt, null) };
+    // Firebase answered with nothing usable (no valid creation time), or it
+    // could not be reached at all (a network or HTTP failure).
+    const reason = error?.message === 'identity_response_invalid' ? 'invalid_response' : 'unavailable';
+    return { outcome: 'lookup_failed', reason, marker: await settleClaim(db, id, claimedAt, null) };
   }
   if (createdAt === null) {
     return { outcome: 'lookup_failed', reason: 'not_found', marker: await settleClaim(db, id, claimedAt, null) };

@@ -26,7 +26,7 @@ A token qualifies when `email_verified` is `true`. A LinkedIn sign in (`oidc.lin
 | `existing` | the Firebase account predates the cutoff |
 | `backfill-037` | the record existed when migration 037 ran |
 
-A refused API key (401 or 403) or an unreachable Firebase releases the claim back to NULL, and that isolate stops sending for ten minutes. A Firebase answer without a valid creation time (missing, or not whole epoch milliseconds) is handled the same way, so it can never make an existing account look new. A Firebase lookup that finds no account also releases it, without the pause.
+A refused API key (401 or 403) or an unreachable Firebase releases the claim back to NULL, and that isolate stops sending for ten minutes; the lookup logs `lookup_failed` with `"reason":"unavailable"`. A Firebase answer that cannot be used, such as an account without a valid creation time (missing, null, or not whole epoch milliseconds), is handled the same way but logs `"reason":"invalid_response"`, so it can never make an existing account look new and the log tells it from an outage. A Firebase lookup that finds no account also releases it, without the pause, and logs `"reason":"not_found"`.
 
 Logs: one `[WELCOME-EMAIL]` line per attempt with the outcome only, never an address, UID, key or provider response. Outcomes: `sent`, `not_claimed`, `existing`, `rejected`, `refused`, `ambiguous`, `lookup_failed`, `schema_outdated`, `config_invalid`, `unavailable`, `invalid_request`, `failed`. `config_invalid` carries `"reason":"project_id_missing"` when `FIREBASE_PROJECT_ID` is missing or blank. `schema_outdated`, `config_invalid` and `unavailable` are logged once per isolate for each reason.
 
