@@ -95,11 +95,16 @@ test('conversion hashes raw tombstones, skips hashed ones, respects its batch bo
   assert.equal(await f.raw(),0);assert.deepEqual(logs,[]);
 });
 
-test('conversion respects the configured scope',async t=>{
-  const f=setup(t);f.db.exec("INSERT INTO deleted_auth_ids(auth_id,email) VALUES('one','one@example.test'),('two','two@example.test')");
-  assert.deepEqual(await convertTombstoneEmails(f.db,{scope:'one'}),{converted:1,skipped:0,failed:0,remaining:0});
-  assert.equal(await f.email('two'),'two@example.test');
-  assert.deepEqual(await convertTombstoneEmails(f.db),{converted:1,skipped:0,failed:0,remaining:0});
+test('a failed remaining count keeps the conversions already made and is counted as a failure',async t=>{
+  const f=setup(t),logs=captureLogs(t);
+  f.db.exec("INSERT INTO deleted_auth_ids(auth_id,email) VALUES('a1','raw1@example.test'),('a2','raw2@example.test')");
+  // Only the remaining count fails, as a transient database error would.
+  const counting={prepare(sql) {
+    const statement=f.db.prepare(sql);if(!sql.startsWith('SELECT COUNT(*)'))return statement;
+    return {bind:()=>({first:async()=>{throw Error('fixture count failure');}})};
+  }};
+  assert.deepEqual(await convertTombstoneEmails(counting),{converted:2,skipped:0,failed:1,remaining:null});
+  assert.equal(await f.email('a1'),expected('raw1@example.test'));assert.equal(await f.raw(),0);assert.deepEqual(logs,[]);
 });
 
 for(const replacement of ['hash','raw'])test(`conversion never overwrites a tombstone changed to a ${replacement} value after it was read`,async t=>{

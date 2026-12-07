@@ -225,12 +225,24 @@ test('scheduled retention converts raw tombstone emails in every mode and logs c
   assert.equal(await tombstoneEmail(f,'gone1'),await tombstoneEmailHash('gone1@example.test'));assert.equal(await tombstoneEmail(f,'gone2'),kept);
   f.db.exec("INSERT INTO deleted_auth_ids(auth_id,email) VALUES('gone3','gone3@example.test')");
   f.env.INACTIVITY_MODE='execute';f.env.INACTIVITY_TEST_UID='owner';
-  const scoped=await f.run();assert.deepEqual(scoped.tombstones,{converted:0,skipped:0,failed:0,remaining:0});
-  assert.equal(await tombstoneEmail(f,'gone3'),'gone3@example.test');
+  const scoped=await f.run();assert.deepEqual(scoped.tombstones,{converted:1,skipped:0,failed:0,remaining:0});
+  assert.equal(await tombstoneEmail(f,'gone3'),await tombstoneEmailHash('gone3@example.test'));
+  f.db.exec("INSERT INTO deleted_auth_ids(auth_id,email) VALUES('gone4','gone4@example.test')");
   f.env.ENVIRONMENT='production';f.env.FRONTEND_URL='https://app.jobhackai.io';f.env.STRIPE_SECRET_KEY='sk_live_fixture_only';delete f.env.INACTIVITY_TEST_UID;
-  await f.tick();assert.equal(await tombstoneEmail(f,'gone3'),await tombstoneEmailHash('gone3@example.test'));
+  await f.tick();assert.equal(await tombstoneEmail(f,'gone4'),await tombstoneEmailHash('gone4@example.test'));
   assert.equal(await f.db.prepare("SELECT COUNT(*) AS n FROM deleted_auth_ids WHERE email LIKE '%@%'").first('n'),0);
   assert.ok(logs.length>=3);for(const line of logs)assert.doesNotMatch(line,/@|example\.test|sha256:|gone|owner/i);
+});
+test('scheduled retention tombstone conversion ignores INACTIVITY_TEST_UID and counts every unconverted row',async t=>{
+  const f=setup(t),logs=cleanerLogs(t);delete f.env.INACTIVITY_MODE;
+  const rows=[];for(let i=0;i<101;i++)rows.push(`('gone${i}','gone${i}@example.test')`);
+  f.db.exec(`INSERT INTO deleted_auth_ids(auth_id,email) VALUES${rows.join(',')}`);
+  const first=await f.run();assert.equal(first.mode,'audit');
+  assert.deepEqual(first.tombstones,{converted:100,skipped:0,failed:0,remaining:1});assert.equal(first.retention_failed,0);
+  const second=await f.run();assert.deepEqual(second.tombstones,{converted:1,skipped:0,failed:0,remaining:0});
+  assert.equal(await f.db.prepare("SELECT COUNT(*) AS n FROM deleted_auth_ids WHERE email LIKE '%@%'").first('n'),0);
+  assert.equal(await f.count('users'),1);assert.equal(f.calls.length,0);
+  for(const line of logs)assert.doesNotMatch(line,/@|example\.test|sha256:|gone|owner/i);
 });
 test('scheduled retention tombstone conversion failure never stops notice handling or deletion work',async t=>{
   const f=setup(t),logs=cleanerLogs(t);acceptedWarning(f);
