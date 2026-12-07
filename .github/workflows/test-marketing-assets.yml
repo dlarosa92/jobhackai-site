@@ -3,6 +3,11 @@ on:
   pull_request:
     branches: [dev0, develop, main]
     paths:
+      - '*.html'
+      - 'css/cookie-consent.css'
+      - 'app/functions/_lib/__tests__/page-tracking-coverage.test.mjs'
+      - 'app/public/_redirects'
+      - 'app/functions/_middleware.js'
       - 'marketing/**'
       - 'js/cookie-consent.js'
       - 'js/blog-cta.js'
@@ -13,6 +18,11 @@ on:
   push:
     branches: [dev0, develop, main]
     paths:
+      - '*.html'
+      - 'css/cookie-consent.css'
+      - 'app/functions/_lib/__tests__/page-tracking-coverage.test.mjs'
+      - 'app/public/_redirects'
+      - 'app/functions/_middleware.js'
       - 'marketing/**'
       - 'js/cookie-consent.js'
       - 'js/blog-cta.js'
@@ -42,6 +52,7 @@ jobs:
           if-no-files-found: error
       - run: node marketing/scripts/sync-shared-assets.mjs --check
       - run: node --test app/functions/_lib/__tests__/blog-cta.test.mjs app/functions/_lib/__tests__/analytics-consent.test.mjs
+      - run: node --test app/functions/_lib/__tests__/page-tracking-coverage.test.mjs
       - run: node --test marketing/tests/directory-consent.test.mjs marketing/tests/directory-consent-runtime.test.mjs marketing/tests/directory-category-runtime.test.mjs marketing/tests/ev-directory-generation.test.mjs
   features-browser:
     # Test the checked-out candidate with intercepted APIs and analytics.
