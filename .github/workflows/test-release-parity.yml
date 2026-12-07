@@ -10,6 +10,11 @@ on:
       - 'app/scripts/deletion-execution-reconcile.mjs'
       - 'app/scripts/lib/*reconcile-core.mjs'
       - 'app/functions/_lib/__tests__/release-parity.test.mjs'
+      - 'app/scripts/lib/worker-parity-core.mjs'
+      - 'app/scripts/lib/wrangler-exec.mjs'
+      - 'app/functions/_lib/__tests__/worker-parity.test.mjs'
+      - 'workers/*/wrangler.toml'
+      - 'workers/*/wrangler.jsonc'
       - 'app/functions/_lib/__tests__/sqlite-d1-helper.mjs'
       - 'app/db/schema.sql'
       - 'app/db/migrations/**'
@@ -26,6 +31,11 @@ on:
       - 'app/scripts/deletion-execution-reconcile.mjs'
       - 'app/scripts/lib/*reconcile-core.mjs'
       - 'app/functions/_lib/__tests__/release-parity.test.mjs'
+      - 'app/scripts/lib/worker-parity-core.mjs'
+      - 'app/scripts/lib/wrangler-exec.mjs'
+      - 'app/functions/_lib/__tests__/worker-parity.test.mjs'
+      - 'workers/*/wrangler.toml'
+      - 'workers/*/wrangler.jsonc'
       - 'app/functions/_lib/__tests__/sqlite-d1-helper.mjs'
       - 'app/db/schema.sql'
       - 'app/db/migrations/**'
@@ -44,4 +54,4 @@ jobs:
           node-version: '20'
       # Real SQLite through python3, temporary git repositories and an in
       # memory fetch: no credentials, no D1, no deployed site.
-      - run: node --test app/functions/_lib/__tests__/release-parity.test.mjs
+      - run: node --test app/functions/_lib/__tests__/release-parity.test.mjs app/functions/_lib/__tests__/worker-parity.test.mjs
