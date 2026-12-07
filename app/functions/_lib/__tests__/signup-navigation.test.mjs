@@ -19,9 +19,15 @@ const deferred = () => {
 
 // Run the actual page handlers together. Firebase publishes the signed-in user
 // before verification mail/profile work resolves, as it did in production.
-function harness({ fail = false, search = '' } = {}) {
-  const signup = deferred(), flush = deferred(), authReady = deferred(), login = deferred(), oauth = deferred();
-  const events = [], redirects = [], clicks = {};
+// Timers fire only when a test runs them, and the Terms request, the plan
+// lookup and (unless a test answers it) the checkout request never answer.
+// `plan`: a plan chosen before sign in; any plan but free needs a checkout.
+// `syncUser`: the auth manager already knows the session when the page
+// subscribes, so it calls back before onAuthStateChange returns.
+function harness({ fail = false, search = '', plan = null, syncUser = false } = {}) {
+  const signup = deferred(), flush = deferred(), authReady = deferred(), login = deferred(), oauth = deferred(), checkout = deferred();
+  const events = [], redirects = [], clicks = {}, marks = [], heldSignups = [], tokenRefreshes = [], pageListeners = {};
+  let unsubscribed = 0;
   let timers = [], nextTimer = 1;
   let authListener, submit, loginSubmit, signups = 0;
   const values = new Map();
@@ -36,14 +42,16 @@ function harness({ fail = false, search = '' } = {}) {
     button.addEventListener = (_event, callback) => { clicks[provider] = () => callback.call(button, { preventDefault() {} }); };
     return button;
   };
-  const user = { uid: 'staff-fixture', email: 'staff@example.test' };
+  const user = { uid: 'staff-fixture', email: 'staff@example.test', getIdToken: async refresh => { tokenRefreshes.push(refresh); return 'token'; } };
   let currentUser = user;
+  if (plan) values.set('selectedPlan', JSON.stringify({ planId: plan, timestamp: Date.now() }));
   const location = { search, replace: v => redirects.push(v) };
   Object.defineProperty(location, 'href', { get: () => 'https://app.jobhackai.io/login' + search, set: v => redirects.push(v) });
   const ctx = {
     URL, URLSearchParams, console: { log() {}, warn() {}, error: (...args) => events.push(['console.error', String(args[0])]) },
     document: { getElementById: id => fields[id] ?? null, body: { style: {} } },
-    window: { location, sessionStorage: storage, FirebaseAuthManager: { isAuthReady: () => true }, JHA: {
+    window: { location, sessionStorage: storage, FirebaseAuthManager: { isAuthReady: () => true },
+      addEventListener: (type, callback) => { pageListeners[type] = callback; }, JHA: {
       trackEventSafe: (...args) => events.push(args),
       cookieConsent: { flushAnalyticsBeforeNavigate: () => flush.promise }
     } },
@@ -52,7 +60,11 @@ function harness({ fail = false, search = '' } = {}) {
     clearTimeout: id => { timers = timers.filter(timer => timer.id !== id); },
     waitForAuthReady: () => authReady.promise, AUTH_PENDING: Symbol('pending'),
     authManager: {
-      onAuthStateChange: callback => { authListener = callback; return () => {}; },
+      onAuthStateChange: callback => {
+        authListener = callback;
+        if (syncUser) callback(user); // Before the unsubscribe function exists.
+        return () => { unsubscribed++; };
+      },
       getCurrentUser: () => currentUser,
       isEmailPasswordUser: () => true,
       signUp: async () => {
@@ -76,7 +88,12 @@ function harness({ fail = false, search = '' } = {}) {
     signupForm: { addEventListener: (_event, callback) => { submit = callback; } },
     loginForm: { addEventListener: (_event, callback) => { loginSubmit = callback; } },
     googleSignInBtn: providerButton('Google'), linkedinSignInBtn: providerButton('LinkedIn'),
-    selectedPlan: null, signupError: {}, loginError: {},
+    selectedPlan: plan, signupError: {}, loginError: {},
+    fetch: (url, init) => { events.push(['fetch', url, JSON.parse(init.body).plan]); return checkout.promise; },
+    // js/auth-timing.js and js/signup-receipt.js: browser storage only.
+    markNavigation: url => marks.push(['navigate', url]),
+    markSessionFound: path => marks.push(['found', path]),
+    sendHeldSignup: (heldUser, options) => { heldSignups.push([heldUser?.uid, options?.fromThisPage === true]); return false; },
     // The Terms request never answers: no navigation may wait for it.
     // Each flow's hold has its own nonce; a flow releases and records only its own.
     holdTermsAcceptance: provider => { events.push(['terms-hold', provider]); return 'flow-' + provider; },
@@ -84,7 +101,7 @@ function harness({ fail = false, search = '' } = {}) {
     clearHeldTermsAcceptance: () => events.push(['terms-clear']),
     hideError() {}, showError: (_target, message) => events.push(['error', message]),
     isValidEmail: () => true, isStrongPassword: () => true,
-    planRequiresPayment: () => false,
+    planRequiresPayment: chosen => !!chosen && chosen !== 'free',
     recordTermsAcceptance: (recordUser, nonce) => { events.push(['terms', recordUser?.uid, nonce]); return new Promise(() => {}); },
     // js/firebase-auth.js owns the retry now; the login page must not call it.
     retryPendingTermsAcceptance: retryUser => { events.push(['terms-retry', retryUser?.uid]); return new Promise(() => {}); },
@@ -95,12 +112,18 @@ function harness({ fail = false, search = '' } = {}) {
     section('// Unified post-auth redirect helper', '// Safe fallback initialization'), ctx);
   vm.runInContext(section('    let loginInProgress = false;', '    // Get DOM elements') +
     section('  const checkAuth = async () => {', '  // UX FIX: Run auth check') +
-    section('  const unsubscribe = authManager.onAuthStateChange', '  // ===== FORM TOGGLING') +
+    section('  // The callback can run before onAuthStateChange returns', '  // ===== FORM TOGGLING') +
     section('  googleSignInBtn?.addEventListener', '  // ===== EMAIL/PASSWORD LOGIN') +
     section('  loginForm?.addEventListener', '  // ===== EMAIL/PASSWORD SIGNUP') +
     section('  signupForm?.addEventListener', '  // ===== FORGOT PASSWORD') +
     '\nthis.backgroundCheck = checkAuth;', ctx);
-  return { signup, flush, authReady, login, oauth, events, redirects, fields,
+  return { signup, flush, authReady, login, oauth, checkout, events, redirects, fields, marks, heldSignups, tokenRefreshes,
+    get pendingTimers() { return timers.length; },
+    get unsubscribed() { return unsubscribed; },
+    // The browser restored this page from its back/forward cache.
+    pageShow: persisted => pageListeners.pageshow({ persisted }),
+    returnWithBack: () => pageListeners.pageshow({ persisted: true }),
+    googleButton: ctx.googleSignInBtn,
     submit: () => submit({ preventDefault() {} }),
     loginSubmit: () => loginSubmit({ preventDefault() {} }),
     signInWith: provider => clicks[provider](),
@@ -122,7 +145,6 @@ const settle = () => new Promise(resolve => setImmediate(resolve));
 for (const search of ['', '?redirect=%2Flinkedin-optimizer.html']) test('signup owns navigation until account setup and analytics flush finish: ' + (search || 'default route'), async () => {
   const h = harness({ search });
   const check = h.backgroundCheck(); // A restore check already waiting on Firebase.
-  h.publishAuth(); // A passive redirect already queued before the submission.
   const attempt = h.submit();
   const duplicate = h.submit(); // A duplicate submit must not create a second account.
   h.authReady.resolve(h.user);
@@ -159,17 +181,19 @@ test('failed signup unlocks retry, produces no signup conversion and releases it
   assert.equal(h.signups, 2);
 });
 
-test('an ordinary restored login still redirects without reporting a signup', async () => {
+test('an ordinary restored login redirects at once, with no timer and no dimming, and reports no signup', () => {
   const h = harness();
   h.publishAuth();
-  h.runTimers();
-  await settle();
-  assert.deepEqual(h.redirects, ['/dashboard.html']);
+  assert.deepEqual(h.redirects, ['/dashboard.html']); // Before anything is awaited.
+  assert.equal(h.pendingTimers, 0);
+  assert.equal(h.body.style.opacity, undefined);
   assert.equal(h.events.filter(x => x[0] === 'sign_up').length, 0);
+  assert.deepEqual(h.marks, [['found', 'already-signed-in'], ['navigate', '/dashboard.html']]);
+  assert.equal(h.unsubscribed, 1);
 });
 
-// The Terms request never answers in this harness, and timers fire only when
-// a test runs them. Every flow still navigates: the login page stores the
+// The Terms request never answers in this harness, and no test below runs a
+// timer before it checks the navigation. Every flow still navigates: the login page stores the
 // acceptance and starts its request, and never waits for it. The retry of an
 // unconfirmed acceptance belongs to js/firebase-auth.js, not this page.
 
@@ -191,11 +215,12 @@ for (const [provider, providerId] of [['Google', 'google.com'], ['LinkedIn', 'oi
   const attempt = h.signInWith(provider);
   assert.deepEqual(h.events.slice(0, 2), [['terms-hold', providerId], ['oauth-call', provider]], 'on the device before any network call');
   h.oauth.resolve({ success: true, user: h.user });
-  await settle();
-  h.runTimers(); // Its own 500 ms wait; the Terms request is still unanswered.
-  await attempt;
+  await attempt; // No timer has fired; the Terms request is still unanswered.
   assert.deepEqual(h.redirects, ['/dashboard.html']);
+  assert.equal(h.pendingTimers, 0, 'its fallback timer is cleared');
+  assert.equal(h.body.style.opacity, undefined);
   assert.deepEqual(h.events.filter(x => x[0] === 'terms'), [['terms', 'staff-fixture', 'flow-' + providerId]]);
+  assert.deepEqual(h.events.filter(x => x[0] === 'fetch'), []);
 });
 
 test('a LinkedIn same window sign in keeps its held Terms acceptance for the page that completes it', async () => {
@@ -230,14 +255,13 @@ test('a restored sign in redirects at once and leaves the Terms retry to js/fire
   assert.deepEqual(h.redirects, ['/dashboard.html']);
   const passive = harness();
   passive.publishAuth();
-  passive.runTimers();
-  await settle();
   assert.deepEqual(passive.redirects, ['/dashboard.html']);
   assert.deepEqual([...h.events, ...passive.events].filter(x => x[0].startsWith('terms')), []);
 });
 
 // Navigation guards: a restore check whose auth result is already stale, and
-// the passive redirect's 200 ms timer, stand down for a flow or logout.
+// the page's auth listener, stand down for a flow or logout. Every navigation
+// goes through one gate, and the first one wins.
 
 test('a signup started as Firebase reports the restored user keeps navigation', async () => {
   const h = harness();
@@ -281,79 +305,149 @@ test('a signup started before Firebase is ready keeps its own navigation', async
   assert.equal(new URL(h.redirects[0], 'https://app.jobhackai.io').pathname, '/verify-email.html');
 });
 
-test('a signup that finishes before the passive redirect timer fires keeps its own navigation and undims the page', async () => {
+test('a flow counted before the restore check waits keeps navigation even after it has handed off', async () => {
+  const h = harness({ fail: true });
+  const check = h.backgroundCheck(); // Counts the flows, then waits on Firebase.
+  const attempt = h.submit();
+  h.signup.resolve();
+  await attempt; // The signup failed and handed navigation back.
+  h.authReady.resolve(h.user);
+  assert.equal(await check, false);
+  assert.deepEqual(h.redirects, []);
+});
+
+test('Firebase publishing the user during an email login leaves navigation to the login, and nothing navigates again', async () => {
   const h = harness();
-  h.publishAuth(); // Dims the page and starts the 200 ms timer.
-  assert.equal(h.body.style.opacity, '0.7');
+  const attempt = h.loginSubmit(); // signIn notifies the page's listener before it resolves.
+  assert.deepEqual(h.redirects, []);
+  h.login.resolve();
+  await attempt;
+  assert.deepEqual(h.redirects, ['/dashboard.html']);
+  h.publishAuth(); // A later notification.
+  h.authReady.resolve(h.user);
+  assert.equal(await h.backgroundCheck(), true); // It ran, and the gate refused it.
+  h.runTimers();
+  await settle();
+  assert.deepEqual(h.redirects, ['/dashboard.html']);
+  assert.deepEqual(h.marks.filter(x => x[0] === 'navigate'), [['navigate', '/dashboard.html']]);
+});
+
+for (const provider of ['Google', 'LinkedIn']) test(`Firebase publishing the user during a ${provider} sign in leaves navigation to the sign in`, async () => {
+  const h = harness();
+  const attempt = h.signInWith(provider);
+  h.publishAuth();
+  assert.deepEqual(h.redirects, []);
+  h.oauth.resolve({ success: true, user: h.user });
+  await attempt;
+  h.publishAuth();
+  h.runTimers();
+  await settle();
+  assert.deepEqual(h.redirects, ['/dashboard.html']);
+});
+
+test('an already signed in visit navigates first: a signup submitted afterwards cannot navigate again', async () => {
+  const h = harness();
+  h.publishAuth();
+  assert.deepEqual(h.redirects, ['/dashboard.html']);
   const attempt = h.submit();
   h.signup.resolve();
   h.flush.resolve();
   await attempt;
-  assert.equal(h.redirects.length, 1);
-  h.runTimers();
-  await settle();
-  assert.equal(h.redirects.length, 1);
-  assert.equal(new URL(h.redirects[0], 'https://app.jobhackai.io').pathname, '/verify-email.html');
-  assert.equal(h.body.style.opacity, '');
+  assert.deepEqual(h.redirects, ['/dashboard.html']);
 });
 
-test('an email login that finishes before the passive redirect timer fires keeps its own navigation', async () => {
-  const h = harness();
+test('a session the auth manager already knows redirects from inside the subscription, and the page still unsubscribes', () => {
+  const h = harness({ syncUser: true }); // Called back before onAuthStateChange returned.
+  assert.deepEqual(h.redirects, ['/dashboard.html']);
+  assert.deepEqual(h.events.filter(x => x[0] === 'console.error'), []);
+  assert.equal(h.unsubscribed, 1);
   h.publishAuth();
+  assert.deepEqual(h.redirects, ['/dashboard.html']);
+});
+
+test('a logout started before Firebase publishes the user keeps navigation', () => {
+  const h = harness();
+  h.startLogout();
+  h.publishAuth();
+  assert.deepEqual(h.redirects, []);
+  assert.equal(h.unsubscribed, 0); // Still listening for the next sign in.
+});
+
+for (const [label, act] of [
+  ['a logout that finished', h => { h.startLogout(); h.finishLogout(); }],
+  ['another account signed in', h => h.switchAccount()]
+]) test(`a notification for the earlier account after ${label} redirects nobody`, () => {
+  const h = harness();
+  act(h);
+  h.publishAuth(); // Still names the earlier account.
+  assert.deepEqual(h.redirects, []);
+});
+
+// A paid plan chosen before sign in is the one path that waits: for its
+// checkout session, and for nothing else.
+
+for (const [label, start, finish] of [
+  ['an email login', h => h.loginSubmit(), h => h.login.resolve()],
+  ['a Google sign in', h => h.signInWith('Google'), h => h.oauth.resolve({ success: true, user: h.user })],
+  ['a LinkedIn sign in', h => h.signInWith('LinkedIn'), h => h.oauth.resolve({ success: true, user: h.user })]
+]) test(`${label} with a paid plan chosen waits only for its checkout session`, async () => {
+  const h = harness({ plan: 'pro' });
+  const attempt = start(h);
+  h.publishAuth(); // The listener leaves a paid plan to the flow.
+  finish(h);
+  await settle();
+  assert.deepEqual(h.events.filter(x => x[0] === 'fetch'), [['fetch', '/api/stripe-checkout', 'pro']]);
+  assert.deepEqual(h.redirects, []);
+  assert.deepEqual(h.tokenRefreshes, [false], 'a token issued by this sign in is not refreshed');
+  assert.deepEqual(h.heldSignups, [['staff-fixture', true]], 'this page sends the signup event of an account it created');
+  h.checkout.resolve({ json: async () => ({ ok: true, url: 'https://checkout.stripe.test/session' }) });
+  await attempt;
+  assert.deepEqual(h.redirects, ['https://checkout.stripe.test/session']);
+});
+
+test('a restored session with a paid plan chosen refreshes its token, and a failed checkout falls back to pricing', async () => {
+  const h = harness({ plan: 'pro' });
+  const check = h.backgroundCheck();
+  h.authReady.resolve(h.user);
+  await settle();
+  assert.deepEqual(h.tokenRefreshes, [true]);
+  assert.deepEqual(h.redirects, []);
+  h.checkout.resolve({ json: async () => ({ ok: false }) });
+  assert.equal(await check, true);
+  assert.deepEqual(h.redirects, ['pricing.html']);
+});
+
+// Returning with Back can restore the page as it was left, mid sign in.
+
+for (const [label, start, finish, button] of [
+  ['an email login', h => h.loginSubmit(), h => h.login.resolve(), h => h.fields.loginContinueBtn],
+  ['a Google sign in', h => h.signInWith('Google'), h => h.oauth.resolve({ success: true, user: h.user }), h => h.googleButton]
+]) test(`returning with Back after ${label} restores its button and lets the page navigate again`, async () => {
+  const h = harness();
+  const original = button(h).textContent;
+  const attempt = start(h);
+  finish(h);
+  await attempt;
+  assert.deepEqual(h.redirects, ['/dashboard.html']);
+  assert.equal(button(h).disabled, true);
+  h.returnWithBack();
+  assert.equal(button(h).disabled, false);
+  assert.equal(button(h).textContent, original);
+  const again = start(h);
+  await again;
+  assert.equal(h.redirects.length, 2);
+});
+
+test('an ordinary page show leaves a running sign in alone', async () => {
+  const h = harness();
   const attempt = h.loginSubmit();
+  h.pageShow(false);
+  await h.loginSubmit(); // Still refused: the first login is running.
+  assert.equal(h.events.filter(x => x[0] === 'login-call').length, 1);
+  assert.equal(h.fields.loginContinueBtn.disabled, true);
   h.login.resolve();
   await attempt;
   assert.deepEqual(h.redirects, ['/dashboard.html']);
-  h.runTimers();
-  await settle();
-  assert.deepEqual(h.redirects, ['/dashboard.html']);
-});
-
-for (const provider of ['Google', 'LinkedIn']) test(`a ${provider} sign in running when the passive redirect timer fires keeps its own navigation`, async () => {
-  const h = harness();
-  h.publishAuth();
-  const attempt = h.signInWith(provider);
-  h.oauth.resolve({ success: true, user: h.user });
-  await settle();
-  h.runTimers(); // The passive timer stands down first; then the sign in's own 500 ms wait ends.
-  await attempt;
-  await settle();
-  assert.deepEqual(h.redirects, ['/dashboard.html']);
-});
-
-test('a flow still running when the passive redirect stands down keeps the page dimmed', async () => {
-  const h = harness();
-  h.publishAuth();
-  const attempt = h.submit(); // Still running when the redirect decides.
-  h.runTimers();
-  await settle();
-  assert.deepEqual(h.redirects, []);
-  assert.equal(h.body.style.opacity, '0.7');
-  h.signup.resolve();
-  h.flush.resolve();
-  await attempt;
-  assert.equal(h.redirects.length, 1);
-  assert.equal(new URL(h.redirects[0], 'https://app.jobhackai.io').pathname, '/verify-email.html');
-});
-
-test('a logout started before the passive redirect timer fires keeps navigation', async () => {
-  const h = harness();
-  h.publishAuth();
-  h.startLogout();
-  h.runTimers();
-  await settle();
-  assert.deepEqual(h.redirects, []);
-});
-
-test('a logout that finishes before the passive redirect timer fires keeps navigation and undims the page', async () => {
-  const h = harness();
-  h.publishAuth();
-  h.startLogout();
-  h.finishLogout();
-  h.runTimers();
-  await settle();
-  assert.deepEqual(h.redirects, []);
-  assert.equal(h.body.style.opacity, '');
 });
 
 function initialFormFor(search) {

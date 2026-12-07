@@ -10,6 +10,8 @@ import authManager, { waitForAuthReady, AUTH_PENDING } from './firebase-auth.js'
 import { identifyUser } from './analytics.js';
 import { createAuthToolReturn } from './auth-tool-return.js';
 import { holdTermsAcceptance, releaseHeldTermsAcceptance, clearHeldTermsAcceptance, recordTermsAcceptance } from './terms-acceptance.js';
+import { sendHeldSignup } from './signup-receipt.js';
+import { markNavigation, markSessionFound } from './auth-timing.js';
 
 const toolReturn = createAuthToolReturn(window.location);
 function authenticatedDestination() {
@@ -18,6 +20,21 @@ function authenticatedDestination() {
     return toolReturn.carryTo('/verify-email.html');
   }
   return toolReturn.destination();
+}
+
+// Once Firebase has confirmed a sign in, this page only writes to the browser
+// and navigates: it waits for no response and no timer. (The one exception is
+// a paid plan chosen before sign in, which needs its checkout session.)
+// Every navigation away from this page goes through here, and the first one
+// wins: a second flow, a listener or a late timer can never redirect again.
+let navigationStarted = false;
+function navigate(url, { replace = false } = {}) {
+  if (navigationStarted) return false;
+  navigationStarted = true;
+  markNavigation(url);
+  if (replace) window.location.replace(url);
+  else window.location.href = url;
+  return true;
 }
 
 // signInWithGoogle resolves the same way when the user closes the popup and
@@ -103,10 +120,19 @@ function planRequiresPayment(plan) {
 }
 
 // Unified post-auth redirect helper (Stripe or Dashboard)
-async function handlePostAuthRedirect(plan) {
+// A paid plan chosen before sign in is the one path that waits: its checkout
+// session has to exist before the page can leave. Everything else navigates
+// at once.
+// `restoredSession`: the session was already here when the page loaded, so its
+// token may predate an email verification and is refreshed first.
+async function handlePostAuthRedirect(plan, { restoredSession = false } = {}) {
   if (planRequiresPayment(plan)) {
+    // This page stays open for the round trip, so it sends the signup event
+    // of an account it has just created itself.
+    sendHeldSignup(authManager.getCurrentUser(), { fromThisPage: true });
     try {
-      const idToken = await authManager.getCurrentUser()?.getIdToken?.(true);
+      // A sign in on this page has just been issued its token: no refresh.
+      const idToken = await authManager.getCurrentUser()?.getIdToken?.(restoredSession);
       const analytics = await window.JHA?.cookieConsent?.getCheckoutAnalyticsContext?.();
       const res = await fetch('/api/stripe-checkout', {
         method: 'POST',
@@ -114,16 +140,28 @@ async function handlePostAuthRedirect(plan) {
         body: JSON.stringify({ plan, startTrial: plan === 'trial', forceNew: plan === 'trial', ...(analytics ? { analytics } : {}) })
       });
       const data = await res.json();
-      if (data && data.ok && data.url) { window.location.href = data.url; return; }
+      if (data && data.ok && data.url) { navigate(data.url); return; }
     } catch (error) {
       console.error('Checkout error:', error);
     }
-    window.location.href = 'pricing.html';
+    navigate('pricing.html');
   } else {
     sessionStorage.removeItem('selectedPlan');
     try { localStorage.removeItem('selectedPlan'); } catch (_) {}
-    window.location.href = authenticatedDestination();
+    navigate(authenticatedDestination());
   }
+}
+
+// The plan chosen on the pricing page counts only while that choice is fresh.
+function freshlySelectedPlan(selectedPlan) {
+  try {
+    const stored = sessionStorage.getItem('selectedPlan');
+    if (stored) {
+      const data = JSON.parse(stored);
+      if (Date.now() - (data.timestamp || 0) < 5 * 60 * 1000) return selectedPlan || data.planId || 'free';
+    }
+  } catch (e) {}
+  return 'free';
 }
 
 // Safe fallback initialization when main init fails
@@ -179,8 +217,8 @@ document.addEventListener('DOMContentLoaded', async function() {
     // Check for password reset success flag (don't remove yet, need to use it later)
     const resetPasswordSuccess = sessionStorage.getItem('resetPasswordSuccess');
 
-    // The submit handler owns navigation until profile/verification work and
-    // consented signup analytics finish. Firebase emits auth before those do.
+    // A login or signup owns navigation from its click until it hands off.
+    // Firebase emits the new auth state before the flow's own call returns.
     let loginInProgress = false;
     // A flow clears loginInProgress as soon as it hands off navigation, so a
     // redirect that waited compares the flows started on this page, and the
@@ -188,6 +226,16 @@ document.addEventListener('DOMContentLoaded', async function() {
     // login, signup or logout owns navigation now.
     let authFlowStarts = 0;
     const startAuthFlow = () => { loginInProgress = true; authFlowStarts += 1; };
+    // Returning with Back can restore this page exactly as it was left: in
+    // the middle of a sign in, its buttons disabled. Start over instead.
+    const restoreOnReturn = [];
+    const restoreButtonOnReturn = (button, text) => restoreOnReturn.push(() => { button.textContent = text; button.disabled = false; });
+    window.addEventListener?.('pageshow', event => {
+      if (!event.persisted) return;
+      navigationStarted = false;
+      loginInProgress = false;
+      restoreOnReturn.splice(0).forEach(restore => { try { restore(); } catch (_) {} });
+    });
     const navigationTakenOver = (user, flowsBefore) =>
       loginInProgress
       || authFlowStarts !== flowsBefore
@@ -332,6 +380,9 @@ document.addEventListener('DOMContentLoaded', async function() {
       console.log(`[LOGIN] checkAuth: Starting Firebase auth check (timeout per attempt: ${TIMEOUT_PER_ATTEMPT}ms)`);
       const startTime = Date.now();
 
+      // Counted before the wait: a login, signup or logout that starts while
+      // this waits owns navigation, even once it has handed off again.
+      const flowsBefore = authFlowStarts;
       let user = null;
       for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
         const result = await waitForAuthReady(TIMEOUT_PER_ATTEMPT);
@@ -367,7 +418,6 @@ document.addEventListener('DOMContentLoaded', async function() {
         console.log(`[LOGIN] checkAuth: Authenticated as ${user.email}, redirecting to dashboard`);
         // A Google redirect sign in completes here. js/firebase-auth.js sends
         // its held Terms acceptance; navigation never waits for it.
-        const flowsBefore = authFlowStarts;
         // A login, signup or logout that took over owns navigation, even once
         // it has handed off.
         if (navigationTakenOver(user, flowsBefore)) {
@@ -377,23 +427,19 @@ document.addEventListener('DOMContentLoaded', async function() {
         
         // EDGE CASE FIX: Try redirect with error handling
         try {
+          // A session this page load found, unless a sign in that completed
+          // on it (a Google redirect) already marked its own confirmation.
+          markSessionFound('already-signed-in');
           const needsVerification = authManager.isEmailPasswordUser(user) && user.emailVerified === false;
           if (!needsVerification && planRequiresPayment(selectedPlan)) {
-            await handlePostAuthRedirect(selectedPlan);
+            await handlePostAuthRedirect(selectedPlan, { restoredSession: true });
             return true;
           }
-          location.replace(authenticatedDestination());
+          navigate(authenticatedDestination(), { replace: true });
           return true;
         } catch (redirectError) {
           console.error('[LOGIN] checkAuth: Redirect failed:', redirectError.message);
-          // Fallback: try window.location.href
-          try {
-            window.location.href = authenticatedDestination();
-            return true;
-          } catch (fallbackError) {
-            console.error('[LOGIN] checkAuth: Fallback redirect also failed:', fallbackError.message);
-            return false;
-          }
+          return false;
         }
       } else {
         console.log('[LOGIN] checkAuth: No authenticated user — login form already visible');
@@ -444,46 +490,39 @@ document.addEventListener('DOMContentLoaded', async function() {
   // If user is authenticated, checkAuth() will redirect them
   
   // Listen for auth state changes in case user gets authenticated after page load
-  const unsubscribe = authManager.onAuthStateChange((user) => {
-    if (user) {
-      if (loginInProgress) return;
-      // Check for logout-intent flag - if logout is in progress, don't redirect
-      const logoutIntent = sessionStorage.getItem('logout-intent');
-      if (logoutIntent === '1') {
-        console.log('🚫 Logout in progress, ignoring auth state change and preventing redirect');
-        return;
-      }
-      
-      let storedPlan = null;
-      try {
-        const stored = sessionStorage.getItem('selectedPlan');
-        storedPlan = stored ? JSON.parse(stored).planId : null;
-      } catch (e) {}
-      const plan = selectedPlan || storedPlan;
-      if (plan && planRequiresPayment(plan)) {
-        console.log('✅ Auth changed but paid plan selected, skipping auto-redirect');
-        return;
-      }
-      console.log('✅ Auth state changed: User authenticated, redirecting to dashboard');
-      document.body.style.opacity = '0.7';
-      document.body.style.transition = 'opacity 0.3s ease';
-      const flowsBefore = authFlowStarts;
-      setTimeout(() => {
-        // Final check before redirect: a login, signup or logout started in
-        // the meantime owns navigation, even once it has handed off.
-        if (navigationTakenOver(user, flowsBefore)) {
-          console.log('🚫 Login, signup or logout started meanwhile, canceling redirect to dashboard');
-          // Undim unless a running flow owns the page.
-          if (!loginInProgress) document.body.style.opacity = '';
-          return;
-        }
-        window.location.href = authenticatedDestination();
-      }, 200);
-      // Guard against non-function unsubscribe (prevents TypeError and loops)
-      if (typeof unsubscribe === 'function') unsubscribe();
-    }
+  // The callback can run before onAuthStateChange returns (the session is
+  // already known), so it never touches the unsubscribe function itself.
+  let stopListening = null;
+  let listenerDone = false;
+  const stopAuthListener = () => {
+    listenerDone = true;
+    if (typeof stopListening === 'function') stopListening();
+  };
+  stopListening = authManager.onAuthStateChange((user) => {
+    if (listenerDone || !user) return;
+    if (loginInProgress) return;
+    // Check for logout-intent flag - if logout is in progress, don't redirect
+    if (sessionStorage.getItem('logout-intent') === '1') return;
+    // A notification for an account that is no longer the signed in one
+    // (signed out, or switched in another tab) redirects nobody.
+    if (authManager.getCurrentUser()?.uid !== user.uid) return;
+
+    let storedPlan = null;
+    try {
+      const stored = sessionStorage.getItem('selectedPlan');
+      storedPlan = stored ? JSON.parse(stored).planId : null;
+    } catch (e) {}
+    const plan = selectedPlan || storedPlan;
+    if (plan && planRequiresPayment(plan)) return;
+    // A login, signup or logout owns navigation while it runs (above) and the
+    // gate refuses a second navigation, so this needs neither a delay nor a
+    // dimmed page.
+    markSessionFound('already-signed-in');
+    navigate(authenticatedDestination());
+    stopAuthListener();
   });
-  
+  if (listenerDone) stopAuthListener();
+
   // ===== FORM TOGGLING =====
   showSignUpLink?.addEventListener('click', function(e) {
     e.preventDefault();
@@ -512,6 +551,7 @@ document.addEventListener('DOMContentLoaded', async function() {
     const originalText = this.textContent;
     this.textContent = 'Signing in...';
     this.disabled = true;
+    restoreButtonOnReturn(this, originalText);
     // Continuing past the notice accepts the Terms. Hold that acceptance in
     // this tab until the account is known: a redirect sign in completes on a
     // later page load in this tab.
@@ -524,7 +564,7 @@ document.addEventListener('DOMContentLoaded', async function() {
         console.log('⚠️ Fallback redirect triggered - redirecting to dashboard');
         sessionStorage.removeItem('selectedPlan');
         try { localStorage.removeItem('selectedPlan'); } catch (_) {}
-        window.location.href = authenticatedDestination();
+        navigate(authenticatedDestination());
       }
     }, 8000); // 8 second timeout
     
@@ -539,57 +579,11 @@ document.addEventListener('DOMContentLoaded', async function() {
         // acceptance to this account and send it. Navigation never waits.
         recordTermsAcceptance(result.user || authManager.getCurrentUser(), termsHold);
 
-        // Route based on selected plan (only if freshly selected from pricing page)
-        let storedPlan = null;
-        let isFreshSelection = false;
-        try {
-          const stored = sessionStorage.getItem('selectedPlan');
-          if (stored) {
-            const data = JSON.parse(stored);
-            storedPlan = data.planId;
-            const timestamp = data.timestamp || 0;
-            isFreshSelection = Date.now() - timestamp < 5 * 60 * 1000; // 5 minutes
-          }
-        } catch (e) {}
-
-        // Only use the plan if it was freshly selected
-        const plan = isFreshSelection ? (selectedPlan || storedPlan || 'free') : 'free';
-
-        // Show loading state with smooth transition
-        document.body.style.opacity = '0.7';
-        document.body.style.transition = 'opacity 0.3s ease';
+        // Route by the plan only if it was freshly chosen on the pricing page.
+        // Nothing waits here: the page leaves as soon as it has recorded the
+        // sign in (a paid plan first gets its checkout session).
         this.textContent = 'Redirecting...';
-
-        // Longer delay to ensure auth state is fully persisted
-        await new Promise(resolve => setTimeout(resolve, 500));
-
-        if (planRequiresPayment(plan)) {
-          // Start server-driven checkout; trial requires card
-          try {
-            const idToken = await authManager.getCurrentUser()?.getIdToken?.(true); // Force refresh
-            const analytics = await window.JHA?.cookieConsent?.getCheckoutAnalyticsContext?.();
-            const res = await fetch('/api/stripe-checkout', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json', ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}) },
-              body: JSON.stringify({ plan, startTrial: plan === 'trial', forceNew: plan === 'trial', ...(analytics ? { analytics } : {}) })
-            });
-            const data = await res.json();
-            if (data && data.ok && data.url) { 
-              console.log('🚀 Redirecting to Stripe checkout:', data.url);
-              window.location.href = data.url; 
-              return; 
-            }
-          } catch (error) {
-            console.error('Checkout error:', error);
-          }
-          window.location.href = 'pricing.html';
-        } else {
-          // Existing user or free plan -> take user to dashboard
-          sessionStorage.removeItem('selectedPlan');
-          try { localStorage.removeItem('selectedPlan'); } catch (_) {}
-          console.log('🚀 Redirecting to dashboard (existing user or free plan)');
-          window.location.href = authenticatedDestination();
-        }
+        await handlePostAuthRedirect(freshlySelectedPlan(selectedPlan));
       } else if (result.error) {
         clearTimeout(fallbackRedirectTimeout);
         releaseHeldTermsAcceptance(termsHold);
@@ -623,6 +617,7 @@ document.addEventListener('DOMContentLoaded', async function() {
     const originalText = this.textContent;
     this.textContent = 'Signing in...';
     this.disabled = true;
+    restoreButtonOnReturn(this, originalText);
     // Continuing past the notice accepts the Terms. Hold that acceptance in
     // this tab until the account is known: a same window sign in completes on
     // a later page load in this tab.
@@ -635,7 +630,7 @@ document.addEventListener('DOMContentLoaded', async function() {
         console.log('⚠️ Fallback redirect triggered - redirecting to dashboard');
         sessionStorage.removeItem('selectedPlan');
         try { localStorage.removeItem('selectedPlan'); } catch (_) {}
-        window.location.href = authenticatedDestination();
+        navigate(authenticatedDestination());
       }
     }, 8000); // 8 second timeout
     
@@ -651,57 +646,11 @@ document.addEventListener('DOMContentLoaded', async function() {
         // acceptance to this account and send it. Navigation never waits.
         recordTermsAcceptance(authManager.getCurrentUser() || result.user, termsHold);
 
-        // Route based on selected plan (only if freshly selected from pricing page)
-        let storedPlan = null;
-        let isFreshSelection = false;
-        try {
-          const stored = sessionStorage.getItem('selectedPlan');
-          if (stored) {
-            const data = JSON.parse(stored);
-            storedPlan = data.planId;
-            const timestamp = data.timestamp || 0;
-            isFreshSelection = Date.now() - timestamp < 5 * 60 * 1000; // 5 minutes
-          }
-        } catch (e) {}
-
-        // Only use the plan if it was freshly selected
-        const plan = isFreshSelection ? (selectedPlan || storedPlan || 'free') : 'free';
-
-        // Show loading state with smooth transition
-        document.body.style.opacity = '0.7';
-        document.body.style.transition = 'opacity 0.3s ease';
+        // Route by the plan only if it was freshly chosen on the pricing page.
+        // Nothing waits here: the page leaves as soon as it has recorded the
+        // sign in (a paid plan first gets its checkout session).
         this.textContent = 'Redirecting...';
-
-        // Longer delay to ensure auth state is fully persisted
-        await new Promise(resolve => setTimeout(resolve, 500));
-
-        if (planRequiresPayment(plan)) {
-          // Start server-driven checkout; trial requires card
-          try {
-            const idToken = await authManager.getCurrentUser()?.getIdToken?.(true); // Force refresh
-            const analytics = await window.JHA?.cookieConsent?.getCheckoutAnalyticsContext?.();
-            const res = await fetch('/api/stripe-checkout', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json', ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}) },
-              body: JSON.stringify({ plan, startTrial: plan === 'trial', forceNew: plan === 'trial', ...(analytics ? { analytics } : {}) })
-            });
-            const data = await res.json();
-            if (data && data.ok && data.url) { 
-              console.log('🚀 Redirecting to Stripe checkout:', data.url);
-              window.location.href = data.url; 
-              return; 
-            }
-          } catch (error) {
-            console.error('Checkout error:', error);
-          }
-          window.location.href = 'pricing.html';
-        } else {
-          // Existing user or free plan -> take user to dashboard
-          sessionStorage.removeItem('selectedPlan');
-          try { localStorage.removeItem('selectedPlan'); } catch (_) {}
-          console.log('🚀 Redirecting to dashboard (existing user or free plan)');
-          window.location.href = authenticatedDestination();
-        }
+        await handlePostAuthRedirect(freshlySelectedPlan(selectedPlan));
       } else if (result.error) {
         clearTimeout(fallbackRedirectTimeout);
         // A same window sign in keeps the held acceptance for the page load
@@ -757,6 +706,7 @@ document.addEventListener('DOMContentLoaded', async function() {
     clearHeldTermsAcceptance();
     submitBtn.textContent = 'Signing in...';
     submitBtn.disabled = true;
+    restoreButtonOnReturn(submitBtn, originalText);
     
     try {
       const result = await authManager.signIn(email, password);
@@ -764,7 +714,7 @@ document.addEventListener('DOMContentLoaded', async function() {
       if (result.success) {
         const signedInUser = authManager.getCurrentUser();
         if (signedInUser && authManager.isEmailPasswordUser(signedInUser) && signedInUser.emailVerified === false) {
-          window.location.href = toolReturn.carryTo('/verify-email.html');
+          navigate(toolReturn.carryTo('/verify-email.html'));
           return;
         }
         const plan = selectedPlan || 'free';
@@ -850,6 +800,7 @@ document.addEventListener('DOMContentLoaded', async function() {
     startAuthFlow();
     submitBtn.textContent = 'Creating account...';
     submitBtn.disabled = true;
+    restoreButtonOnReturn(submitBtn, originalText);
     // The checkbox accepted the Terms. Hold that in this tab before the
     // account is created, so it survives whatever happens to this page.
     const termsHold = holdTermsAcceptance('password');
@@ -910,7 +861,7 @@ document.addEventListener('DOMContentLoaded', async function() {
             console.warn('Analytics flush before navigate failed (non-blocking):', flushErr);
           }
         }
-        window.location.href = toolReturn.carryTo(verifyUrl.href);
+        navigate(toolReturn.carryTo(verifyUrl.href));
         return;
       } else {
         releaseHeldTermsAcceptance(termsHold);

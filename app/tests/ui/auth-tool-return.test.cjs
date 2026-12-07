@@ -248,7 +248,7 @@ async function fixture(t, { query = '?redirect=%2Flinkedin-optimizer.html', exis
     }
     if (url.pathname === '/js/firebase-config.js') return route.fulfill({contentType:'application/javascript',body:'export const firebaseConfig={};'});
     if (url.pathname === '/js/analytics.js') return route.fulfill({ contentType: 'application/javascript', body: 'export function identifyUser(){}' });
-    if (url.pathname.startsWith('/js/') && !['/js/login-page.js', '/js/auth-tool-return.js', '/js/terms-acceptance.js', '/js/verify-email.js', '/js/auth-action.js'].includes(url.pathname)) {
+    if (url.pathname.startsWith('/js/') && !['/js/login-page.js', '/js/auth-tool-return.js', '/js/terms-acceptance.js', '/js/signup-receipt.js', '/js/auth-timing.js', '/js/verify-email.js', '/js/auth-action.js'].includes(url.pathname)) {
       return route.fulfill({ contentType: 'application/javascript', body: '' });
     }
     if (!['/login.html', '/verify-email.html', '/auth/action'].includes(url.pathname) && !/^\/(css|js|assets)\//.test(url.pathname)) {
