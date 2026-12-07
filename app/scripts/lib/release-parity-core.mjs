@@ -99,13 +99,20 @@ function envList(value) {
 // environment in the comparison is allowed; any other difference on the
 // path (another target or status, a 404, the file served as itself) still
 // fails the run.
-const EXPECTED_REDIRECT_STATUSES = Object.freeze([301, 302, 303, 307, 308]);
+// The location must be written exactly as the tool reports a same origin
+// Location (path, query, fragment, without the cache bust parameter), so an
+// entry that could never match is refused when the allowlist loads.
 function expectedRedirect(value) {
   if (value === undefined) return undefined;
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw parityError('release_parity_allowlist_invalid', 'expect');
   for (const key of Object.keys(value)) if (!['status', 'location'].includes(key)) throw parityError('release_parity_allowlist_invalid', key);
-  if (!EXPECTED_REDIRECT_STATUSES.includes(value.status) || typeof value.location !== 'string' ||
-      !value.location.startsWith('/') || value.location.startsWith('//')) {
+  if (!REDIRECT_STATUSES.has(value.status) || typeof value.location !== 'string' || !value.location.startsWith('/')) {
+    throw parityError('release_parity_allowlist_invalid', 'expect');
+  }
+  const base = 'https://parity.invalid';
+  let url;
+  try { url = new URL(value.location, base); } catch (_) { throw parityError('release_parity_allowlist_invalid', 'expect'); }
+  if (url.origin !== base || url.pathname + url.search + url.hash !== value.location || url.searchParams.has(CACHE_BUST_PARAMETER)) {
     throw parityError('release_parity_allowlist_invalid', 'expect');
   }
   return { status: value.status, location: value.location };

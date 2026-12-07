@@ -134,7 +134,7 @@ The default is `app/scripts/release-parity-allowlist.json`. `--allow=FILE` repla
 ```
 
 * `content` and `served` entries match repository paths: `*` and `?` stay within one directory, `**` crosses directories. Without `expect`, every change on a matching path is allowed.
-* A `served` entry with `expect` allows only that answer: every environment in the run must redirect the path with that status to that same origin path. Any other difference on the path (another target or status, a 404, the file served as itself) still fails the run. Two environments that give the same redirect are identical and need no entry.
+* A `served` entry with `expect` allows only that answer: every environment in the run must redirect the path with that status to that same origin path. Any other difference on the path (another target or status, a 404, the file served as itself) still fails the run. Two environments that give the same redirect are identical and need no entry, so in practice an `expect` entry only excuses `--commit` runs; with `envs`, only `--commit` runs on those environments. The location is written as the tool reports it: a same origin path with any query and fragment, without the `parity` parameter.
 * A `schema` entry names one table, index, trigger or view. With `onlyIn`, the only accepted difference is that the object is missing outside those environments; a definition change is still a difference, and the object appearing elsewhere is a violation, even when every compared environment has it.
 * A `served` entry with `envs` applies only to runs that include one of those environments.
 
