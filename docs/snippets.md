@@ -10,6 +10,8 @@ _Update this file when a snippet is improved or the design system changes._
 
 ## <!-- HEADER -->
 
+The visitor header has no separate Voice link: Features carries product discovery, and signed in users find Voice Mock Interview as the first item under Interview Prep (rendered by `js/navigation.js` and `marketing/js/navigation.js`).
+
 ```html
 <!--
   JobHackAI HEADER (canonical)
@@ -27,6 +29,7 @@ _Update this file when a snippet is improved or the design system changes._
     <div class="nav-group">
       <nav class="nav-links" role="navigation">
         <a href="index.html">Home</a>
+        <a href="https://jobhackai.io/features">Features</a>
         <a href="#what-you-get">What You Get</a>
         <a href="pricing-a.html">Pricing</a>
         <a href="#blog">Blog</a>
@@ -45,6 +48,7 @@ _Update this file when a snippet is improved or the design system changes._
 </header>
 <nav class="mobile-nav" id="mobileNav">
   <a href="index.html">Home</a>
+  <a href="https://jobhackai.io/features">Features</a>
   <a href="#what-you-get">What You Get</a>
   <a href="pricing-a.html">Pricing</a>
   <a href="blog.html">Blog</a>

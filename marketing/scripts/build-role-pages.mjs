@@ -88,7 +88,7 @@ const header = (depth) => `  <header class="site-header" id="top">
     <a href="/directory/">Local directory</a>
   </nav>
   <div class="mobile-nav-backdrop" id="mobileNavBackdrop"></div>
-  <script src="${depth}js/mobile-menu.js?v=20250115-1"></script>`;
+  <script src="${depth}js/mobile-menu.js?v=20260930-voice-nav-1"></script>`;
 
 // Reuse the canonical footer so generated role pages receive future updates.
 const footer = () => readFileSync(join(MARKETING, 'components/footer.html'), 'utf8')
@@ -218,7 +218,7 @@ ${JSON.stringify(breadcrumbLd, null, 2)}
   <link rel="stylesheet" href="../css/reset.css">
   <link rel="stylesheet" href="../css/tokens.css">
   <link rel="stylesheet" href="../css/main.css">
-  <link rel="stylesheet" href="../css/header.css">
+  <link rel="stylesheet" href="../css/header.css?v=20260930-voice-nav-1">
   <link rel="stylesheet" href="../css/footer.css?v=20261031-footer-1">
   <link rel="stylesheet" href="../css/marketing.css">
   <script src="/js/cookie-consent.js?v=20261031-footer-1" defer></script>
@@ -299,7 +299,7 @@ ${JSON.stringify(listLd, null, 2)}
   <link rel="stylesheet" href="../css/reset.css">
   <link rel="stylesheet" href="../css/tokens.css">
   <link rel="stylesheet" href="../css/main.css">
-  <link rel="stylesheet" href="../css/header.css">
+  <link rel="stylesheet" href="../css/header.css?v=20260930-voice-nav-1">
   <link rel="stylesheet" href="../css/footer.css?v=20261031-footer-1">
   <link rel="stylesheet" href="../css/marketing.css">
   <script src="/js/cookie-consent.js?v=20261031-footer-1" defer></script>
