@@ -23,6 +23,12 @@ const BOUND_KEY = 'jobhackai:terms-acceptance-bound';
 const LEGACY_KEY = 'jobhackai:terms-acceptance-pending';
 const DAY = 24 * 60 * 60 * 1000;
 
+// The module logs each confirmed acceptance. Under node --test this file's
+// standard output also carries the runner's own result stream, and on Node 20
+// text written between results can break its parsing (about one run in ten
+// failed with "Unable to deserialize cloned data"). Nothing here reads the log.
+console.log = () => {};
+
 const requests = [];
 let respond = () => Response.json({ ok: true });
 let timersScheduled = 0;
