@@ -129,18 +129,19 @@ The default is `app/scripts/release-parity-allowlist.json`. `--allow=FILE` repla
   "version": 1,
   "content": [{ "glob": "path/**/file.js", "reason": "Why this path may differ." }],
   "schema": [{ "type": "table", "name": "table_name", "onlyIn": ["dev"], "reason": "Why this object may differ." }],
-  "served": [{ "glob": "page.html", "envs": ["prod"], "reason": "Why this file may differ." }]
+  "served": [{ "glob": "page.html", "envs": ["prod"], "expect": { "status": 301, "location": "/target" }, "reason": "Why this file may differ." }]
 }
 ```
 
-* `content` and `served` entries match repository paths: `*` and `?` stay within one directory, `**` crosses directories. Every change on a matching path is allowed.
+* `content` and `served` entries match repository paths: `*` and `?` stay within one directory, `**` crosses directories. Without `expect`, every change on a matching path is allowed.
+* A `served` entry with `expect` allows only that answer: every environment in the run must redirect the path with that status to that same origin path. Any other difference on the path (another target or status, a 404, the file served as itself) still fails the run. Two environments that give the same redirect are identical and need no entry.
 * A `schema` entry names one table, index, trigger or view. With `onlyIn`, the only accepted difference is that the object is missing outside those environments; a definition change is still a difference, and the object appearing elsewhere is a violation, even when every compared environment has it.
 * A `served` entry with `envs` applies only to runs that include one of those environments.
 
 The checked in entries:
 
-* `pricing-a.html`: `app/functions/pricing-a.js` redirects `/pricing-a` to `/pricing`.
-* `js/dashboard-trial.html`: `app/public/_redirects` sends `/js/dashboard-trial` and `/js/dashboard-trial.html` to `/dashboard-trial` with a 301, in every environment including production. The allowlist test fails if either rule is removed.
+* `pricing-a.html`, expecting a 301 to `/pricing`: `app/functions/pricing-a.js` redirects `/pricing-a` to `/pricing`.
+* `js/dashboard-trial.html`, expecting a 301 to `/dashboard-trial`: `app/public/_redirects` sends `/js/dashboard-trial` and `/js/dashboard-trial.html` there in every environment including production. On 2026-12-06 only production had the rule; develop and dev0 gained it with the back ports. `page-tracking-coverage.test.mjs` (marketing assets CI) pins both rules and their order before the `/*` fallback, and the allowlist test fails if either rule is removed.
 * `voice-connection-check.html`, `voice-coaching-check.html` and `text-model-check.html`, production only: `app/functions/_middleware.js` answers 404 for them there.
 
 No `content` or `schema` entry is declared. The directory listing request intake is not an exception, although docs/directory-request-development.md says "Do not migrate QA or production". On 2026-12-06 its code (the API, the admin notifications endpoint, their tests and migrations 030 and 031) was identical on origin/dev0, origin/develop and origin/main. Its table and three indexes were identical in the dev, QA and production databases, and every database held rows. Its remaining differences between branches are compared like any other path.
