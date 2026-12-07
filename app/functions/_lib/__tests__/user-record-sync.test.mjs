@@ -261,13 +261,13 @@ test('terms acceptance reports failure when nothing could be stored', async t =>
   assert.equal(await db.prepare("SELECT email FROM users WHERE auth_id = 'email-uid'").first('email'), 'registrant@example.test');
 });
 
-test('checkout as the first request still sends its welcome email once; known users get none', async t => {
+test('checkout as the first request sends no welcome email, for new or known users', async t => {
   const f = setup(t); captureSyncLogs(t);
   const onRequest = await middleware();
   const checkout = await loadEndpoint('../../api/stripe-checkout.js');
   globalThis.__recordSyncTokens = {
-    buyer: { uid: 'buyer-uid', payload: { email: 'Buyer@Example.test' } },
-    known: { uid: 'known-uid', payload: { email: 'known@example.test' } }
+    buyer: { uid: 'buyer-uid', payload: { email: 'Buyer@Example.test', email_verified: true } },
+    known: { uid: 'known-uid', payload: { email: 'known@example.test', email_verified: true } }
   };
   const emails = [];
   const originalFetch = globalThis.fetch; t.after(() => { globalThis.fetch = originalFetch; });
@@ -280,6 +280,8 @@ test('checkout as the first request still sends its welcome email once; known us
     if (url === 'https://api.stripe.com/v1/checkout/sessions') return Response.json({ id: 'cs_fixture', url: 'https://checkout.stripe.com/c/fixture' });
     throw Error('unexpected request ' + url);
   };
+  // The welcome email belongs to the middleware (welcome-email.test.mjs) and
+  // is switched off here: whatever checkout does, it must not email anyone.
   const env = { ...f.env, ENVIRONMENT: 'qa', STRIPE_SECRET_KEY: 'sk_test_fixture', STRIPE_PRICE_MONTHLY: 'price_fixture',
     RESEND_API_KEY: 're_fixture', FRONTEND_URL: 'https://qa.jobhackai.io' };
   const buy = async token => {
@@ -289,14 +291,14 @@ test('checkout as the first request still sends its welcome email once; known us
         headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' }, body: JSON.stringify({ plan: 'monthly' }) }) };
     ctx.next = () => checkout(ctx);
     const response = await onRequest(ctx);
-    await Promise.all(waits);
+    for (let done = 0; done < waits.length;) await Promise.allSettled(waits.slice(done, done = waits.length));
     return response;
   };
   await f.db.prepare("INSERT INTO users (auth_id, email) VALUES ('known-uid', 'known@example.test')").run();
   const first = await buy('buyer');
   assert.equal(first.status, 200, await first.clone().text());
-  assert.deepEqual(emails.map(email => [email.to, email.subject]), [[['Buyer@Example.test'], 'Welcome to JobHackAI']]);
+  assert.equal((await f.user('buyer-uid')).email, 'Buyer@Example.test', 'checkout still ensures the record');
   await buy('buyer');
   await buy('known');
-  assert.equal(emails.length, 1, 'a returning buyer and a known user get no welcome email');
+  assert.deepEqual(emails, []);
 });

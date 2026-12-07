@@ -8,6 +8,7 @@ import { withAccountOperation, queueAccountWork, accountOperationEnv } from '../
 import { stripe } from '../billing-utils.js';
 import { beginDeletionAdmission, assertDeletionQuiescent } from '../account-deletion-admission.js';
 import { ensureUserIdentity } from '../db.js';
+import { welcomeEmailWanted, queueWelcomeEmail } from '../welcome-email.js';
 if (!globalThis.crypto) globalThis.crypto = webcrypto;
 
 function deferred() {
@@ -34,6 +35,7 @@ function setup(t, path = '/api/stripe-checkout', token = 'valid', method = 'POST
 function middleware() {
   const source = readFileSync(new URL('../../api/_middleware.js', import.meta.url), 'utf8');
   const sandbox = { URL, Response, Set, JSON, String, console, withAccountOperation, ensureUserIdentity,
+    welcomeEmailWanted, queueWelcomeEmail,
     getBearer: request => request.headers.get('Authorization')?.replace(/^Bearer /, ''),
     verifyFirebaseIdToken: async token => {
       if (token !== 'valid') throw Error('private token diagnostic');
@@ -264,6 +266,29 @@ test('a failing handler settles uncertain before the hold is released', async t 
   const hold = f.waits[0].then(async () => { stateAtRelease = await f.state(); });
   await assert.rejects(operation, /private handler failure/);
   await hold; assert.equal(stateAtRelease, 'uncertain');
+});
+test('a throwing handler returns at once but holds its claim until its queued work settles', async t => {
+  const f = withStorageLatency(setup(t)), release = deferred();
+  const deletion = { JOBHACKAI_DB: f.db };
+  let released = false, stateAtRelease = null, failed = false;
+  const operation = withAccountOperation(f.context, 'owner', async () => {
+    queueAccountWork(f.context, () => release.promise); throw Error('private handler failure');
+  });
+  const hold = f.waits[0].then(async () => { released = true; stateAtRelease = await f.state(); });
+  void operation.catch(() => { failed = true; });
+  try {
+    await new Promise(resolve => setTimeout(resolve, 50));
+    assert.equal(failed, true, 'the error reaches the caller while the work still runs');
+    await assert.rejects(operation, /private handler failure/);
+    assert.equal(released, false); assert.equal(await f.state(), 'active');
+    await beginDeletionAdmission(deletion, { origin: 'user_request', uid: 'owner' });
+    await assert.rejects(assertDeletionQuiescent(deletion, 'owner'), /operations_pending/);
+    assert.equal(released, false, 'deletion does not release the claim');
+  } finally {
+    release.resolve(); await f.flush(); await hold;
+  }
+  assert.equal(released, true); assert.equal(stateAtRelease, 'uncertain');
+  await assert.rejects(assertDeletionQuiescent(deletion, 'owner'), /operations_pending/, 'an uncertain claim still holds deletion');
 });
 test('queued background work keeps the hold until the claim settles after it', async t => {
   const f = withStorageLatency(setup(t)), release = deferred();
