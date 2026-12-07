@@ -15,31 +15,32 @@ function target(args) {
   const [arg,core,key,column]=choices[0];return {core,id:args[arg],key,column};
 }
 // Production application stays held for every target except the operations
-// listed here. The owner approved releasing this one retention claim on
-// 2026-12-07; see "Approved production release of one retention claim" in
-// docs/account-operation-reconciliation.md. Add nothing without a new approval.
-export const PRODUCTION_RELEASES=Object.freeze({
-  '2ef87063-5a64-42e2-82a1-6655a06b988f':Object.freeze({kind:'maintenance',purpose:'retention',
-    disposition:'retry_storage',approval:'owner-approval-2026-12-07-retention-claim'})
-});
+// listed here, and the list is empty. Its one entry so far, the retention
+// claim the owner approved on 2026-12-07, was released that day and removed;
+// see "Approved production release of one retention claim" in
+// docs/account-operation-reconciliation.md. An entry is an operation ID with
+// its kind, purpose, disposition and approval reference. Add nothing without a
+// new approval. The command line always uses this list; parseArgs and run take
+// another one only so that tests can exercise the admission path.
+export const PRODUCTION_RELEASES=Object.freeze({});
 // The approved entry for a production apply, or production_reconciliation_held.
 // Only an operation target can be admitted, never a job or voice target.
-function productionRelease(args) {
+function productionRelease(args,releases) {
   const targets=['job','operation','voice-call','voice-legacy'].filter(arg=>Boolean(args[arg]));
-  if(targets.length!==1 || targets[0]!=='operation' || !Object.hasOwn(PRODUCTION_RELEASES,args.operation))throw Error('production_reconciliation_held');
-  return PRODUCTION_RELEASES[args.operation];
+  if(targets.length!==1 || targets[0]!=='operation' || !Object.hasOwn(releases,args.operation))throw Error('production_reconciliation_held');
+  return releases[args.operation];
 }
 // Checked again right before dispatch, against the reviewed file, the plan
 // built from it and the row read from the database in this run.
-function assertProductionRelease(args,review,current,plan) {
-  const entry=productionRelease(args);
+function assertProductionRelease(args,review,current,plan,releases) {
+  const entry=productionRelease(args,releases);
   if(plan.operationId!==args.operation || current?.id!==args.operation ||
       review?.disposition!==entry.disposition || plan.disposition!==entry.disposition ||
       current.kind!==entry.kind || current.purpose!==entry.purpose ||
       review.evidence?.operatorRef!==entry.approval)throw Error('production_reconciliation_held');
 }
 
-export function parseArgs(argv) {
+export function parseArgs(argv,{releases=PRODUCTION_RELEASES}={}) {
   const result={apply:false};
   for(const arg of argv) {
     if(arg==='--apply') {if(result.apply)throw Error('reconciliation_duplicate_argument');result.apply=true;continue;}
@@ -50,7 +51,7 @@ export function parseArgs(argv) {
   assertTarget(result.env);
   if(!result.report || (result.apply && !result.review))throw Error('reconciliation_arguments_required');
   if(result.receipt && (result.apply || result.review))throw Error('reconciliation_argument_invalid');
-  if(result.apply && result.env==='prod')productionRelease(result);
+  if(result.apply && result.env==='prod')productionRelease(result,releases);
   const selected=target(result);selected.core.inspectionSql(selected.id);
   return result;
 }
@@ -73,7 +74,7 @@ function plainArgs(args) {
   }
   return result;
 }
-export async function run(input,{query=d1Query,now=Date.now}={}) {
+export async function run(input,{query=d1Query,now=Date.now,releases=PRODUCTION_RELEASES}={}) {
   const args=plainArgs(input);
   // Reserve a private output path before any possible remote write. Never
   // overwrite the review evidence or an earlier report.
@@ -101,7 +102,7 @@ export async function run(input,{query=d1Query,now=Date.now}={}) {
       writeFileSync(fdPath,JSON.stringify({mode:'plan',...plan},null,2)+'\n');
       return {mode:'plan',...identifier,report:fdPath};
     }
-    if(args.env==='prod')assertProductionRelease(args,review,current,plan);
+    if(args.env==='prod')assertProductionRelease(args,review,current,plan,releases);
     // Save the exact candidate command before dispatch, including if its
     // response is lost. Never re-dispatch automatically after an error.
     writeFileSync(fdPath,JSON.stringify({mode:'apply_pending',...plan},null,2)+'\n');
