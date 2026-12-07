@@ -718,7 +718,6 @@
   <!-- Account Settings Functionality -->
   <script src="js/plan-cache.js"></script>
   <script type="module" src="js/firebase-auth.js?v=20260207-2"></script>
-  <script type="module" src="js/firestore-profiles.js"></script>
   <script>
     // --- BILLING PORTAL FUNCTION ---
     async function openBillingPortal() {
@@ -1206,37 +1205,24 @@
           return;
         }
         
-        const profilePromise = user ? (async () => {
-          try {
-            return await UserProfileManager.getProfile(user.uid);
-          } catch (error) {
-            return null;
-          }
-        })() : Promise.resolve(null);
-
         const billingPromise = renderBillingSection().catch(() => null);
 
-        const [profileResult] = await Promise.allSettled([profilePromise, billingPromise]);
-        
-        // Update profile name if we got better data
-        if (user && profileResult?.status === 'fulfilled' && profileResult?.value) {
-          const profile = profileResult.value;
-          if (profile.success && profile.profile && !profile.isPermissionError) {
-            const profileData = profile.profile;
-            const userName = profileData.displayName || 
-              `${profileData.firstName || ''} ${profileData.lastName || ''}`.trim() || 
-              user.displayName ||
-              user.email?.split('@')[0] ||
-              'User';
-            
-            const profileNameEl = document.getElementById('profile-name');
-            if (profileNameEl) {
-              profileNameEl.textContent = userName;
-              // Cache for next time
-              setAccountSettingsSessionValue('user-name', userName);
-            }
+        // Update profile name from the signed in Firebase user, which holds
+        // the display name set at sign up or by the identity provider
+        if (user) {
+          const userName = user.displayName ||
+            user.email?.split('@')[0] ||
+            'User';
+
+          const profileNameEl = document.getElementById('profile-name');
+          if (profileNameEl) {
+            profileNameEl.textContent = userName;
+            // Cache for next time
+            setAccountSettingsSessionValue('user-name', userName);
           }
         }
+
+        await billingPromise;
       })();
       
       // Don't await - let it run in background, page is already visible

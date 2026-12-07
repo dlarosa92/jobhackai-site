@@ -10,7 +10,6 @@ console.log('🔧 firebase-auth.js VERSION: fix-auth-cache-loop-v1 - ' + new Dat
 import { firebaseConfig } from './firebase-config.js';
 import { createAuthToolReturn } from './auth-tool-return.js';
 
-import UserProfileManager from './firestore-profiles.js';
 import { storeTokens, clearTokens, isAuthenticated as tokenManagerIsAuthenticated, getIdTokenSync } from './token-manager.js';
 import { apiFetchJSON } from './api-fetch.js';
 import { recordVerifiedSignup, recordLinkedInRedirectSignup } from './signup-analytics.js';
@@ -863,11 +862,6 @@ class AuthManager {
         };
 
 
-        // Sync with Firestore (update last login) - non-blocking, errors handled internally
-        UserProfileManager.updateLastLogin(user.uid).catch(() => {
-          // Error already handled in updateLastLogin - silence this to reduce console noise
-        });
-
         // CRITICAL: Prioritize fresh plan selections over existing plans
         let pendingSelection = null;
         let pendingTs = 0;
@@ -909,15 +903,9 @@ class AuthManager {
             actualPlan = kvPlan;
             console.log('✅ Retrieved user plan from D1 (via API):', actualPlan);
           } else if (!kvPlan) {
-            // API fetch returned null - try Firestore as fallback (but NOT email-based lookup)
-            const profileResult = await UserProfileManager.getProfile(user.uid);
-            if (profileResult.success && profileResult.profile) {
-              actualPlan = profileResult.profile.plan || 'free';
-              console.log('✅ Retrieved user plan from Firestore (API fallback):', actualPlan);
-            } else {
-              actualPlan = 'free';
-              console.log('ℹ️ Using default plan (API/Firestore unavailable). D1 is source of truth.');
-            }
+            // API fetch returned null: default to free (D1 is the source of truth, no email-based lookup)
+            actualPlan = 'free';
+            console.log('ℹ️ Using default plan (API unavailable). D1 is source of truth.');
           }
         }
 
@@ -1002,24 +990,6 @@ class AuthManager {
               if (window.freeAccountManager) {
                 window.freeAccountManager.initializeForNewUser();
               }
-            }
-
-            // Create or update Firestore profile
-            const firestoreData = {
-              email,
-              displayName: `${firstName} ${lastName}`.trim() || email,
-              firstName,
-              lastName,
-              photoURL: null,
-              plan: selectedPlan === 'trial' ? 'pending' : (selectedPlan || 'free'),
-              signupSource: 'linkedin_oauth',
-              pendingPlan: selectedPlan === 'trial' ? 'trial' : null
-            };
-
-            try {
-              await UserProfileManager.upsertProfile(uid, firestoreData);
-            } catch (err) {
-              console.warn('Could not sync Firestore profile:', err);
             }
 
             if (window.JobHackAINavigation) {
@@ -1146,20 +1116,6 @@ class AuthManager {
         }
       }
 
-      // Create Firestore profile
-      const firestoreData = {
-        email: email,
-        displayName: `${firstName} ${lastName}`.trim(),
-        firstName: firstName || '',
-        lastName: lastName || '',
-        plan: selectedPlan === 'trial' ? 'pending' : (selectedPlan || 'free'), // Don't set trial immediately, wait for webhook
-        signupSource: 'email_password',
-        pendingPlan: selectedPlan === 'trial' ? 'trial' : null // Track what they selected
-      };
-
-      await runNonCriticalTask('Firestore profile create', () =>
-        UserProfileManager.createProfile(user.uid, firestoreData), 8000);
-
       // Ensure navigation/auth state is in sync immediately to prevent race conditions
       if (window.JobHackAINavigation) {
         try {
@@ -1183,7 +1139,7 @@ class AuthManager {
       const userCredential = await signInWithEmailAndPassword(auth, email, password);
       const user = userCredential.user;
 
-      // CRITICAL: Retrieve user's actual plan from KV first, then Firestore
+      // CRITICAL: Retrieve user's actual plan from D1 via the API
       let actualPlan = 'free'; // default fallback
 
       // FIX: Wait for auth to be ready before fetching plan to prevent race condition
@@ -1208,15 +1164,9 @@ class AuthManager {
         actualPlan = kvPlan;
         console.log('✅ Retrieved user plan from D1 (via API) during sign-in:', actualPlan);
       } else if (!kvPlan) {
-        // API fetch returned null - try Firestore as fallback (but NOT email-based lookup)
-        const profileResult = await UserProfileManager.getProfile(user.uid);
-        if (profileResult.success && profileResult.profile) {
-          actualPlan = profileResult.profile.plan || 'free';
-          console.log('✅ Retrieved user plan from Firestore during sign-in (API fallback):', actualPlan);
-        } else {
-          actualPlan = 'free';
-          console.log('ℹ️ All plan sources failed during sign-in, defaulting to free.');
-        }
+        // API fetch returned null: default to free (no email-based lookup)
+        actualPlan = 'free';
+        console.log('ℹ️ All plan sources failed during sign-in, defaulting to free.');
       }
 
       // Update local database with correct plan
@@ -1280,14 +1230,8 @@ class AuthManager {
         actualPlan = kvPlan;
         console.log('✅ Retrieved user plan from D1 (via API) during Google sign-in:', actualPlan);
       } else if (!kvPlan) {
-        const profileResult = await UserProfileManager.getProfile(user.uid);
-        if (profileResult.success && profileResult.profile) {
-          actualPlan = profileResult.profile.plan || 'free';
-          console.log('✅ Retrieved user plan from Firestore during Google sign-in (API fallback):', actualPlan);
-        } else {
-          actualPlan = 'free';
-          console.log('ℹ️ All plan sources failed during Google sign-in, defaulting to free.');
-        }
+        actualPlan = 'free';
+        console.log('ℹ️ All plan sources failed during Google sign-in, defaulting to free.');
       }
     }
 
@@ -1320,24 +1264,6 @@ class AuthManager {
       if (window.freeAccountManager) {
         window.freeAccountManager.initializeForNewUser();
       }
-    }
-
-    // Create or update Firestore profile
-    const firestoreData = {
-      email: user.email,
-      displayName: user.displayName || '',
-      firstName: nameParts[0] || '',
-      lastName: nameParts.slice(1).join(' ') || '',
-      photoURL: user.photoURL || null,
-      plan: selectedPlan === 'trial' ? 'pending' : (selectedPlan || 'free'), // Don't set trial immediately, wait for webhook
-      signupSource: 'google_oauth',
-      pendingPlan: selectedPlan === 'trial' ? 'trial' : null // Track what they selected
-    };
-
-    try {
-      await UserProfileManager.upsertProfile(user.uid, firestoreData);
-    } catch (err) {
-      console.warn('Could not sync Firestore profile:', err);
     }
 
     return { success: true, user };
@@ -1483,15 +1409,6 @@ class AuthManager {
                 }
               } catch (e) {
                 console.warn('Could not fetch plan from API during LinkedIn sign-in:', e);
-                try {
-                  const profileResult = await UserProfileManager.getProfile(uid);
-                  if (profileResult.success && profileResult.profile) {
-                    actualPlan = profileResult.profile.plan || 'free';
-                    console.log('✅ Retrieved user plan from Firestore during LinkedIn sign-in (API fallback):', actualPlan);
-                  }
-                } catch (firestoreError) {
-                  console.warn('Could not fetch plan from Firestore:', firestoreError);
-                }
               }
             }
 
@@ -1528,26 +1445,8 @@ class AuthManager {
               }
             }
 
-            // Create or update Firestore profile
-            const firestoreData = {
-              email,
-              displayName: `${firstName} ${lastName}`.trim() || email,
-              firstName,
-              lastName,
-              photoURL: null,
-              plan: selectedPlan === 'trial' ? 'pending' : (selectedPlan || 'free'),
-              signupSource: 'linkedin_oauth',
-              pendingPlan: selectedPlan === 'trial' ? 'trial' : null
-            };
-
-            try {
-              await UserProfileManager.upsertProfile(uid, firestoreData);
-            } catch (err) {
-              console.warn('Could not sync Firestore profile:', err);
-            }
-
             // Sign into Firebase SDK using LinkedIn OIDC id_token for proper SDK auth state
-            // This enables Firestore permissions and user.getIdToken() to work
+            // This enables user.getIdToken() to work
             try {
               const linkedinOidcIdToken = event.data.linkedinOidcIdToken;
               if (linkedinOidcIdToken) {
