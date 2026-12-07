@@ -9,7 +9,8 @@ on:
     branches: [main, dev0, develop]
     paths:
       - "js/**"
-      - "marketing/js/**"
+      - "marketing/**/*.js"
+      - "marketing/scripts/build.mjs"
       - "**/*.html"
       - "app/package.json"
       - "app/scripts/js-module-compat.mjs"
@@ -22,7 +23,8 @@ on:
     branches: [main, dev0, develop]
     paths:
       - "js/**"
-      - "marketing/js/**"
+      - "marketing/**/*.js"
+      - "marketing/scripts/build.mjs"
       - "**/*.html"
       - "app/package.json"
       - "app/scripts/js-module-compat.mjs"

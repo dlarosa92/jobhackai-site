@@ -113,7 +113,7 @@ function htmlScripts(source) {
     const module = /\btype\s*=\s*["']?module\b/i.test(attributes);
     const src = attributes.match(/\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
     if (src) scripts.push({ src: src[1] ?? src[2] ?? src[3], module });
-    else if (module) scripts.push({ body });
+    else scripts.push({ body, module });
   }
   return scripts;
 }
@@ -142,7 +142,8 @@ export function references(files, { root = '', served = path => path } = {}) {
       for (const script of htmlScripts(source)) {
         if (script.src) { add(path, script.module ? 'page-src' : 'page-classic', script.src); continue; }
         const body = unindent(script.body);
-        for (const entry of parseImports(body)) add(path, 'page-import', entry.specifier, entry.names, entry.namespace);
+        // A script that is not a module cannot import by statement, but it can call import().
+        if (script.module) for (const entry of parseImports(body)) add(path, 'page-import', entry.specifier, entry.names, entry.namespace);
         for (const specifier of dynamicImports(body)) add(path, 'page-dynamic', specifier);
       }
     }

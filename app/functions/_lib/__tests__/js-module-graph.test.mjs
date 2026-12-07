@@ -63,6 +63,10 @@ test('every way a page or a script asks for a script is read, with the address i
       '<script type="module">',
       "    import auth, { ready } from './js/auth.js?v=3';",
       "    const lazy = await import('/js/lazy.js');",
+      '</script>',
+      '<script>',
+      "    import { never } from './js/not-a-module-script.js';",
+      "    button.onclick = async () => { const late = await import('./js/late.js?v=4'); };",
       '</script>'
     ].join('\n'),
     'auth/action/index.html': '<script type="module" src="/js/action.js"></script>',
@@ -74,6 +78,7 @@ test('every way a page or a script asks for a script is read, with the address i
     ['tool.html', 'page-src', 'js/page.js?v=2', ''],
     ['tool.html', 'page-import', 'js/auth.js?v=3', 'ready,default'],
     ['tool.html', 'page-dynamic', 'js/lazy.js', ''],
+    ['tool.html', 'page-dynamic', 'js/late.js?v=4', ''],
     ['auth/action/index.html', 'page-src', 'js/action.js', ''],
     ['js/page.js', 'import', 'js/auth.js', 'ready'],
     ['js/page.js', 'dynamic', 'js/lazy.js?v=9', ''],
@@ -135,6 +140,12 @@ test('a page that loads one module under two addresses is reported, with what a 
     'js/auth.js': 'export default {};', 'js/page.js': "import auth from './auth.js';"
   });
   assert.deepEqual(compareReleases(previous, doubled).twoAddresses, [{ page: 'p.html', target: 'js/auth.js', addresses: ['js/auth.js', 'js/auth.js?v=5'] }]);
+  // import() inside a plain script loads a module too.
+  const late = site({
+    'p.html': '<script type="module" src="js/auth.js?v=5"></script>\n<script>\n  go.onclick = async () => { await import("./js/auth.js"); };\n</script>',
+    'js/auth.js': 'export default {};', 'js/page.js': "import auth from './auth.js';"
+  });
+  assert.deepEqual(compareReleases(previous, late).twoAddresses, [{ page: 'p.html', target: 'js/auth.js', addresses: ['js/auth.js', 'js/auth.js?v=5'] }]);
   // The same script as a plain tag twice runs twice whatever its address: not this check's business.
   const classic = site({ 'p.html': '<script src="js/auth.js?v=5"></script>\n<script src="js/auth.js?v=6"></script>', 'js/auth.js': 'var a = 1;' });
   assert.deepEqual(compareReleases(previous, classic).twoAddresses, []);

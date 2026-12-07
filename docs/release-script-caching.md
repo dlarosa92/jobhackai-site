@@ -2,7 +2,7 @@
 
 ## What happens
 
-- Pages are fetched fresh on every visit (`max-age=0`).
+- Pages are fetched fresh on every visit (the host tells the browser to check each time).
 - Scripts under `/js/` are kept by the browser for 4 hours on production and dev (`max-age=14400`). QA sends `no-store`, so QA never shows this.
 - The site has no bundler. Pages and modules ask for scripts by plain path, some with a version (`js/firebase-auth.js?v=20261207-2`), some without.
 - A browser stores a script under its full address, version included.
@@ -47,10 +47,16 @@ It reads the pages and scripts both sites serve at the two commits (the same fil
 
 - It exits 1 when it counts a problem, 2 on a usage error.
 - A missing reference or a doubled module that the live release already has is counted apart and does not fail the check.
-- It reads script tags, static imports, `import()` with a literal path, and module code inside pages. It does not see a path built at run time.
+- It reads script tags, static imports, `import()` with a literal path (in scripts, and in module or plain script code inside pages).
+- It does not see:
+  - a path built at run time, or `import()` with a template literal;
+  - a script loaded by setting `script.src` in code (`js/schedule-feedback-widget.js` loads `js/feedback-widget.js` this way, and `js/voice-interview.js` its vendor scripts);
+  - a script named in a Pages Function: `app/functions/api/auth/linkedin/callback.js` imports `/js/auth-tool-return.js` with no version, and `app/functions/analytics-check.js` (QA only) names `js/cookie-consent.js`.
+
+  When one of those scripts changes, change its address at the place that loads it by hand.
 - It is read only: it runs git and prints a report.
 
-CI (`.github/workflows/test-js-modules.yml`) runs it on every change to a page or a script, against the commit before. A pull request into `main` also runs it with `--strict`.
+CI (`.github/workflows/test-js-modules.yml`) runs it on every change to a page or a script of either site, against the commit before (on a push of several commits, against the one before the last). A pull request into `main` also runs it with `--strict`.
 
 ## Before a production release
 
