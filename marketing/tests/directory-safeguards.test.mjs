@@ -1,7 +1,7 @@
 // Checks carried over from the directory tests this generator replaced.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, writeFileSync, mkdtempSync, cpSync, rmSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdtempSync, cpSync, rmSync, existsSync, readdirSync, statSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
@@ -48,7 +48,7 @@ test('a category with a missing comparison field fails before its pages are over
     writeFileSync(source, JSON.stringify(data));
     const pages = ['index', data.listings[0].id].map(name => join(temp, 'directory', category, `${name}.html`));
     const before = pages.map(page => readFileSync(page, 'utf8'));
-    assert.throws(run, `${category} with a missing field`);
+    assert.throws(run, /Missing comparison field/, category);
     assert.deepEqual(pages.map(page => readFileSync(page, 'utf8')), before);
     writeFileSync(source, original);
   }
@@ -76,3 +76,47 @@ test('the request page loads the request script under the address of its current
   const scripts = [...read('directory/get-listed.html').matchAll(/\/directory\/request-form\.js\?v=([a-f0-9]+)/g)].map(m => m[1]);
   assert.deepEqual(scripts, [hash]);
 });
+
+const categories = { 'mobile-detailing': 27, 'junk-removal': 23, 'ev-charger-installation': 22 };
+const listingsOf = category => JSON.parse(read(`data/directory/${category}.json`)).listings;
+const pagesOf = category => readdirSync(join(root, 'directory', category)).filter(name => name.endsWith('.html') && name !== 'index.html');
+
+test('every listing has exactly one page, no page is left without a listing, and no inventory shrinks', () => {
+  for (const [category, least] of Object.entries(categories)) {
+    const ids = listingsOf(category).map(listing => listing.id).sort();
+    assert.ok(ids.length >= least, `${category} has at least ${least} listings`);
+    assert.deepEqual(pagesOf(category).map(name => name.slice(0, -5)).sort(), ids, category);
+    const hub = load(read(category === 'mobile-detailing' ? 'directory/index.html' : `directory/${category}/index.html`));
+    for (const id of ids) assert.equal(hub(`a[href="/directory/${category}/${id}"]`).length >= 1, true, `${category} hub links ${id}`);
+  }
+});
+
+test('every fact recorded for a junk removal or EV provider is on its page', () => {
+  for (const category of ['junk-removal', 'ev-charger-installation']) {
+    for (const listing of listingsOf(category)) {
+      const text = load(read(`directory/${category}/${listing.id}.html`))('main').text();
+      for (const [field, value] of Object.entries(listing.details)) {
+        if (value !== null) assert.ok(text.includes(value), `${category}/${listing.id} shows ${field}`);
+      }
+    }
+  }
+});
+
+test('every local address a directory page names exists', () => {
+  const redirects = new Set(read('_redirects').split('\n').map(line => line.trim().split(/\s+/)[0]).filter(Boolean));
+  const exists = path => path === '/' || redirects.has(path) || [path, `${path}.html`, join(path, 'index.html')]
+    .some(candidate => existsSync(join(root, candidate)) && statSync(join(root, candidate)).isFile());
+  const pages = ['directory/index.html', 'directory/get-listed.html', 'directory/move-out-kit.html',
+    ...Object.keys(categories).flatMap(category => [
+      ...(category === 'mobile-detailing' ? [] : [`directory/${category}/index.html`]),
+      ...pagesOf(category).map(name => `directory/${category}/${name}`)])];
+  assert.ok(pages.length >= 77);
+  for (const page of pages) {
+    const $ = load(read(page));
+    const named = $('[href],[src]').toArray().map(el => $(el).attr('href') || $(el).attr('src'))
+      .filter(value => value.startsWith('/') && !value.startsWith('//'))
+      .map(value => value.split(/[?#]/)[0].replace(/(.)\/$/, '$1'));
+    for (const path of new Set(named)) assert.ok(exists(path), `${page} names ${path}`);
+  }
+});
+
