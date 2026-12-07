@@ -330,3 +330,24 @@ test('nonproduction application is unchanged: any releasable operation and any o
     for(const environment of ['dev','qa'])
       assert.equal(parseArgs(['--env='+environment,target,'--review=/tmp/review.json','--report=/tmp/report.json','--apply']).apply,true);
 });
+test('run() reads each argument once and accepts only plain strings, so the checked target is the sent target',async t=>{
+  // An argument object that answers differently on each read: another claim
+  // for target selection, the approved ID for the allowlist.
+  const other=approvedRow({id:'3f1d2c4b-2222-4222-8222-222222222222'}),dir=privateDir(t),reviewPath=join(dir,'review.json'),sent=[];
+  writeFileSync(reviewPath,JSON.stringify(productionReview(other)));
+  let reads=0;
+  const swapping={env:'prod',apply:true,review:reviewPath,report:join(dir,'swap.json'),get operation(){reads+=1;return reads===1?other.id:APPROVED;}};
+  await assert.rejects(run(swapping,{now:()=>PROD_NOW,query:async(env,sql)=>{sent.push(sql);return [other];}}),isHeld);
+  assert.equal(reads,1,'read once');
+  assert.deepEqual(sent,[inspectionSql(other.id)]);
+  assert.equal(readFileSync(join(dir,'swap.json'),'utf8'),'');
+  // Values that are not plain strings are refused before any query or file.
+  const row=approvedRow();
+  for(const [name,patch] of [['env object',{env:new String('prod'),operation:APPROVED}],['array id',{env:'prod',operation:[APPROVED]}],
+    ['object id',{env:'prod',operation:{toString:()=>APPROVED}}],['numeric receipt',{env:'qa',operation:APPROVED,receipt:7}]]) {
+    const report=join(dir,name.replace(' ','-')+'.json'),queries=[];
+    await assert.rejects(run({apply:true,review:reviewPath,report,...patch},{now:()=>PROD_NOW,query:async(env,sql)=>{queries.push(sql);return [row];}}),/^Error: reconciliation_argument_invalid$/,name);
+    assert.equal(queries.length,0,name);
+    assert.throws(()=>statSync(report),/ENOENT/,name);
+  }
+});
