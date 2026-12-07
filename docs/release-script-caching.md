@@ -4,33 +4,61 @@
 
 - Pages are fetched fresh on every visit (`max-age=0`).
 - Scripts under `/js/` are kept by the browser for 4 hours on production and dev (`max-age=14400`). QA sends `no-store`, so QA never shows this.
-- The site has no bundler. Modules import each other by plain path, with no version in the path.
+- The site has no bundler. Pages and modules ask for scripts by plain path, some with a version (`js/firebase-auth.js?v=20261207-2`), some without.
+- A browser stores a script under its full address, version included.
 
-So for up to 4 hours after a release, a returning visitor's browser can run a new page with a mix of new and previous script files. If a new file imports a name the previous copy of another file does not export, or a previous file imports a file that was removed, the whole script of that page stops.
+So for up to 4 hours after a release, a returning visitor's browser can run a new page with a mix of new and previous scripts. Two things can go wrong:
 
-## Rules for changes
+1. **It does not link.** A new file imports a name the previous copy of another file does not export, or a previous file imports a file that was removed. The whole script of that page stops.
+2. **It links but behaves differently.** A new page talks to a previous copy of a script that does not do what the page now expects.
+
+## The rule that removes both
+
+**When a script changes, change the address of every reference to it**: the `?v=` in every page that loads it and in every module that imports it. A browser then has no previous copy under the new address and fetches the new one.
+
+- A module that gets a new import address has itself changed, so its own references change too. This ends at the pages, which are always fresh.
+- Every reference to one module on a page must use the same address. Two addresses load the module twice, with separate state.
+- A file under a new name needs nothing: no browser holds it.
+
+When every changed script follows this rule, no previous copy of a changed script ever runs. What still runs from before is unchanged, so it asks for the same addresses as its new copy.
+
+## Two weaker rules, for a change that keeps an address
 
 1. Do not rename or remove an export of an existing module in the same release that changes its importers. Put new names in a new file. Keep the previous file and its exports for one more release.
 2. Do not delete a module that the live version of another module imports. Delete it one release later.
-3. `node --test app/functions/_lib/__tests__/js-module-graph.test.mjs` checks that every import between browser modules names a real export. CI runs it on every change under `js/` and `marketing/js/`.
 
-## Check before a release
+These keep the mix linking. They do not cover behaviour.
+
+## The check
 
 ```
-node app/scripts/js-module-compat.mjs --against=origin/main
+node app/scripts/js-module-compat.mjs --against=origin/main --release=<commit> [--strict]
 ```
 
-It compares the modules live on production with the tree to be released and lists every pairing that would not link. It exits 1 if there is one.
+It reads the pages and scripts both sites serve at the two commits (the same file list as the parity tool) and reports:
 
-The check covers names only. A pairing that links can still behave differently from what either version expects.
+| Line | Meaning |
+|---|---|
+| missing | The release refers to a script or a name that is not there. |
+| new with previous | A new page or script asks, at an address the live release also used, for a name the live copy does not export. |
+| previous with new | A live script that can still be asked for imports a file that is gone, or a name the new copy does not export. |
+| two addresses | A page loads one module under two addresses. |
+| reused address | A changed script is still asked for at an address the live release used. Counted only with `--strict`. |
 
-## Release step
+- It exits 1 when it counts a problem, 2 on a usage error.
+- A missing reference or a doubled module that the live release already has is counted apart and does not fail the check.
+- It reads script tags, static imports, `import()` with a literal path, and module code inside pages. It does not see a path built at run time.
+- It is read only: it runs git and prints a report.
 
-For a release that changes how modules work together, lower the browser cache lifetime of scripts first:
+CI (`.github/workflows/test-js-modules.yml`) runs it on every change to a page or a script, against the commit before. A pull request into `main` also runs it with `--strict`.
 
-1. At least 4 hours before the release, set the production zone to revalidate `/js/*` on every load (browser cache lifetime 0, or "respect existing headers") for the app and marketing hosts.
-2. Confirm with `curl -sI https://app.jobhackai.io/js/firebase-auth.js`: `cache-control` shows `max-age=0`.
-3. Release. Every browser now checks each script against the new version, so it never mixes versions.
-4. Afterwards the previous lifetime can be restored.
+## Before a production release
 
-This is a production setting. It needs the owner's go ahead like any other release step.
+1. `node app/scripts/js-module-compat.mjs --against=origin/main --release=<QA commit> --strict` reports no problem. This is part of the release proofs.
+2. If it cannot pass, lower the browser cache lifetime of scripts first:
+   1. At least 4 hours before the release, set the production zone to revalidate `/js/*` on every load (browser cache lifetime 0, or "respect existing headers") for the app and marketing hosts.
+   2. Confirm with `curl -sI https://app.jobhackai.io/js/firebase-auth.js`: `cache-control` shows `max-age=0`.
+   3. Release. Every browser now checks each script against the new version, so it never mixes versions.
+   4. Afterwards the previous lifetime can be restored.
+
+   This is a production setting. It needs the owner's go ahead like any other release step.
