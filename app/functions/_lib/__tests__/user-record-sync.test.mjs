@@ -258,8 +258,9 @@ test('terms acceptance reports failure when nothing could be stored', async t =>
   assert.equal(noDatabase.status, 503);
   assert.equal((await noDatabase.json()).ok, false);
 
-  // QA and dev lack migration 019: the middleware still creates the row, but
-  // the terms acceptance is not stored, so the client must keep it pending.
+  // A database without migration 019 (every environment has it now): the
+  // middleware still creates the row, but the terms acceptance is not stored,
+  // so the client must keep it pending.
   const db = sqliteD1(); t.after(() => db.close());
   db.exec(dbFile('schema.sql'));
   db.exec(dbFile('migrations/028_account_deletion_recovery.sql'));

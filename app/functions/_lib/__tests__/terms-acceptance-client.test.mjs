@@ -333,3 +333,111 @@ test('a LinkedIn session without an SDK user is identified and authenticated by 
   assert.equal(requests.length, 0);
   assert.ok(bound()['no-token'], 'kept for a page that has a token');
 });
+
+// A device clock that runs ahead of Firebase's makes the hold look newer than
+// the sign in that follows it. The hold only lives 30 minutes, so a sign in up
+// to that long "before" it still belongs to its flow.
+test('a held acceptance binds although the device clock runs ahead of the sign in time', async () => {
+  const real = Date.now;
+  try {
+    for (const [provider, aheadMs] of [['google.com', 6 * 60 * 1000], ['oidc.linkedin.com', 25 * 60 * 1000], ['password', 6 * 60 * 1000]]) {
+      reset();
+      Date.now = () => real() + aheadMs;
+      const terms = await loadPage();
+      terms.holdTermsAcceptance(provider);
+      // Firebase's clock: the account signed in (and, for signup, was created) one minute after the click.
+      const signedIn = user('ahead-' + provider, provider, { signedInAt: real() + 60000, createdAt: real() + 60000 });
+      assert.equal(await terms.retryPendingTermsAcceptance(signedIn), true, provider);
+      assert.equal(held(), null);
+    }
+    // Beyond the life of a hold nothing binds, as before.
+    reset();
+    Date.now = real;
+    const terms = await loadPage();
+    terms.holdTermsAcceptance('google.com');
+    const longBefore = user('long-before', 'google.com', { createdAt: real() - DAY, signedInAt: real() - 31 * 60 * 1000 });
+    assert.equal(await terms.retryPendingTermsAcceptance(longBefore), null);
+    assert.equal(held().provider, 'google.com');
+  } finally {
+    Date.now = real;
+  }
+});
+
+test('a device clock that steps back a little keeps the acceptances on the device', async () => {
+  const real = Date.now;
+  try {
+    reset();
+    let terms = await loadPage();
+    respond = () => Response.json({ ok: false }, { status: 503 });
+    assert.equal(await terms.recordTermsAcceptance(user('owner')), false);
+    terms.holdTermsAcceptance('google.com');
+    // The clock is corrected backwards by a minute (time sync) before the next page.
+    Date.now = () => real() - 60000;
+    respond = () => Response.json({ ok: true });
+    terms = await loadPage();
+    assert.equal(held()?.provider, 'google.com');
+    assert.equal(await terms.retryPendingTermsAcceptance(user('owner', 'password', { signedInAt: real() - DAY, createdAt: real() - DAY })), true, 'the bound acceptance is still sent');
+    assert.equal(held()?.provider, 'google.com', 'and the hold is still there for its own sign in');
+    // More than the tolerance is still not trusted.
+    reset();
+    Date.now = real;
+    terms = await loadPage();
+    localStorage.setItem(BOUND_KEY, JSON.stringify({ ahead: { at: real() + 6 * 60 * 1000 } }));
+    assert.equal(terms.retryPendingTermsAcceptance(user('ahead')), null);
+    assert.equal(bound(), null);
+  } finally {
+    Date.now = real;
+  }
+});
+
+test('an acceptance is sent with the versions that were accepted, not the versions of the page that sends it', async () => {
+  reset();
+  let terms = await loadPage();
+  respond = () => Response.json({ ok: false }, { status: 503 });
+  const flow = terms.holdTermsAcceptance('password');
+  assert.deepEqual([held().termsVersion, held().privacyVersion], [terms.TERMS_VERSION, terms.PRIVACY_VERSION], 'the hold carries the versions shown');
+  await terms.recordTermsAcceptance(user('owner'), flow);
+  assert.deepEqual([bound().owner.termsVersion, bound().owner.privacyVersion], [terms.TERMS_VERSION, terms.PRIVACY_VERSION]);
+
+  // Accepted under earlier versions, sent by a later page: the earlier versions go out.
+  reset();
+  terms = await loadPage();
+  localStorage.setItem(BOUND_KEY, JSON.stringify({ owner: { at: Date.now() - DAY, termsVersion: '0.9', privacyVersion: '2024-01-01' } }));
+  assert.equal(await terms.retryPendingTermsAcceptance(user('owner')), true);
+  assert.deepEqual(JSON.parse(requests[0].init.body), { termsVersion: '0.9', privacyVersion: '2024-01-01' });
+
+  // A hold made under earlier versions keeps them when it binds.
+  reset();
+  terms = await loadPage();
+  sessionStorage.setItem(HELD_KEY, JSON.stringify({ provider: 'google.com', at: Date.now() - 1000, nonce: 'flow', termsVersion: '0.9', privacyVersion: '2024-01-01' }));
+  assert.equal(await terms.retryPendingTermsAcceptance(user('google-user', 'google.com')), true);
+  assert.deepEqual(JSON.parse(requests[0].init.body), { termsVersion: '0.9', privacyVersion: '2024-01-01' });
+
+  // An entry written before versions were stored is stamped with the versions
+  // current when it is first read, and malformed versions are not sent.
+  reset();
+  terms = await loadPage();
+  respond = () => Response.json({ ok: false }, { status: 503 });
+  localStorage.setItem(BOUND_KEY, JSON.stringify({ early: { at: Date.now() - 1000 }, odd: { at: Date.now() - 1000, termsVersion: 7, privacyVersion: '' } }));
+  assert.equal(await terms.retryPendingTermsAcceptance(user('early')), false);
+  assert.deepEqual(JSON.parse(requests[0].init.body), { termsVersion: terms.TERMS_VERSION, privacyVersion: terms.PRIVACY_VERSION });
+  assert.deepEqual([bound().early.termsVersion, bound().early.privacyVersion], [terms.TERMS_VERSION, terms.PRIVACY_VERSION]);
+  assert.deepEqual([bound().odd.termsVersion, bound().odd.privacyVersion], [terms.TERMS_VERSION, terms.PRIVACY_VERSION]);
+});
+
+test('a stored session token that does not match the hold does not stop the SDK claims from binding it', async () => {
+  reset();
+  const terms = await loadPage();
+  terms.holdTermsAcceptance('google.com');
+  // The stored token is from an earlier sign in of the same account.
+  sessionStorage.setItem('firebase_id_token', sessionToken({ user_id: 'returning', auth_time: Math.floor((Date.now() - DAY) / 1000), firebase: { sign_in_provider: 'google.com' } }));
+  assert.equal(await terms.retryPendingTermsAcceptance(user('returning', 'google.com', { createdAt: Date.now() - DAY })), true);
+  assert.equal(held(), null);
+  // Without SDK claims the stale token still binds nothing.
+  reset();
+  const again = await loadPage();
+  again.holdTermsAcceptance('google.com');
+  sessionStorage.setItem('firebase_id_token', sessionToken({ user_id: 'returning', auth_time: Math.floor((Date.now() - DAY) / 1000), firebase: { sign_in_provider: 'google.com' } }));
+  assert.equal(await again.retryPendingTermsAcceptance({ uid: 'returning' }), null);
+  assert.equal(held().provider, 'google.com');
+});

@@ -20,11 +20,16 @@
  *     logout.
  *  5. The flow that signs the account in binds its own held acceptance. On a
  *     later page in the same tab (a redirect completion), a held acceptance
- *     binds only to a sign in made with the same method at or after the hold,
- *     read from the ID token claims; signup also requires an account created
- *     after the hold. Without those claims nothing binds, and the hold expires
- *     after 30 minutes.
+ *     binds only to a sign in made with the same method no earlier than the
+ *     hold, read from the ID token claims; signup also requires an account
+ *     created no earlier than the hold. The hold's time is this device's and
+ *     the sign in's is Firebase's, so "no earlier" allows the 30 minutes a
+ *     hold lives: a device clock that runs ahead must not lose the acceptance.
+ *     Without those claims nothing binds, and the hold expires after 30
+ *     minutes.
  *  6. A bound acceptance expires from the device 7 days after it was given.
+ *  7. Each acceptance carries the Terms and Privacy versions that were shown
+ *     when it was given, and is sent with those, whichever page sends it.
  * The server keeps the original timestamp when the versions are unchanged, so
  * a repeated confirmation never rewrites consent history.
  */
@@ -37,7 +42,8 @@ export const BOUND_KEY = 'jobhackai:terms-acceptance-bound';
 export const LEGACY_KEY = 'jobhackai:terms-acceptance-pending';
 export const HELD_TTL_MS = 30 * 60 * 1000;
 export const BOUND_TTL_MS = 7 * 24 * 60 * 60 * 1000;
-// Device clock tolerance against Firebase's sign in and account creation times.
+// A stored time may be this far ahead of the device clock (a clock corrected
+// backwards between two pages) and still count as just written.
 const CLOCK_SKEW_MS = 5 * 60 * 1000;
 // Same key as js/token-manager.js: LinkedIn sessions may lack an SDK user.
 const STORED_ID_TOKEN_KEY = 'firebase_id_token';
@@ -89,7 +95,24 @@ function validUid(uid) {
 
 function fresh(at, ttl, now) {
   const age = now - Number(at);
-  return age >= 0 && age <= ttl;
+  return age >= -CLOCK_SKEW_MS && age <= ttl;
+}
+
+function validVersion(version) {
+  return typeof version === 'string' && version.length > 0 && version.length <= 64;
+}
+
+// The versions an acceptance was given under. One stored before versions were
+// kept, or with malformed ones, takes the versions of the page that reads it.
+function versionsOf(entry) {
+  return {
+    termsVersion: validVersion(entry?.termsVersion) ? entry.termsVersion : TERMS_VERSION,
+    privacyVersion: validVersion(entry?.privacyVersion) ? entry.privacyVersion : PRIVACY_VERSION
+  };
+}
+
+function hasVersions(entry) {
+  return validVersion(entry?.termsVersion) && validVersion(entry?.privacyVersion);
 }
 
 function newNonce() {
@@ -112,22 +135,25 @@ function migrateLegacy() {
   if (!legacy || typeof legacy !== 'object') return;
   if (validUid(legacy.uid)) {
     const bound = boundSlots();
-    if (!bound[legacy.uid]) bound[legacy.uid] = { at: Number(legacy.at) };
+    if (!bound[legacy.uid]) bound[legacy.uid] = { at: Number(legacy.at), ...versionsOf(legacy) };
     writeBound(bound);
   } else if (legacy.uid === null && typeof legacy.provider === 'string' && !readJson('session', HELD_KEY)) {
-    writeJson('session', HELD_KEY, { provider: legacy.provider, at: Number(legacy.at), nonce: newNonce() });
+    writeJson('session', HELD_KEY, { provider: legacy.provider, at: Number(legacy.at), nonce: newNonce(), ...versionsOf(legacy) });
   }
 }
 
-// Bound acceptances by UID, without expired or malformed entries.
+// Bound acceptances by UID, without expired or malformed entries. An entry
+// without versions is stamped with the current ones and written back.
 function boundSlots(now = Date.now()) {
   const stored = readJson('local', BOUND_KEY);
   const bound = Object.create(null);
   let pruned = stored !== null && (typeof stored !== 'object' || Array.isArray(stored));
   if (!pruned && stored) {
     for (const [uid, entry] of Object.entries(stored)) {
-      if (validUid(uid) && entry && fresh(entry.at, BOUND_TTL_MS, now)) bound[uid] = { at: Number(entry.at) };
-      else pruned = true;
+      if (validUid(uid) && entry && fresh(entry.at, BOUND_TTL_MS, now)) {
+        bound[uid] = { at: Number(entry.at), ...versionsOf(entry) };
+        if (!hasVersions(entry)) pruned = true;
+      } else pruned = true;
     }
   }
   if (pruned) writeBound(bound);
@@ -156,11 +182,12 @@ function readHeld(now = Date.now()) {
   return held;
 }
 
-// Tie a new acceptance to this account. Its 7 days start now, also when an
-// older unconfirmed entry for the account is still on the device.
-function bind(uid, now) {
+// Tie a new acceptance to this account, under the versions it was given for
+// (a hold's own, else this page's). Its 7 days start now, also when an older
+// unconfirmed entry for the account is still on the device.
+function bind(uid, now, accepted) {
   const bound = readBound(now);
-  bound[uid] = { at: now };
+  bound[uid] = { at: now, ...versionsOf(accepted) };
   writeBound(bound);
 }
 
@@ -198,27 +225,29 @@ function resultClaims(result) {
   return { auth_time: authTime, firebase: { sign_in_provider: provider } };
 }
 
-function createdSince(user, at) {
-  const created = Date.parse(user?.metadata?.creationTime || '');
-  return Number.isFinite(created) && created >= Number(at) - CLOCK_SKEW_MS;
+// Firebase's time for a sign in or an account creation is "no earlier than the
+// hold" when it is within the hold's 30 minutes before the device's time for
+// the hold: the two clocks differ, and a device that runs ahead must not lose
+// the acceptance.
+function notBeforeHold(time, held) {
+  return Number.isFinite(time) && time >= Number(held.at) - HELD_TTL_MS;
 }
 
 // A held acceptance belongs to the sign in its flow started: the same method,
-// at or after the hold. Only signup shows the checkbox, so an email and
-// password hold also needs an account created after it.
+// no earlier than the hold. Only signup shows the checkbox, so an email and
+// password hold also needs an account created no earlier than it.
 function heldMatches(held, user, claims) {
   if (!held || !claims) return false;
   if (claims.firebase?.sign_in_provider !== held.provider) return false;
-  const signedInAt = Number(claims.auth_time) * 1000;
-  if (!Number.isFinite(signedInAt) || signedInAt < Number(held.at) - CLOCK_SKEW_MS) return false;
-  return held.provider !== SIGNUP_PROVIDER || createdSince(user, held.at);
+  if (!notBeforeHold(Number(claims.auth_time) * 1000, held)) return false;
+  return held.provider !== SIGNUP_PROVIDER || notBeforeHold(Date.parse(user?.metadata?.creationTime || ''), held);
 }
 
 // Bind this tab's held acceptance to the account when the sign in matches it.
 function claimHeld(user, claims, now = Date.now()) {
   const held = readHeld(now);
   if (!heldMatches(held, user, claims)) return false;
-  bind(user.uid, now);
+  bind(user.uid, now, held);
   dropHeld(held.nonce);
   return true;
 }
@@ -245,6 +274,8 @@ function clearBound(uid) {
 function send(user) {
   const uid = user.uid;
   if (requests.has(uid)) return requests.get(uid);
+  // What was accepted, read before anything is awaited.
+  const accepted = versionsOf(readBound()[uid]);
   const request = (async () => {
     const token = await idTokenFor(user);
     if (!token) return false;
@@ -252,7 +283,7 @@ function send(user) {
       method: 'POST',
       keepalive: true,
       headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
-      body: JSON.stringify({ termsVersion: TERMS_VERSION, privacyVersion: PRIVACY_VERSION })
+      body: JSON.stringify(accepted)
     });
     const data = await response.json().catch(() => null);
     if (response.ok && data?.ok === true) {
@@ -294,7 +325,7 @@ function checkHeldLater(user) {
 export function holdTermsAcceptance(provider) {
   if (typeof provider !== 'string' || !provider) return null;
   const nonce = newNonce();
-  writeJson('session', HELD_KEY, { provider, at: Date.now(), nonce });
+  writeJson('session', HELD_KEY, { provider, at: Date.now(), nonce, termsVersion: TERMS_VERSION, privacyVersion: PRIVACY_VERSION });
   return nonce;
 }
 
@@ -315,7 +346,8 @@ export function clearHeldTermsAcceptance() {
  */
 export function recordTermsAcceptance(user, nonce) {
   if (!validUid(user?.uid)) return Promise.resolve(false);
-  bind(user.uid, Date.now());
+  const own = readJson('session', HELD_KEY);
+  bind(user.uid, Date.now(), own && typeof nonce === 'string' && own.nonce === nonce ? own : null);
   dropHeld(nonce);
   return send(user);
 }
@@ -324,17 +356,18 @@ export function recordTermsAcceptance(user, nonce) {
  * Send the acceptance this device still holds for this signed in account, if
  * any. Returns null when nothing is pending, so most pages send no request.
  * A held acceptance in this tab binds only when the ID token claims show this
- * sign in belongs to its flow; when those claims are not available at once,
- * they are read in the background and the returned promise resolves null if
- * nothing was sent.
+ * sign in belongs to its flow: by the stored session token when that already
+ * shows it, otherwise by the SDK user's claims, which are read in the
+ * background; the returned promise then resolves null if nothing was sent.
  */
 export function retryPendingTermsAcceptance(user) {
   if (!validUid(user?.uid)) return null;
   const now = Date.now();
   if (!readHeld(now)) return readBound(now)[user.uid] ? send(user) : null;
   const stored = storedTokenFor(user.uid);
-  if (stored) claimHeld(user, stored.claims, now);
-  else if (typeof user.getIdTokenResult === 'function') return checkHeldLater(user);
-  // Otherwise there are no claims to read: the hold stays until it expires.
+  const claimed = stored ? claimHeld(user, stored.claims, now) : false;
+  // A stored token can be older than this sign in: the SDK's claims decide.
+  if (!claimed && typeof user.getIdTokenResult === 'function') return checkHeldLater(user);
+  // Otherwise there are no further claims to read: the hold stays until it expires.
   return readBound(now)[user.uid] ? send(user) : null;
 }
