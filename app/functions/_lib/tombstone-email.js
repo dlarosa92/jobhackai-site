@@ -4,14 +4,17 @@
 // output of these functions, or the rows they read.
 
 export const TOMBSTONE_EMAIL_PREFIX='sha256:';
-/** SQL that is true exactly when `column` holds one stored hash: the prefix,
- * 64 lowercase hex digits, nothing else. D1 rejects any LIKE or GLOB pattern
- * longer than 50 characters ("LIKE or GLOB pattern too complex"), so the
- * shape is checked with short case sensitive patterns and a length instead of
- * one pattern per digit. `column` must be a trusted identifier, never input. */
+const HASH_HEX_DIGITS=64;
+/** SQL that is 1 for a stored hash (the prefix and 64 lowercase hex digits,
+ * nothing else), 0 for any other text and NULL for NULL. D1 rejects any LIKE
+ * or GLOB pattern longer than 50 bytes ("LIKE or GLOB pattern too complex"),
+ * so the shape is checked with short case sensitive patterns and a length
+ * instead of one bracket class per digit. `column` must be a trusted
+ * identifier, never input. */
 export function tombstoneEmailHashSql(column) {
   if(!/^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)?$/.test(column))throw new Error('tombstone_column_invalid');
-  return `(${column} GLOB 'sha256:*' AND length(${column})=71 AND substr(${column},8) NOT GLOB '*[^0-9a-f]*')`;
+  const prefix=TOMBSTONE_EMAIL_PREFIX,length=prefix.length+HASH_HEX_DIGITS,firstDigit=prefix.length+1;
+  return `(${column} GLOB '${prefix}*' AND length(${column})=${length} AND substr(${column},${firstDigit}) NOT GLOB '*[^0-9a-f]*')`;
 }
 // Rows converted per run. Each row costs one D1 UPDATE, so this bound keeps
 // a scheduled run with a conversion backlog to a small number of queries.
