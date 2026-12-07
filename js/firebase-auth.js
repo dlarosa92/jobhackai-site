@@ -13,6 +13,7 @@ import { createAuthToolReturn } from './auth-tool-return.js';
 import { storeTokens, clearTokens, isAuthenticated as tokenManagerIsAuthenticated, getIdTokenSync } from './token-manager.js';
 import { apiFetchJSON } from './api-fetch.js';
 import { recordVerifiedSignup, recordLinkedInRedirectSignup } from './signup-analytics.js';
+import { retryPendingTermsAcceptance } from './terms-acceptance.js';
 // Import Firebase Auth functions
 import {
   getAuth,
@@ -833,6 +834,12 @@ class AuthManager {
         return;
       }
 
+      // Every signed in page sends the Terms acceptance this browser still
+      // holds for this account, if any (a held one from a Google redirect or
+      // LinkedIn same window sign in, or one not yet confirmed). At most one
+      // request per page load, and nothing here waits for it.
+      if (effectiveUser) retryPendingTermsAcceptance(effectiveUser);
+
       // effectiveUser is now guaranteed to match this.currentUser
 
       if (effectiveUser && typeof effectiveUser.reload === 'function') {
@@ -1318,7 +1325,9 @@ class AuthManager {
         const useSameWindow = confirm('Popup was blocked. Click OK to continue in this window, or Cancel to allow popups and try again.');
         if (useSameWindow) {
           window.location.href = startUrl;
-          return resolve({ success: false, error: 'Redirecting to authentication...' });
+          // The sign in completes on a later page load, which records any
+          // held Terms acceptance; redirecting tells the caller to keep it.
+          return resolve({ success: false, error: 'Redirecting to authentication...', redirecting: true });
         } else {
           return resolve({ success: false, error: 'Popup blocked. Please allow popups for this site and try again.' });
         }

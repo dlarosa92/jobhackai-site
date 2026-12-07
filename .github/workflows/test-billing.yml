@@ -175,8 +175,8 @@ jobs:
       - name: Durable deletion recovery (real SQLite)
         run: node --test app/functions/_lib/__tests__/account-deletion-recovery.test.mjs app/functions/_lib/__tests__/account-deletion-admission.test.mjs app/functions/_lib/__tests__/account-operation-scope.test.mjs app/functions/_lib/__tests__/account-creation-fence.test.mjs app/functions/_lib/__tests__/account-webhook-scope.test.mjs app/functions/_lib/__tests__/tombstone-email.test.mjs
 
-      - name: User record sync and identity reconciliation (real SQLite)
-        run: node --test app/functions/_lib/__tests__/user-record-sync.test.mjs app/functions/_lib/__tests__/identity-reconcile.test.mjs
+      - name: User record sync, Terms acceptance and identity reconciliation (real SQLite)
+        run: node --test app/functions/_lib/__tests__/user-record-sync.test.mjs app/functions/_lib/__tests__/accept-terms.test.mjs app/functions/_lib/__tests__/identity-reconcile.test.mjs
 
       - name: Welcome email once verified, never to existing accounts (real SQLite, migration 037)
         run: node --test app/functions/_lib/__tests__/welcome-email.test.mjs

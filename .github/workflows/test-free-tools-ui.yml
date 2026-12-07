@@ -28,6 +28,7 @@ on:
       - 'app/functions/api/auth/linkedin/callback.js'
       - 'app/functions/_lib/__tests__/allowance-reset.test.mjs'
       - 'app/functions/_lib/__tests__/terms-acceptance-client.test.mjs'
+      - 'app/functions/_lib/__tests__/terms-firebase-auth.test.mjs'
       - 'app/tests/ui/**'
       - 'app/package*.json'
       - '.github/workflows/test-free-tools-ui.yml'
@@ -58,7 +59,7 @@ jobs:
           AUTH_TEST_BROWSER: webkit
           PREVIEW_TEST_BROWSER: webkit
           TOOL_TELEMETRY_TEST_BROWSER: webkit
-      - run: node --test app/functions/_lib/__tests__/allowance-reset.test.mjs app/functions/_lib/__tests__/terms-acceptance-client.test.mjs
+      - run: node --test app/functions/_lib/__tests__/allowance-reset.test.mjs app/functions/_lib/__tests__/terms-acceptance-client.test.mjs app/functions/_lib/__tests__/terms-firebase-auth.test.mjs
       - run: npm run test:ui:pricing-navigation
         working-directory: app
       - run: npm run test:ui:free-tools

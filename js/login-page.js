@@ -9,7 +9,7 @@ console.log('🔧 login-page.js VERSION: fix-auth-cache-loop-v1 - ' + new Date()
 import authManager, { waitForAuthReady, AUTH_PENDING } from './firebase-auth.js';
 import { identifyUser } from './analytics.js';
 import { createAuthToolReturn } from './auth-tool-return.js';
-import { holdTermsAcceptance, releaseHeldTermsAcceptance, recordTermsAcceptance, retryPendingTermsAcceptance } from './terms-acceptance.js';
+import { holdTermsAcceptance, releaseHeldTermsAcceptance, recordTermsAcceptance } from './terms-acceptance.js';
 
 const toolReturn = createAuthToolReturn(window.location);
 function authenticatedDestination() {
@@ -365,14 +365,13 @@ document.addEventListener('DOMContentLoaded', async function() {
         }
         
         console.log(`[LOGIN] checkAuth: Authenticated as ${user.email}, redirecting to dashboard`);
-        // A Google redirect sign in completes here: record its held terms
-        // acceptance first. Nothing pending means no request and no delay.
-        const flowsBeforeTerms = authFlowStarts;
-        await retryPendingTermsAcceptance(user);
-        // Recording can take up to 2 s. A login, signup or logout started in
-        // that time owns navigation, even once it has handed off.
-        if (navigationTakenOver(user, flowsBeforeTerms)) {
-          console.log('[LOGIN] checkAuth: Login, signup or logout started while recording Terms acceptance, not redirecting');
+        // A Google redirect sign in completes here. js/firebase-auth.js sends
+        // its held Terms acceptance; navigation never waits for it.
+        const flowsBefore = authFlowStarts;
+        // A login, signup or logout that took over owns navigation, even once
+        // it has handed off.
+        if (navigationTakenOver(user, flowsBefore)) {
+          console.log('[LOGIN] checkAuth: Login, signup or logout took over, not redirecting');
           return false;
         }
         
@@ -468,13 +467,11 @@ document.addEventListener('DOMContentLoaded', async function() {
       console.log('✅ Auth state changed: User authenticated, redirecting to dashboard');
       document.body.style.opacity = '0.7';
       document.body.style.transition = 'opacity 0.3s ease';
-      const flowsBeforeTerms = authFlowStarts;
-      const pendingTerms = retryPendingTermsAcceptance(user);
-      setTimeout(async () => {
-        await pendingTerms;
+      const flowsBefore = authFlowStarts;
+      setTimeout(() => {
         // Final check before redirect: a login, signup or logout started in
         // the meantime owns navigation, even once it has handed off.
-        if (navigationTakenOver(user, flowsBeforeTerms)) {
+        if (navigationTakenOver(user, flowsBefore)) {
           console.log('🚫 Login, signup or logout started meanwhile, canceling redirect to dashboard');
           // Undim unless a running flow owns the page.
           if (!loginInProgress) document.body.style.opacity = '';
@@ -537,9 +534,9 @@ document.addEventListener('DOMContentLoaded', async function() {
         redirected = true;
         clearTimeout(fallbackRedirectTimeout);
 
-        // Record Terms acceptance for OAuth (implicit via notice) before redirecting.
-        // Waits at most 2 s; an unconfirmed acceptance stays pending and is retried.
-        const termsRecorded = recordTermsAcceptance(result.user || authManager.getCurrentUser());
+        // Continuing past the notice accepted the Terms: bind the held
+        // acceptance to this account and send it. Navigation never waits.
+        recordTermsAcceptance(result.user || authManager.getCurrentUser());
 
         // Route based on selected plan (only if freshly selected from pricing page)
         let storedPlan = null;
@@ -563,7 +560,7 @@ document.addEventListener('DOMContentLoaded', async function() {
         this.textContent = 'Redirecting...';
 
         // Longer delay to ensure auth state is fully persisted
-        await Promise.all([termsRecorded, new Promise(resolve => setTimeout(resolve, 500))]);
+        await new Promise(resolve => setTimeout(resolve, 500));
 
         if (planRequiresPayment(plan)) {
           // Start server-driven checkout; trial requires card
@@ -625,6 +622,9 @@ document.addEventListener('DOMContentLoaded', async function() {
     const originalText = this.textContent;
     this.textContent = 'Signing in...';
     this.disabled = true;
+    // Continuing past the notice accepts the Terms. Hold that acceptance until
+    // the account is known: a same window sign in completes on a later page load.
+    holdTermsAcceptance('oidc.linkedin.com');
     
     // Fallback redirect timeout - ensures user always gets redirected even if something fails
     let redirected = false;
@@ -645,9 +645,9 @@ document.addEventListener('DOMContentLoaded', async function() {
         redirected = true;
         clearTimeout(fallbackRedirectTimeout);
 
-        // Record Terms acceptance for OAuth (implicit via notice) before redirecting.
-        // Waits at most 2 s; an unconfirmed acceptance stays pending and is retried.
-        const termsRecorded = recordTermsAcceptance(authManager.getCurrentUser() || result.user);
+        // Continuing past the notice accepted the Terms: bind the held
+        // acceptance to this account and send it. Navigation never waits.
+        recordTermsAcceptance(authManager.getCurrentUser() || result.user);
 
         // Route based on selected plan (only if freshly selected from pricing page)
         let storedPlan = null;
@@ -671,7 +671,7 @@ document.addEventListener('DOMContentLoaded', async function() {
         this.textContent = 'Redirecting...';
 
         // Longer delay to ensure auth state is fully persisted
-        await Promise.all([termsRecorded, new Promise(resolve => setTimeout(resolve, 500))]);
+        await new Promise(resolve => setTimeout(resolve, 500));
 
         if (planRequiresPayment(plan)) {
           // Start server-driven checkout; trial requires card
@@ -702,18 +702,23 @@ document.addEventListener('DOMContentLoaded', async function() {
         }
       } else if (result.error) {
         clearTimeout(fallbackRedirectTimeout);
+        // A same window sign in keeps the held acceptance for the page load
+        // that completes it.
+        if (!result.redirecting) releaseHeldTermsAcceptance();
         // Show error (but not if user just closed popup)
         showError(loginError, result.error);
         this.textContent = originalText;
         this.disabled = false;
       } else {
         clearTimeout(fallbackRedirectTimeout);
+        releaseHeldTermsAcceptance();
         // Silent failure (user closed popup)
         this.textContent = originalText;
         this.disabled = false;
       }
     } catch (error) {
       clearTimeout(fallbackRedirectTimeout);
+      releaseHeldTermsAcceptance();
       console.error('LinkedIn sign-in error:', error);
       showError(loginError, 'An unexpected error occurred. Please try again.');
       this.textContent = originalText;
@@ -840,15 +845,18 @@ document.addEventListener('DOMContentLoaded', async function() {
     startAuthFlow();
     submitBtn.textContent = 'Creating account...';
     submitBtn.disabled = true;
+    // The checkbox accepted the Terms. Keep that on this device before the
+    // account is created, so it survives whatever happens to this page.
+    holdTermsAcceptance('password');
     
     try {
       const result = await authManager.signUp(email, password, firstName, lastName);
       
       if (result.success) {
         const newUser = result.user || authManager.getCurrentUser();
-        // Record Terms acceptance before redirecting. Waits at most 2 s (below);
-        // an unconfirmed acceptance stays pending and verify-email retries it.
-        const termsRecorded = recordTermsAcceptance(newUser);
+        // Bind the acceptance to the new account and send it. Navigation never
+        // waits; the next signed in page retries one that is not confirmed.
+        recordTermsAcceptance(newUser);
 
         // Fire GA4 sign_up event + tie GA session to Firebase UID. This is
         // the single most important conversion event for the funnel; gating
@@ -897,16 +905,17 @@ document.addEventListener('DOMContentLoaded', async function() {
             console.warn('Analytics flush before navigate failed (non-blocking):', flushErr);
           }
         }
-        await termsRecorded;
         window.location.href = toolReturn.carryTo(verifyUrl.href);
         return;
       } else {
+        releaseHeldTermsAcceptance();
         // Show error
         showError(signupError, result.error);
         submitBtn.textContent = originalText;
         submitBtn.disabled = false;
       }
     } catch (error) {
+      releaseHeldTermsAcceptance();
       console.error('Signup error:', error);
       showError(signupError, 'An unexpected error occurred. Please try again.');
       submitBtn.textContent = originalText;
