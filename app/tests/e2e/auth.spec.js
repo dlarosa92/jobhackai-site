@@ -17,6 +17,35 @@ function generateUniqueSignupEmail() {
 }
 
 test.describe('Authentication', () => {
+  test('signup CTA opens the signup form for a signed-out visitor', async ({ browser, baseURL }) => {
+    const context = await browser.newContext({ baseURL, storageState: undefined });
+    try {
+      const page = await context.newPage();
+      await page.addInitScript(() => {
+        localStorage.clear();
+        sessionStorage.clear();
+      });
+      await page.goto('/login?mode=signup&utm_source=pinterest', { waitUntil: 'domcontentloaded' });
+      // login-page.js shows the signup form. On a fresh context the module
+      // fetch can be aborted on a cold CDN connection (see the login test
+      // above), leaving the form hidden; reload once, as that test does.
+      const signupForm = page.locator('#signupForm');
+      const shown = await signupForm.waitFor({ state: 'visible', timeout: 10000 }).then(() => true, () => false);
+      if (!shown) {
+        console.warn('[SIGNUP CTA TEST] signup form hidden after first load; reloading to recover from aborted module fetch');
+        await page.reload({ waitUntil: 'domcontentloaded' });
+      }
+      await expect(signupForm).toBeVisible({ timeout: 20000 });
+      await expect(page.locator('#loginForm')).toBeHidden();
+
+      await page.locator('#showLoginLink').click();
+      await expect(page.locator('#loginForm')).toBeVisible();
+      await expect(page.locator('#signupForm')).toBeHidden();
+    } finally {
+      await context.close();
+    }
+  });
+
   test('should login and redirect to dashboard', async ({ browser, baseURL }) => {
     // Create new unauthenticated context to test actual login flow
     // (not re-login with existing session)
