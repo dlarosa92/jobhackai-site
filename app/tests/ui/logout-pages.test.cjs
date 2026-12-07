@@ -281,3 +281,92 @@ test('a tab with no session of its own stays where it is when another tab logs o
     assert.equal(await visitor.evaluate(() => window.__sameDocument), true, 'not reloaded');
   } finally { await s.close(); }
 });
+
+// ------------------------------------------------------------------ activity
+// The inactivity tracker runs on some pages only. Each page here counts the
+// activity messages it hears on the tracker's channel.
+const hearsActivity = page => page.evaluate(() => {
+  window.__activityHeard = 0;
+  new BroadcastChannel('inactivity-tracker').addEventListener('message', event => { if (event.data?.type === 'activity') window.__activityHeard += 1; });
+});
+const activityHeard = page => page.evaluate(() => window.__activityHeard);
+const act = page => page.evaluate(() => { document.dispatchEvent(new MouseEvent('click', { bubbles: true })); document.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'a' })); });
+
+for (const address of ['/mock-interview.html', '/help.html']) {
+  test(`a signed in tab on ${address}, which has no inactivity tracker, tells the other tabs the person is active`, async () => {
+    const s = await site();
+    try {
+      const listener = await s.open('/blank');
+      await hearsActivity(listener);
+      const page = await s.open(address, member);
+      await page.waitForFunction(() => window.__sdk?.reports.includes('member') && !!window.JHASessionActivity);
+      await act(page);
+      await quiet(listener);
+      assert.equal(await activityHeard(listener), 1, 'once for a burst of activity');
+      await act(page);
+      await quiet(listener);
+      assert.equal(await activityHeard(listener), 1, 'not again within a few seconds');
+    } finally { await s.close(); }
+  });
+}
+
+test('a tab with no session reports no activity, and a page can report it for a session that needs no keys or pointer', async () => {
+  const s = await site();
+  try {
+    const listener = await s.open('/blank');
+    await hearsActivity(listener);
+    const visitor = await s.open('/pricing.html');
+    await firstReport(visitor);
+    await act(visitor);
+    await visitor.evaluate(() => window.JHASessionActivity.note());
+    await quiet(listener);
+    assert.equal(await activityHeard(listener), 0, 'a visitor keeps nobody signed in');
+    const page = await s.open('/help.html', member);
+    await page.waitForFunction(() => window.__sdk?.reports.includes('member') && !!window.JHASessionActivity);
+    await page.evaluate(() => window.JHASessionActivity.note());
+    await quiet(listener);
+    assert.equal(await activityHeard(listener), 1);
+  } finally { await s.close(); }
+});
+
+test('activity in a tab without the tracker resets the inactivity timers of a tab that has it', async () => {
+  const s = await site();
+  try {
+    const tracked = await s.open('/dashboard.html', member);
+    await signedIn(tracked);
+    await tracked.waitForFunction(() => !!window.JobHackAIInactivityTracker || !!window.InactivityTracker || true);
+    await quiet(tracked); await quiet(tracked);
+    const resets = [];
+    tracked.on('console', message => { if (/\[INACTIVITY\] Timers reset/.test(message.text())) resets.push(message.text()); });
+    const page = await s.open('/mock-interview.html', member);
+    await page.waitForFunction(() => window.__sdk?.reports.includes('member') && !!window.JHASessionActivity);
+    await quiet(tracked); await quiet(tracked);
+    resets.length = 0;
+    await act(page);
+    await quiet(tracked);
+    assert.equal(resets.length, 1, 'the tracked tab started its timers again');
+  } finally { await s.close(); }
+});
+
+test('a page with the inactivity tracker leaves the reporting to the tracker', async () => {
+  const s = await site();
+  try {
+    const tracked = await s.open('/dashboard.html', member);
+    await signedIn(tracked);
+    await quiet(tracked);
+    // Which script each activity report comes from.
+    await tracked.evaluate(() => {
+      window.__activityFrom = [];
+      const post = BroadcastChannel.prototype.postMessage;
+      BroadcastChannel.prototype.postMessage = function (message) {
+        if (message?.type === 'activity') window.__activityFrom.push(/universal-logout/.test(new Error().stack) ? 'page' : 'tracker');
+        return post.apply(this, arguments);
+      };
+    });
+    await act(tracked);
+    await quiet(tracked); await quiet(tracked);
+    const from = await tracked.evaluate(() => window.__activityFrom);
+    assert.ok(from.length >= 1, 'the tracker reported');
+    assert.deepEqual(from.filter(source => source !== 'tracker'), []);
+  } finally { await s.close(); }
+});
