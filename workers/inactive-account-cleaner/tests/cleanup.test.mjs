@@ -7,6 +7,7 @@ import { pathToFileURL } from 'node:url';
 import { sqliteD1 } from '../../../app/functions/_lib/__tests__/sqlite-d1-helper.mjs';
 import { admitAccountOperation,beginDeletionAdmission,assertDeletionQuiescent } from '../../../app/functions/_lib/account-deletion-admission.js';
 import { prepareDeletionRecovery,advanceDeletionRecovery } from '../../../app/functions/_lib/account-deletion-recovery.js';
+import { tombstoneEmailHash } from '../../../app/functions/_lib/tombstone-email.js';
 import { runInactiveAccountCleanup as runSource,default as sourceWorker } from '../src/index.js';
 if(!globalThis.crypto)globalThis.crypto=webcrypto;
 const compiled=process.env.JOBHACKAI_INACTIVE_BUNDLE;
@@ -29,7 +30,7 @@ function setup(t) {
   const deleted=new Set(),calls=[],kvDeletes=[];
   const state={outcome:'accepted',paid:false,refresh:null,onSend:null,billingFails:false};
   const env={JOBHACKAI_DB:db,JOBHACKAI_KV:{get:async()=>null,delete:async key=>{kvDeletes.push(key);}},
-    ENVIRONMENT:'qa',INACTIVITY_MODE:'execute',INACTIVITY_TEST_UID:'owner',FRONTEND_URL:'https://qa.jobhackai.io',
+    ENVIRONMENT:'qa',INACTIVITY_MODE:'execute',INACTIVITY_TEST_UID:'owner',DELETION_NOTICE_SENDING:'enabled',FRONTEND_URL:'https://qa.jobhackai.io',
     FIREBASE_PROJECT_ID:'fixture-project',FIREBASE_SERVICE_ACCOUNT_JSON:credentials,
     STRIPE_SECRET_KEY:'sk_test_fixture_only',RESEND_API_KEY:'fixture_only'};
   t.mock.method(globalThis,'fetch',async(url,options={})=>{
@@ -62,6 +63,8 @@ function setup(t) {
   });
   return {db,env,state,calls,deleted,kvDeletes,
     run:options=>run(env,options),
+    tick:async()=>{const waits=[];await worker.scheduled({},env,{waitUntil:promise=>waits.push(promise)});await Promise.all(waits);},
+    notice:()=>db.prepare('SELECT * FROM account_deletion_notifications').first(),
     count:table=>db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).first('n'),
     sent:()=>calls.filter(call=>call.url==='https://api.resend.com/emails'),
     warning:()=>db.prepare("SELECT * FROM account_inactivity_warnings WHERE auth_id='owner'").first()};
@@ -72,7 +75,7 @@ function acceptedWarning(f) {
     SELECT 'notice',auth_id,email,'sent','old_receipt',deletion_warning_sent_at FROM users;`);
 }
 
-test('audit is bounded and read-only, and database candidates are not claimed as provider-verified eligibility',async t=>{
+test('audit inactivity work is bounded and makes no inactivity writes, and database candidates are not claimed as provider-verified eligibility',async t=>{
   const f=setup(t);delete f.env.INACTIVITY_MODE;delete f.env.INACTIVITY_TEST_UID;
   for(let id=2;id<=7;id++)f.db.exec(`INSERT INTO users(id,auth_id,email,last_login_at) VALUES(${id},'owner${id}','owner${id}@example.test','2020-01-01 00:00:00')`);
   const first=await f.run();assert.equal(first.mode,'audit');assert.equal(first.database_candidates,5);assert.equal(first.next_user_id,5);
@@ -123,6 +126,162 @@ test('scheduled completion uncertainty requires review without reopening or repe
   assert.equal(await f.db.prepare('SELECT state FROM account_deletion_notifications').first('state'),'needs_review');
   assert.equal(await f.count('users'),0);assert.equal(f.kvDeletes.length,deletions);
   await f.run();assert.equal(f.sent().length,1);assert.equal(f.kvDeletes.length,deletions);
+});
+test('scheduled completion held in audit mode counts the notice, sends nothing, redacts it on expiry and passes',async t=>{
+  const f=setup(t);acceptedWarning(f);await f.run();
+  delete f.env.INACTIVITY_MODE;delete f.env.DELETION_NOTICE_SENDING;
+  await f.tick();const held=await f.run();
+  assert.equal(held.mode,'audit');assert.equal(held.notifications.sending,'held');assert.equal(held.notifications.eligible,1);
+  assert.equal(held.failed,0);assert.equal(held.uncertain,0);assert.equal(held.retention_failed,0);
+  assert.equal((await f.notice()).state,'pending');assert.equal((await f.notice()).email,'owner@example.test');
+  f.db.exec("UPDATE account_deletion_notifications SET expires_at=datetime('now','-1 second')");await f.tick();
+  const notice=await f.notice();assert.equal(notice.email,null);assert.equal(notice.state,'expired');assert.equal(notice.attempts,0);
+  assert.equal(f.sent().length,0);assert.equal(await f.db.prepare('SELECT phase FROM account_deletion_jobs').first('phase'),'complete');
+});
+test('scheduled completion enabled in audit mode sends once and clears its address',async t=>{
+  const f=setup(t);acceptedWarning(f);await f.run();
+  delete f.env.INACTIVITY_MODE;delete f.env.FIREBASE_SERVICE_ACCOUNT_JSON;delete f.env.STRIPE_SECRET_KEY;
+  await f.tick();const notice=await f.notice();
+  assert.equal(notice.state,'sent');assert.equal(notice.email,null);assert.equal(notice.provider_id,'mail_fixture');
+  assert.equal(f.sent().length,1);assert.equal(f.sent()[0].headers['Idempotency-Key'],'account-deletion/'+notice.job_id);
+  assert.match(JSON.parse(f.sent()[0].body).subject,/^\[QA\] .*deletion is complete/);
+  const again=await f.run();assert.equal(again.failed,0);assert.equal(again.notifications.eligible,0);assert.equal(f.sent().length,1);
+});
+test('scheduled completion uncertainty in audit mode fails the tick without a resend',async t=>{
+  const f=setup(t);acceptedWarning(f);await f.run();const deletions=f.kvDeletes.length;
+  delete f.env.INACTIVITY_MODE;f.state.outcome='timeout';
+  await assert.rejects(f.tick(),/inactivity_batch_requires_review/);
+  assert.equal((await f.notice()).state,'needs_review');assert.equal(f.sent().length,1);
+  const again=await f.run();assert.equal(again.uncertain,0);assert.equal(again.failed,0);
+  assert.equal(f.sent().length,1);assert.equal(f.kvDeletes.length,deletions);
+});
+test('scheduled completion delivery failures count in audit mode only when sending is not held',async t=>{
+  const f=setup(t);acceptedWarning(f);await f.run();delete f.env.INACTIVITY_MODE;delete f.env.RESEND_API_KEY;
+  const enabled=await f.run();assert.equal(enabled.notifications.failed,1);assert.equal(enabled.failed,1);
+  await assert.rejects(f.tick(),/inactivity_batch_requires_review/);
+  delete f.env.DELETION_NOTICE_SENDING;const held=await f.run();
+  assert.equal(held.notifications.failed,0);assert.equal(held.failed,0);assert.equal(held.uncertain,0);await f.tick();
+  f.env.DELETION_NOTICE_SENDING='true';const invalid=await f.run();
+  assert.equal(invalid.notifications.sending,'invalid');assert.equal(invalid.failed,1);await assert.rejects(f.tick(),/inactivity_batch_requires_review/);
+  assert.equal((await f.notice()).state,'pending');assert.equal((await f.notice()).attempts,0);assert.equal(f.sent().length,0);
+});
+for(const environment of ['dev','qa'])test(`scheduled completion enabled in ${environment} audit mode without INACTIVITY_TEST_UID sends nothing and fails the tick`,async t=>{
+  const f=setup(t);acceptedWarning(f);await f.run();
+  f.env.ENVIRONMENT=environment;f.env.FRONTEND_URL=`https://${environment}.jobhackai.io`;
+  delete f.env.INACTIVITY_MODE;delete f.env.INACTIVITY_TEST_UID;delete f.env.FIREBASE_SERVICE_ACCOUNT_JSON;delete f.env.STRIPE_SECRET_KEY;
+  const result=await f.run();assert.equal(result.mode,'audit');assert.equal(result.notifications.sending,'invalid');
+  assert.equal(result.notifications.eligible,1);assert.equal(result.failed,1);assert.equal(result.uncertain,0);
+  await assert.rejects(f.tick(),/inactivity_batch_requires_review/);
+  const notice=await f.notice();assert.equal(notice.state,'pending');assert.equal(notice.attempts,0);assert.equal(notice.execution_token,null);
+  assert.equal(f.sent().length,0);
+});
+test('scheduled completion held in execute mode completes erasure and never sends or fails',async t=>{
+  const f=setup(t);delete f.env.DELETION_NOTICE_SENDING;acceptedWarning(f);
+  assert.equal((await f.run()).completed,1);assert.equal(f.deleted.has('owner'),true);
+  await f.tick();const again=await f.run();
+  assert.equal(again.notifications.sending,'held');assert.equal(again.notifications.eligible,1);assert.equal(again.failed,0);assert.equal(again.uncertain,0);
+  assert.equal((await f.notice()).state,'pending');assert.equal(f.sent().length,0);
+});
+test('scheduled completion held never holds the execute cursor while enabled delivery failures still do',async t=>{
+  const f=setup(t);f.env.ENVIRONMENT='production';f.env.FRONTEND_URL='https://app.jobhackai.io';f.env.STRIPE_SECRET_KEY='sk_live_fixture_only';
+  delete f.env.INACTIVITY_TEST_UID;delete f.env.RESEND_API_KEY;f.state.refresh=new Date().toISOString();
+  f.db.exec(`INSERT INTO account_deletion_jobs(id,auth_id,phase,kv_keys_json) VALUES('job-gone','gone','complete','[]');
+    INSERT INTO account_deletion_admissions(id,auth_id,origin,state) VALUES('job-gone','gone','user_request','complete');
+    INSERT INTO account_deletion_notifications(job_id,email) VALUES('job-gone','gone@example.test');`);
+  const enabled=await f.run();assert.equal(enabled.skipped,1);assert.equal(enabled.failed,1);assert.equal(enabled.cursor_advanced,undefined);
+  assert.equal(await f.count('account_maintenance_cursors'),0);
+  delete f.env.DELETION_NOTICE_SENDING;const held=await f.run();
+  assert.equal(held.skipped,1);assert.equal(held.failed,0);assert.equal(held.cursor_advanced,true);
+  assert.equal(f.sent().length,0);assert.equal((await f.notice()).state,'pending');
+});
+test('scheduled retention backlog fails the tick in every mode and holds only the execute cursor',async t=>{
+  const f=setup(t);f.env.ENVIRONMENT='production';f.env.FRONTEND_URL='https://app.jobhackai.io';f.env.STRIPE_SECRET_KEY='sk_live_fixture_only';
+  delete f.env.INACTIVITY_TEST_UID;delete f.env.INACTIVITY_MODE;delete f.env.DELETION_NOTICE_SENDING;f.state.refresh=new Date().toISOString();
+  const rows=[];for(let i=0;i<302;i++)rows.push(`INSERT INTO account_deletion_jobs(id,auth_id,phase,kv_keys_json) VALUES('job${i}','gone${i}','complete','[]');
+    INSERT INTO account_deletion_admissions(id,auth_id,origin,state) VALUES('job${i}','gone${i}','user_request','complete');
+    INSERT INTO account_deletion_notifications(job_id,email,expires_at) VALUES('job${i}','gone${i}@example.test','2000-01-01');`);
+  f.db.exec(rows.join('\n'));
+  const audit=await f.run();assert.equal(audit.notifications.addresses_redacted,100);assert.equal(audit.notifications.expired_addresses_remaining,202);
+  assert.equal(audit.retention_failed,1);assert.equal(audit.failed,0);assert.equal(audit.uncertain,0);
+  await assert.rejects(f.tick(),/inactivity_batch_requires_review/);
+  f.env.INACTIVITY_MODE='execute';const backlog=await f.run();
+  assert.equal(backlog.notifications.expired_addresses_remaining,2);assert.equal(backlog.retention_failed,1);assert.equal(backlog.failed,1);
+  assert.equal(backlog.cursor_advanced,undefined);assert.equal(await f.count('account_maintenance_cursors'),0);
+  const cleared=await f.run();assert.equal(cleared.notifications.addresses_redacted,2);assert.equal(cleared.retention_failed,0);
+  assert.equal(cleared.failed,0);assert.equal(cleared.cursor_advanced,true);
+  assert.equal(await f.db.prepare('SELECT COUNT(*) AS n FROM account_deletion_notifications WHERE email IS NOT NULL').first('n'),0);assert.equal(f.sent().length,0);
+});
+test('scheduled retention covers every account while QA sending reaches only INACTIVITY_TEST_UID',async t=>{
+  const f=setup(t);acceptedWarning(f);assert.equal((await f.run()).completed,1);assert.equal(f.sent().length,0);
+  const rows=[];for(let i=0;i<101;i++)rows.push(`INSERT INTO account_deletion_jobs(id,auth_id,phase,kv_keys_json) VALUES('job${i}','gone${i}','complete','[]');
+    INSERT INTO account_deletion_admissions(id,auth_id,origin,state) VALUES('job${i}','gone${i}','user_request','complete');
+    INSERT INTO account_deletion_notifications(job_id,email,expires_at) VALUES('job${i}','gone${i}@example.test','2000-01-01');`);
+  f.db.exec(rows.join('\n')+`INSERT INTO account_deletion_jobs(id,auth_id,phase,kv_keys_json) VALUES('job-other','other','complete','[]');
+    INSERT INTO account_deletion_admissions(id,auth_id,origin,state) VALUES('job-other','other','user_request','complete');
+    INSERT INTO account_deletion_notifications(job_id,email) VALUES('job-other','other@example.test');`);
+  const other=()=>f.db.prepare("SELECT * FROM account_deletion_notifications WHERE job_id='job-other'").first();
+  const before=await other();delete f.env.INACTIVITY_MODE;
+  const first=await f.run();assert.equal(first.mode,'audit');assert.equal(first.notifications.sending,'enabled');
+  assert.equal(first.notifications.addresses_redacted,100);assert.equal(first.notifications.expired_addresses_remaining,1);
+  assert.equal(first.retention_failed,1);assert.equal(first.failed,0);assert.equal(first.uncertain,0);
+  assert.equal(first.notifications.eligible,1);assert.equal(first.notifications.accepted,1);
+  assert.equal(f.sent().length,1);assert.deepEqual(JSON.parse(f.sent()[0].body).to,['owner@example.test']);
+  await f.tick();
+  assert.equal(await f.db.prepare("SELECT COUNT(*) AS n FROM account_deletion_notifications WHERE email IS NOT NULL AND job_id<>'job-other'").first('n'),0);
+  assert.equal(await f.db.prepare("SELECT COUNT(*) AS n FROM account_deletion_notifications WHERE state='expired'").first('n'),101);
+  assert.deepEqual(await other(),before);assert.equal(f.sent().length,1);
+});
+const tombstoneEmail=(f,uid)=>f.db.prepare('SELECT email FROM deleted_auth_ids WHERE auth_id=?').bind(uid).first('email');
+function cleanerLogs(t) {
+  const lines=[];t.mock.method(console,'log',(...args)=>{if(String(args[0]).startsWith('[inactive-cleaner]'))lines.push(JSON.stringify(args));});
+  return lines;
+}
+test('scheduled retention converts raw tombstone emails in every mode and logs counts only',async t=>{
+  const f=setup(t),logs=cleanerLogs(t),kept=await tombstoneEmailHash('kept@example.test');
+  delete f.env.INACTIVITY_MODE;delete f.env.INACTIVITY_TEST_UID;f.state.refresh=new Date().toISOString();
+  f.db.exec(`INSERT INTO deleted_auth_ids(auth_id,email) VALUES('gone1',' Gone1@Example.TEST '),('gone2','${kept}')`);
+  const audit=await f.run();assert.equal(audit.mode,'audit');
+  assert.deepEqual(audit.tombstones,{converted:1,skipped:0,failed:0,remaining:0});assert.equal(audit.retention_failed,0);
+  assert.equal(await tombstoneEmail(f,'gone1'),await tombstoneEmailHash('gone1@example.test'));assert.equal(await tombstoneEmail(f,'gone2'),kept);
+  f.db.exec("INSERT INTO deleted_auth_ids(auth_id,email) VALUES('gone3','gone3@example.test')");
+  f.env.INACTIVITY_MODE='execute';f.env.INACTIVITY_TEST_UID='owner';
+  const scoped=await f.run();assert.deepEqual(scoped.tombstones,{converted:1,skipped:0,failed:0,remaining:0});
+  assert.equal(await tombstoneEmail(f,'gone3'),await tombstoneEmailHash('gone3@example.test'));
+  f.db.exec("INSERT INTO deleted_auth_ids(auth_id,email) VALUES('gone4','gone4@example.test')");
+  f.env.ENVIRONMENT='production';f.env.FRONTEND_URL='https://app.jobhackai.io';f.env.STRIPE_SECRET_KEY='sk_live_fixture_only';delete f.env.INACTIVITY_TEST_UID;
+  await f.tick();assert.equal(await tombstoneEmail(f,'gone4'),await tombstoneEmailHash('gone4@example.test'));
+  assert.equal(await f.db.prepare("SELECT COUNT(*) AS n FROM deleted_auth_ids WHERE email LIKE '%@%'").first('n'),0);
+  assert.ok(logs.length>=3);for(const line of logs)assert.doesNotMatch(line,/@|example\.test|sha256:|gone|owner/i);
+});
+test('scheduled retention tombstone conversion ignores INACTIVITY_TEST_UID and counts every unconverted row',async t=>{
+  const f=setup(t),logs=cleanerLogs(t);delete f.env.INACTIVITY_MODE;
+  const rows=[];for(let i=0;i<45;i++)rows.push(`('gone${i}','gone${i}@example.test')`);
+  f.db.exec(`INSERT INTO deleted_auth_ids(auth_id,email) VALUES${rows.join(',')}`);
+  const first=await f.run();assert.equal(first.mode,'audit');
+  assert.deepEqual(first.tombstones,{converted:20,skipped:0,failed:0,remaining:25});assert.equal(first.retention_failed,0);
+  const second=await f.run();assert.deepEqual(second.tombstones,{converted:20,skipped:0,failed:0,remaining:5});
+  const third=await f.run();assert.deepEqual(third.tombstones,{converted:5,skipped:0,failed:0,remaining:0});
+  assert.equal(await f.db.prepare("SELECT COUNT(*) AS n FROM deleted_auth_ids WHERE email LIKE '%@%'").first('n'),0);
+  assert.equal(await f.count('users'),1);assert.equal(f.calls.length,0);
+  for(const line of logs)assert.doesNotMatch(line,/@|example\.test|sha256:|gone|owner/i);
+});
+test('scheduled retention tombstone conversion failure never stops notice handling or deletion work',async t=>{
+  const f=setup(t),logs=cleanerLogs(t);acceptedWarning(f);
+  f.env.ENVIRONMENT='production';f.env.FRONTEND_URL='https://app.jobhackai.io';f.env.STRIPE_SECRET_KEY='sk_live_fixture_only';delete f.env.INACTIVITY_TEST_UID;
+  f.db.exec(`INSERT INTO deleted_auth_ids(auth_id,email) VALUES('a-stuck','stuck@example.test');
+    CREATE TRIGGER deny_stuck BEFORE UPDATE ON deleted_auth_ids WHEN OLD.auth_id='a-stuck' BEGIN SELECT RAISE(ABORT,'fixture conversion failure'); END;`);
+  const first=await f.run();
+  assert.deepEqual(first.tombstones,{converted:0,skipped:0,failed:1,remaining:1});assert.equal(first.retention_failed,1);
+  assert.equal(first.completed,1);assert.equal(first.failed,0);assert.equal(first.cursor_advanced,true);assert.equal(f.deleted.has('owner'),true);
+  assert.equal(await tombstoneEmail(f,'owner'),await tombstoneEmailHash('owner@example.test'));
+  await assert.rejects(f.tick(),/inactivity_batch_requires_review/);
+  const notice=await f.notice();assert.equal(notice.state,'sent');assert.equal(notice.email,null);assert.equal(f.sent().length,1);
+  const db=f.db;f.env.JOBHACKAI_DB={prepare(sql){if(sql.includes('FROM deleted_auth_ids WHERE email IS NOT NULL'))throw Error('fixture conversion outage');return db.prepare(sql);},
+    batch:statements=>db.batch(statements),exec:script=>db.exec(script)};
+  const outage=await f.run();assert.deepEqual(outage.tombstones,{converted:0,skipped:0,failed:1,remaining:null});
+  assert.equal(outage.retention_failed,1);assert.equal(outage.failed,0);assert.equal(outage.notifications.sending,'enabled');assert.equal(outage.cursor_advanced,true);
+  assert.equal(await tombstoneEmail(f,'a-stuck'),'stuck@example.test');
+  for(const line of logs)assert.doesNotMatch(line,/@|example\.test|sha256:|stuck|owner|fixture conversion/i);
 });
 test('a missing address cannot be silently marked warned or deleted',async t=>{
   const f=setup(t);f.db.exec('UPDATE users SET email=NULL');await f.run();

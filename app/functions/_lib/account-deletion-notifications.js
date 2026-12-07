@@ -9,29 +9,33 @@ const scopeSql='(? IS NULL OR j.auth_id=?)';
 // Independent outbox: a failed notification never reopens account erasure or
 // recreates content. No account-operation claim is admitted for a deleted UID.
 export async function deliverDeletionNotifications(env) {
-  const {mode,environment,scope}=deletionWorkerSettings(env),db=getDb(env);
+  const {mode,environment,scope,noticeSending}=deletionWorkerSettings(env),db=getDb(env);
   if(!db || typeof db.batch!=='function')throw new Error('deletion_notifications_database_unavailable');
-  const result={mode,eligible:0,accepted:0,rejected:0,uncertain:0,failed:0,skipped:0,
+  const result={mode,sending:noticeSending,eligible:0,accepted:0,rejected:0,uncertain:0,failed:0,skipped:0,
     addresses_redacted:0,receipts_purged:0,expired_addresses_remaining:0};
   const expired=`n.email IS NOT NULL AND (julianday(n.expires_at)<=julianday('now') OR julianday(n.expires_at) IS NULL)`;
   const oldReceipt=`n.email IS NULL AND n.state IN ('sent','expired') AND julianday(n.created_at)<julianday('now','-90 days')`;
-  if(mode==='execute') {
-    // Redaction never grants a retry or takes over an execution. An already
-    // in-flight call may record its result without restoring the address.
-    const redacted=await db.prepare(`UPDATE account_deletion_notifications SET email=NULL,state='expired',
-      next_attempt_at=NULL,last_error_code='notification_retention_expired' WHERE job_id IN (
-        SELECT n.job_id FROM account_deletion_notifications n JOIN account_deletion_jobs j ON j.id=n.job_id
-        WHERE ${scopeSql} AND ${expired} ORDER BY n.expires_at,n.job_id LIMIT ?)`)
-      .bind(scope,scope,RETENTION_BATCH).run();
-    result.addresses_redacted=redacted.meta?.changes||0;
-    const purged=await db.prepare(`DELETE FROM account_deletion_notifications WHERE job_id IN (
-      SELECT n.job_id FROM account_deletion_notifications n JOIN account_deletion_jobs j ON j.id=n.job_id
-      WHERE ${scopeSql} AND ${oldReceipt} ORDER BY n.created_at,n.job_id LIMIT ?)`)
-      .bind(scope,scope,RETENTION_BATCH).run();
-    result.receipts_purged=purged.meta?.changes||0;
-  }
+  // Retention runs in every INACTIVITY_MODE and whatever the sending setting:
+  // these notices also follow user requested deletions, so their addresses
+  // must expire even where inactivity cleanup only audits. It covers every
+  // notice whatever INACTIVITY_TEST_UID says, as does the expired address
+  // count: retention changes no account and sends nothing, and only sending
+  // below is limited to the test account.
+  // Redaction never grants a retry or takes over an execution. An already
+  // in-flight call may record its result without restoring the address.
+  const redacted=await db.prepare(`UPDATE account_deletion_notifications SET email=NULL,state='expired',
+    next_attempt_at=NULL,last_error_code='notification_retention_expired' WHERE job_id IN (
+      SELECT n.job_id FROM account_deletion_notifications n
+      WHERE ${expired} ORDER BY n.expires_at,n.job_id LIMIT ?)`)
+    .bind(RETENTION_BATCH).run();
+  result.addresses_redacted=redacted.meta?.changes||0;
+  const purged=await db.prepare(`DELETE FROM account_deletion_notifications WHERE job_id IN (
+    SELECT n.job_id FROM account_deletion_notifications n
+    WHERE ${oldReceipt} ORDER BY n.created_at,n.job_id LIMIT ?)`)
+    .bind(RETENTION_BATCH).run();
+  result.receipts_purged=purged.meta?.changes||0;
   result.expired_addresses_remaining=await db.prepare(`SELECT COUNT(*) AS n FROM account_deletion_notifications n
-    JOIN account_deletion_jobs j ON j.id=n.job_id WHERE ${scopeSql} AND ${expired}`).bind(scope,scope).first('n');
+    WHERE ${expired}`).first('n');
   const candidates=await db.prepare(`SELECT n.job_id FROM account_deletion_notifications n
     JOIN account_deletion_jobs j ON j.id=n.job_id
     WHERE ${scopeSql} AND j.phase='complete' AND n.state='pending' AND n.attempts<3
@@ -40,7 +44,12 @@ export async function deliverDeletionNotifications(env) {
       AND EXISTS(SELECT 1 FROM account_deletion_admissions a WHERE a.id=j.id AND a.auth_id=j.auth_id AND a.state='complete')
     ORDER BY julianday(n.created_at),n.job_id LIMIT ?`).bind(scope,scope,SEND_BATCH).all();
   result.eligible=candidates.results.length;
-  if(mode==='audit' || !result.eligible)return result;
+  // Held sending only counts eligible work: nothing is claimed, sent or failed.
+  if(noticeSending==='held')return result;
+  // An invalid setting fails closed like missing credentials below: nothing
+  // is claimed or sent, and one failure asks for review.
+  if(noticeSending!=='enabled'){result.failed++;return result;}
+  if(!result.eligible)return result;
   const frontend={dev:'https://dev.jobhackai.io',qa:'https://qa.jobhackai.io',prod:'https://app.jobhackai.io'}[environment];
   if(!env.RESEND_API_KEY || env.FRONTEND_URL!==frontend) {result.failed++;return result;}
   for(const candidate of candidates.results) {

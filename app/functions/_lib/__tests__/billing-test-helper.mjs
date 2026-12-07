@@ -266,7 +266,8 @@ export function createFakeD1(seed = {}) {
       return { first: row ? { 1: 1 } : null, results: [] };
     }
     if (s.startsWith('SELECT 1 FROM deleted_auth_ids WHERE email')) {
-      const row = state.tables.deleted_auth_ids.find((d) => d.email === binds[0]);
+      // isTrialEligible binds the address hash and, for unconverted rows, the raw address.
+      const row = state.tables.deleted_auth_ids.find((d) => d.email != null && binds.includes(d.email));
       return { first: row ? { 1: 1 } : null, results: [] };
     }
 

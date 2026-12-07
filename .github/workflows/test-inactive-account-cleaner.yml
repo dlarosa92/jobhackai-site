@@ -34,7 +34,7 @@ jobs:
         run: |
           npx --yes wrangler@4.135.0 deploy --dry-run --env qa --config workers/inactive-account-cleaner/wrangler.toml --outdir /tmp/jobhackai-inactive-worker
           cp /tmp/jobhackai-inactive-worker/index.js /tmp/jobhackai-inactive-worker/index.mjs
-      - name: Verify compiled warning, completion delivery and durable deletion with intercepted providers
+      - name: Verify compiled warning, completion delivery, retention and durable deletion with intercepted providers
         env:
           JOBHACKAI_INACTIVE_BUNDLE: /tmp/jobhackai-inactive-worker/index.mjs
-        run: node --test --test-name-pattern='scheduled handler|eligible warned account|scheduled ambiguous|scheduled completion|reconciled uncertain warning' workers/inactive-account-cleaner/tests/cleanup.test.mjs
+        run: node --test --test-name-pattern='scheduled handler|eligible warned account|scheduled ambiguous|scheduled completion|scheduled retention|reconciled uncertain warning' workers/inactive-account-cleaner/tests/cleanup.test.mjs
