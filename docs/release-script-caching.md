@@ -3,7 +3,7 @@
 ## What happens
 
 - Pages are fetched fresh on every visit (the host tells the browser to check each time).
-- Scripts under `/js/` are kept by the browser for 4 hours on production and dev (`max-age=14400`). QA sends `no-store`, so QA never shows this.
+- Scripts under `/js/` are kept by the browser for 4 hours on production, QA and dev (`max-age=14400`). QA used to send `no-store` on every response, which hid this there; since December 2026 QA caches exactly as production does (`app/functions/_middleware.js`, `marketing/_headers`), so a tester who visits QA before and after a deploy sees the same mix a returning visitor sees in production.
 - The site has no bundler. Pages and modules ask for scripts by plain path, some with a version (`js/firebase-auth.js?v=20261207-2`), some without.
 - A browser stores a script under its full address, version included.
 

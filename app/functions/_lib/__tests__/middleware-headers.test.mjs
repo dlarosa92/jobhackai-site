@@ -95,5 +95,45 @@ await test('silent connection check is non-production only and cannot use the mi
   }
 });
 
+// QA has to show what production does, so the browser may keep a script
+// between visits and restore a page on Back there too.
+await test('QA sends the cache header production sends', async () => {
+  const fixtures = [
+    ['/js/firebase-auth.js', { 'content-type': 'application/javascript', 'cache-control': 'public, max-age=0, must-revalidate' }],
+    ['/css/main.css', { 'content-type': 'text/css', 'cache-control': 'public, max-age=0, must-revalidate' }],
+    ['/dashboard', { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'private, no-cache' }],
+    ['/pricing', { 'content-type': 'text/html; charset=utf-8' }],
+    ['/api/plan/me', { 'content-type': 'application/json', 'cache-control': 'no-store' }],
+    ['/api/role-templates', { 'content-type': 'application/json', 'cache-control': 'public, max-age=300' }],
+    ['/api/voice/session', { 'content-type': 'application/json' }]
+  ];
+  for (const [path, nextHeaders] of fixtures) {
+    const production = await run(path, { env: { ENVIRONMENT: 'production' }, nextHeaders });
+    const qa = await run(path, { env: { ENVIRONMENT: 'qa' }, nextHeaders });
+    assert.equal(qa.get('cache-control'), production.get('cache-control'), path);
+    assert.equal(qa.get('pragma'), null, path);
+    assert.equal(qa.get('expires'), null, path);
+    assert.equal(qa.get('x-qa-mw'), 'hit', path);
+    assert.equal(qa.get('x-robots-tag'), 'noindex, nofollow', path);
+    assert.equal(production.get('x-qa-mw'), null, path);
+  }
+  const script = await run('/js/firebase-auth.js', { env: { ENVIRONMENT: 'qa' }, nextHeaders: { 'cache-control': 'public, max-age=0, must-revalidate' } });
+  assert.equal(script.get('cache-control'), 'public, max-age=0, must-revalidate');
+});
+
+await test('an API answer without a cache header is never stored, in any environment', async () => {
+  for (const environment of [undefined, 'dev', 'qa', 'production']) {
+    const env = { ENVIRONMENT: environment };
+    for (const path of ['/api/voice/session', '/api/accept-terms', '/api']) {
+      assert.equal((await run(path, { env })).get('cache-control'), 'no-store', `${environment} ${path}`);
+    }
+    // A handler's own choice stands.
+    assert.equal((await run('/api/role-templates', { env, nextHeaders: { 'cache-control': 'public, max-age=300' } })).get('cache-control'), 'public, max-age=300');
+    // Not an API address: the asset layer decides.
+    assert.equal((await run('/apiary', { env })).get('cache-control'), null);
+    assert.equal((await run('/js/api/x.js', { env })).get('cache-control'), null);
+  }
+});
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed > 0) process.exit(1);
