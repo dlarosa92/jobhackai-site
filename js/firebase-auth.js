@@ -12,7 +12,8 @@ import { createAuthToolReturn } from './auth-tool-return.js';
 
 import { storeTokens, clearTokens, isAuthenticated as tokenManagerIsAuthenticated, getIdTokenSync } from './token-manager.js';
 import { apiFetchJSON } from './api-fetch.js';
-import { recordVerifiedSignup, recordLinkedInRedirectSignup } from './signup-analytics.js';
+import { holdSignupReceipt, sendHeldSignup } from './signup-receipt.js';
+import { markSignInConfirmed } from './auth-timing.js';
 import { retryPendingTermsAcceptance } from './terms-acceptance.js';
 // Import Firebase Auth functions
 import {
@@ -73,6 +74,8 @@ function normalizeAuthCookiePlan(plan) {
   return AUTH_COOKIE_ALLOWED_PLANS.has(normalized) ? normalized : 'free';
 }
 
+// `plan` null means not known yet (a sign in that did not wait for the plan):
+// the plan cookie is left as it is, and the next signed in page sets it.
 function setAuthCookies(plan, isVerified = true) {
   try {
     if (!isProdHost()) return;
@@ -80,9 +83,11 @@ function setAuthCookies(plan, isVerified = true) {
     const maxAge = 60 * 60 * 24 * 30; // 30 days
     const secure = '; Secure';
     const authValue = isVerified ? '1' : '0';
-    const planValue = encodeURIComponent(normalizeAuthCookiePlan(plan));
     document.cookie = `jhai_auth=${authValue}; domain=${domain}; path=/; max-age=${maxAge}; SameSite=Lax${secure}`;
-    document.cookie = `jhai_plan=${planValue}; domain=${domain}; path=/; max-age=${maxAge}; SameSite=Lax${secure}`;
+    if (plan != null) {
+      const planValue = encodeURIComponent(normalizeAuthCookiePlan(plan));
+      document.cookie = `jhai_plan=${planValue}; domain=${domain}; path=/; max-age=${maxAge}; SameSite=Lax${secure}`;
+    }
     // Clear legacy PII cookie if it exists from older builds.
     document.cookie = `jhai_name=; domain=${domain}; path=/; max-age=0`;
   } catch (e) { /* best-effort */ }
@@ -647,9 +652,11 @@ class AuthManager {
         return;
       }
       console.log('✅ Google redirect sign-in result received');
-      const completed = await this._completeGoogleSignIn(result.user);
+      markSignInConfirmed('google-redirect');
+      const completed = this._completeGoogleSignIn(result.user);
+      // Before the page is told it may navigate: the next page sends the event.
+      if (completed.success) holdSignupReceipt(result.user, getAdditionalUserInfo(result)?.isNewUser, 'google');
       this._finishRedirectProcessing();
-      if (completed.success) await recordVerifiedSignup(result.user, getAdditionalUserInfo(result)?.isNewUser, 'google');
     } catch (error) {
       console.warn('Google redirect result handling failed:', error);
       this._clearGoogleRedirectInProgress();
@@ -1048,7 +1055,8 @@ class AuthManager {
 
         this.notifyAuthStateChange(null, null);
       }
-      await recordLinkedInRedirectSignup(effectiveUser);
+      // A new account confirmed on the page before this one: send its event.
+      sendHeldSignup(effectiveUser);
     });
   }
 
@@ -1067,18 +1075,29 @@ class AuthManager {
     });
   }
 
+  // Returns a function that removes the listener. The callback can run before
+  // this returns (the session is already known), so a callback must not use
+  // that function; a failing callback never stops the caller.
   onAuthStateChange(callback) {
     this.authStateListeners.push(callback);
+    const unsubscribe = () => {
+      this.authStateListeners = this.authStateListeners.filter(listener => listener !== callback);
+    };
 
     // Immediately call with current state
     if (this.currentUser && !this._redirectProcessing) {
       // Note: UserDatabase.getUser is only for non-plan data (name, etc.)
       // Plan data comes from D1 via API, not from email-based lookup
       const userRecord = UserDatabase.getUser(this.currentUser.email);
-      callback(this.currentUser, userRecord);
+      try {
+        callback(this.currentUser, userRecord);
+      } catch (error) {
+        console.error('Error in auth state listener:', error);
+      }
     } else if (this.currentUser && this._redirectProcessing) {
       console.log('⏳ Skipping immediate auth state callback during redirect processing');
     }
+    return unsubscribe;
   }
 
   /**
@@ -1145,53 +1164,22 @@ class AuthManager {
     try {
       const userCredential = await signInWithEmailAndPassword(auth, email, password);
       const user = userCredential.user;
+      markSignInConfirmed('email-login');
 
-      // CRITICAL: Retrieve user's actual plan from D1 via the API
-      let actualPlan = 'free'; // default fallback
-
-      // FIX: Wait for auth to be ready before fetching plan to prevent race condition
-      let kvPlan = null;
-      try {
-        const idToken = await user.getIdToken();
-        if (window.PlanCache) {
-          // Invalidate cache on fresh sign-in so we get the latest plan
-          window.PlanCache.invalidate();
-          const result = await window.PlanCache.getPlan(idToken);
-          kvPlan = result && result.plan;
-          if (kvPlan) console.log('✅ Fetched plan via PlanCache during sign-in:', kvPlan);
-        } else {
-          kvPlan = await fetchPlanFromAPI();
-          if (kvPlan) console.log('✅ Fetched plan directly from API during sign-in:', kvPlan);
-        }
-      } catch (e) {
-        console.warn('Could not fetch plan from API during sign-in:', e);
-      }
-
-      if (kvPlan && kvPlan !== 'free') {
-        actualPlan = kvPlan;
-        console.log('✅ Retrieved user plan from D1 (via API) during sign-in:', actualPlan);
-      } else if (!kvPlan) {
-        // API fetch returned null: default to free (no email-based lookup)
-        actualPlan = 'free';
-        console.log('ℹ️ All plan sources failed during sign-in, defaulting to free.');
-      }
-
-      // Update local database with correct plan
-      UserDatabase.createOrUpdateUser(email, {
-        uid: user.uid,
-        plan: actualPlan
-      });
-
-      // Persist auth state immediately
+      // Firebase confirmed the credentials. From here on nothing waits for the
+      // network: the page that opens next reads the plan from the API (the
+      // auth state listener above), so this page only records the sign in on
+      // the device and returns.
+      try { window.PlanCache?.invalidate?.(); } catch (_) {}
+      UserDatabase.createOrUpdateUser(email, { uid: user.uid });
       setStoredAuthFlag(true);
       // SECURITY: Do NOT store email in localStorage
       if (user.displayName) {
         setStoredUserName(user.displayName);
       }
-      setAuthCookies(actualPlan, user.emailVerified === true);
-      // Update navigation state with correct plan
+      setAuthCookies(null, user.emailVerified === true);
       if (window.JobHackAINavigation) {
-        window.JobHackAINavigation.setAuthState(true, actualPlan);
+        window.JobHackAINavigation.setAuthState(true);
       }
 
       return { success: true, user };
@@ -1204,49 +1192,30 @@ class AuthManager {
   /**
    * Sign in with Google
    */
-  async _completeGoogleSignIn(user) {
+  // Records a confirmed Google sign in on the device. Synchronous: nothing
+  // here waits for the network. The plan is only known when it was just
+  // chosen on the pricing page; otherwise the page that opens next reads it
+  // from the API (the auth state listener above).
+  _completeGoogleSignIn(user) {
     // Extract name from display name
     const nameParts = user.displayName ? user.displayName.split(' ') : ['', ''];
 
     // CRITICAL: Prioritize newly selected plan over existing plans
     const selectedPlan = this.getSelectedPlan();
-    let actualPlan = 'free';
+    let actualPlan = null;
 
     if (selectedPlan && selectedPlan !== 'free') {
       actualPlan = selectedPlan === 'trial' ? 'pending' : selectedPlan;
       console.log('✅ Using newly selected plan for Google sign-in:', actualPlan);
     } else {
-      // Fetch plan via PlanCache (deduplicated)
-      let kvPlan = null;
-      try {
-        const idToken = await user.getIdToken();
-        if (window.PlanCache) {
-          window.PlanCache.invalidate(); // Fresh sign-in, get latest
-          const result = await window.PlanCache.getPlan(idToken);
-          kvPlan = result && result.plan;
-          if (kvPlan) console.log('✅ Fetched plan via PlanCache during Google sign-in:', kvPlan);
-        } else {
-          kvPlan = await fetchPlanFromAPI();
-          if (kvPlan) console.log('✅ Fetched plan directly from API during Google sign-in:', kvPlan);
-        }
-      } catch (e) {
-        console.warn('Could not fetch plan from API during Google sign-in:', e);
-      }
-
-      if (kvPlan && kvPlan !== 'free') {
-        actualPlan = kvPlan;
-        console.log('✅ Retrieved user plan from D1 (via API) during Google sign-in:', actualPlan);
-      } else if (!kvPlan) {
-        actualPlan = 'free';
-        console.log('ℹ️ All plan sources failed during Google sign-in, defaulting to free.');
-      }
+      try { window.PlanCache?.invalidate?.(); } catch (_) {}
     }
 
     const userData = {
       uid: user.uid,
       firstName: nameParts[0] || '',
       lastName: nameParts.slice(1).join(' ') || '',
-      plan: actualPlan
+      ...(actualPlan ? { plan: actualPlan } : {})
     };
 
     UserDatabase.createOrUpdateUser(user.email, userData);
@@ -1266,8 +1235,9 @@ class AuthManager {
       console.warn('auth state persist failed during Google sign-in:', e);
     }
 
-    // Initialize free account tracking for new free users
-    if (userData.plan === 'free') {
+    // Initialize free account tracking unless a paid plan was just chosen
+    // (it only acts for an account whose stored plan is free).
+    if (!actualPlan) {
       if (window.freeAccountManager) {
         window.freeAccountManager.initializeForNewUser();
       }
@@ -1279,8 +1249,10 @@ class AuthManager {
   async signInWithGoogle() {
     try {
       const result = await signInWithPopup(auth, googleProvider);
-      const completed = await this._completeGoogleSignIn(result.user);
-      if (completed.success) await recordVerifiedSignup(result.user, getAdditionalUserInfo(result)?.isNewUser, 'google');
+      markSignInConfirmed('google-popup');
+      const completed = this._completeGoogleSignIn(result.user);
+      // The next signed in page sends the event; nothing here waits for it.
+      if (completed.success) holdSignupReceipt(result.user, getAdditionalUserInfo(result)?.isNewUser, 'google');
       return completed;
     } catch (error) {
       console.error('Google sign in error:', error);
@@ -1393,32 +1365,16 @@ class AuthManager {
               }
             }
 
-            // CRITICAL: Prioritize newly selected plan over existing plans (same as Google)
+            // The plan is only known when it was just chosen on the pricing
+            // page (same as Google). Otherwise the page that opens next reads it
+            // from the API; nothing here waits for it.
             const selectedPlan = this.getSelectedPlan();
-            let actualPlan = 'free';
+            let actualPlan = null;
 
             if (selectedPlan && selectedPlan !== 'free') {
               actualPlan = selectedPlan === 'trial' ? 'pending' : selectedPlan;
-              console.log('✅ Using newly selected plan for LinkedIn sign-in:', actualPlan);
             } else {
-              // Fetch plan from API using PlanCache (deduplicated)
-              let kvPlan = null;
-              try {
-                const idToken = getIdTokenSync();
-                if (window.PlanCache && idToken) {
-                  window.PlanCache.invalidate(); // Fresh sign-in, get latest
-                  const result = await window.PlanCache.getPlan(idToken);
-                  kvPlan = result && result.plan ? result : null;
-                } else {
-                  kvPlan = await apiFetchJSON('/api/plan/me');
-                }
-                if (kvPlan?.plan) {
-                  actualPlan = kvPlan.plan;
-                  console.log('✅ Fetched plan from API during LinkedIn sign-in:', actualPlan);
-                }
-              } catch (e) {
-                console.warn('Could not fetch plan from API during LinkedIn sign-in:', e);
-              }
+              try { window.PlanCache?.invalidate?.(); } catch (_) {}
             }
 
             // Extract name from email (LinkedIn doesn't provide displayName in REST response)
@@ -1430,7 +1386,7 @@ class AuthManager {
               uid,
               firstName,
               lastName,
-              plan: actualPlan
+              ...(actualPlan ? { plan: actualPlan } : {})
             };
 
             // Update local database
@@ -1447,8 +1403,9 @@ class AuthManager {
               console.warn('auth state persist failed during LinkedIn sign-in:', e);
             }
 
-            // Initialize free account tracking for new free users
-            if (userData.plan === 'free') {
+            // Initialize free account tracking unless a paid plan was just
+            // chosen (it only acts for an account whose stored plan is free).
+            if (!actualPlan) {
               if (window.freeAccountManager) {
                 window.freeAccountManager.initializeForNewUser();
               }
@@ -1486,7 +1443,9 @@ class AuthManager {
               }
             }
 
-            await recordVerifiedSignup({ uid }, event.data.isNewUser, 'linkedin');
+            markSignInConfirmed('linkedin-popup');
+            // The next signed in page sends the event; nothing here waits for it.
+            holdSignupReceipt({ uid }, event.data.isNewUser, 'linkedin');
             return resolve({ success: true, user: { uid, email } });
           } catch (error) {
             console.error('Error processing LinkedIn auth success:', error);

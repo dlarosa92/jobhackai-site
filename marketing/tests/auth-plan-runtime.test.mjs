@@ -94,12 +94,24 @@ for (const [label, directory] of [['app', '../../js'], ['marketing', '../js']]) 
   });
 
   test(`${label}: invalid cookie plans remain free and unverified users stay unverified`, () => {
-    for (const plan of ['unknown-plan', 'monthly; injected=1', '', null]) {
+    // The marketing copy never signs anyone in, so it has no unknown plan.
+    for (const plan of ['unknown-plan', 'monthly; injected=1', '', ...(label === 'marketing' ? [null] : [])]) {
       const h = cookieHarness(cookieSource);
       h.setAuthCookies(plan, false);
       assert.ok(h.writes.some(value => value.startsWith('jhai_plan=free;')));
       assert.ok(h.writes.some(value => value.startsWith('jhai_auth=0;')));
       assert.ok(h.writes.every(value => !value.includes('injected=1')));
+    }
+  });
+
+  if (label === 'app') test('app: a sign in that did not wait for the plan leaves the plan cookie for the next page to set', () => {
+    for (const plan of [null, undefined]) {
+      for (const verified of [true, false]) {
+        const h = cookieHarness(cookieSource);
+        h.setAuthCookies(plan, verified);
+        assert.ok(h.writes.some(value => value.startsWith(`jhai_auth=${verified ? 1 : 0};`)));
+        assert.ok(h.writes.every(value => !value.startsWith('jhai_plan=')), 'never a guessed plan, never a cleared one');
+      }
     }
   });
 

@@ -1,0 +1,34 @@
+name: Browser module imports
+
+# The site serves js/*.js as written, with no bundler. This checks that every
+# name a module imports from a sibling file is exported there.
+on:
+  push:
+    branches: [main, dev0, develop]
+    paths:
+      - "js/*.js"
+      - "marketing/js/*.js"
+      - "app/scripts/lib/js-module-graph.mjs"
+      - "app/functions/_lib/__tests__/js-module-graph.test.mjs"
+      - ".github/workflows/test-js-modules.yml"
+  pull_request:
+    branches: [main, dev0, develop]
+    paths:
+      - "js/*.js"
+      - "marketing/js/*.js"
+      - "app/scripts/lib/js-module-graph.mjs"
+      - "app/functions/_lib/__tests__/js-module-graph.test.mjs"
+      - ".github/workflows/test-js-modules.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  module-imports:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: node --test app/functions/_lib/__tests__/js-module-graph.test.mjs
