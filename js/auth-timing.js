@@ -21,11 +21,14 @@ export function markSignInConfirmed(path) {
   write({ path, confirmedAt: now(), navigateAt: null, to: null });
 }
 
-// The page already had a session when it loaded. Never replaces the mark of a
-// sign in that is still on its way to navigation.
+// The page already had a session when it loaded. A mark written during this
+// page load stays: a sign in confirmed here (a Google redirect return) is
+// still on its way to navigation, or has already navigated, and a late auth
+// notification must not rewrite it. A mark left by an earlier page load is
+// replaced, also one whose sign in never navigated.
 export function markSessionFound(path) {
   const mark = read();
-  if (mark && mark.navigateAt == null) return;
+  if (mark && typeof mark.confirmedAt === 'number' && mark.confirmedAt >= performance.timeOrigin) return;
   markSignInConfirmed(path);
 }
 
