@@ -213,12 +213,22 @@
       "bytes": 5468
     },
     {
+      "url": "https://jobhackai.io/directory/",
+      "markdown": "https://jobhackai.io/directory/index.md",
+      "path": "/directory/index.md",
+      "title": "Mobile detailing in Greater Cincinnati | JobHackAI Local",
+      "description": "Compare local mobile detailers by package scope, starting prices, and water and power requirements.",
+      "source_sha256": "3bda236212c9c5df974766e0addb05acd797d62be9cd6a2e62f34cd94612379b",
+      "markdown_sha256": "f0fe048d3a47dcf06884ea8aa14678911c8e57618e17131ed2536cef73b17240",
+      "bytes": 12603
+    },
+    {
       "url": "https://jobhackai.io/directory/ev-charger-installation/",
       "markdown": "https://jobhackai.io/directory/ev-charger-installation/index.md",
       "path": "/directory/ev-charger-installation/index.md",
       "title": "Home Level 2 EV charger installation in Greater Cincinnati | JobHackAI Local",
       "description": "Compare local home Level 2 EV charger installers by panel assessment, charger supply, permits, service area and written quote scope.",
-      "source_sha256": "fc270fa2087ae68ca9c232b86180537008411d2bef30263ad9ede2140b0ff37e",
+      "source_sha256": "79e3430d51db2fde4a1687c039624a0a8bea211c6a8519100ffdac81bee31fc6",
       "markdown_sha256": "776558729579389ae47bf0c4844e2dfb2b798aaa1160252affc8d805b0ac49e3",
       "bytes": 26275
     },
@@ -228,9 +238,9 @@
       "path": "/directory/ev-charger-installation/afw-electric.md",
       "title": "AFW Electric LLC | Home Level 2 EV charger installation | JobHackAI Local",
       "description": "Published service and quote details for AFW Electric LLC. Confirm availability, scope and current credentials directly.",
-      "source_sha256": "791a515acf7e812e0c8e2505a6daf7642ad782926b30c81e3f8d59031b90be9a",
-      "markdown_sha256": "683db18316a53baed51ba99722e818efbd5919449c8940d906df56d12d931557",
-      "bytes": 2811
+      "source_sha256": "f7cd8fff2cc99715c440a8ef7640c8594e522f877ac58d6e0a0e67508c3ca51b",
+      "markdown_sha256": "e233f41301ab6f9bf7b19cc56fcf3679f0f543d4accd91d7bb6b315f16a8276c",
+      "bytes": 2518
     },
     {
       "url": "https://jobhackai.io/directory/ev-charger-installation/anyweather-heating-and-air",
@@ -238,9 +248,9 @@
       "path": "/directory/ev-charger-installation/anyweather-heating-and-air.md",
       "title": "AnyWeather Heating & Air | Home Level 2 EV charger installation | JobHackAI Local",
       "description": "Published service and quote details for AnyWeather Heating & Air. Confirm availability, scope and current credentials directly.",
-      "source_sha256": "e29e87892045a3794d63b565345a38c2b1c19e5b08ad55cbb804749ec77c8d3b",
-      "markdown_sha256": "be83b95421b16a094a142906903567543bc1cd110e1ec7d1154d3a657a9573c2",
-      "bytes": 3730
+      "source_sha256": "6446887c71f3b2a71b61e2770c238996d0db0258a82645ec86ce329934e8ae9f",
+      "markdown_sha256": "65e5ad7d558288147a958929c670e730917483bb1fa83b5414d3360261016ee6",
+      "bytes": 3089
     },
     {
       "url": "https://jobhackai.io/directory/ev-charger-installation/apollo-home",
@@ -248,9 +258,9 @@
       "path": "/directory/ev-charger-installation/apollo-home.md",
       "title": "Apollo Home | Home Level 2 EV charger installation | JobHackAI Local",
       "description": "Published service and quote details for Apollo Home. Confirm availability, scope and current credentials directly.",
-      "source_sha256": "a3e5b10f7f43e93a8dd0e6cc088474725dcc096266c3c39bc18922ead52648ec",
-      "markdown_sha256": "8ad17f730620080556416afd716bf9aa9b31e978a801d5db57bca37cdb7753e2",
-      "bytes": 2985
+      "source_sha256": "6ffcf4bc1cafe1cd02c9d1faf19cb866f553639c8e865d282932d402b18d96d9",
+      "markdown_sha256": "dbd446c2290743d91e76602ef4c7db72a9e212bc291af36851a0d5ce6836c910",
+      "bytes": 2694
     },
     {
       "url": "https://jobhackai.io/directory/ev-charger-installation/arlinghaus",
@@ -258,9 +268,9 @@
       "path": "/directory/ev-charger-installation/arlinghaus.md",
       "title": "Arlinghaus | Home Level 2 EV charger installation | JobHackAI Local",
       "description": "Published service and quote details for Arlinghaus. Confirm availability, scope and current credentials directly.",
-      "source_sha256": "b088831c1c6f4bb428fd41293456e5ee9ae186f2592c0ba77ddc5245e870e02f",
-      "markdown_sha256": "fa54e770f3a5122626d8caa90f9a808283b64820a5a8bd4115ad289ae7607284",
-      "bytes": 2948
+      "source_sha256": "d7054332cc974a8e314e3ca9a93c61af4292b1f360458056601f8b5954f423f9",
+      "markdown_sha256": "2f1d8843e81377626f230285570ea31efccf396418d6fed4e40161b87998b395",
+      "bytes": 2659
     },
     {
       "url": "https://jobhackai.io/directory/ev-charger-installation/baker-electric",
@@ -268,9 +278,9 @@
       "path": "/directory/ev-charger-installation/baker-electric.md",
       "title": "Baker Electric LLC | Home Level 2 EV charger installation | JobHackAI Local",
       "description": "Published service and quote details for Baker Electric LLC. Confirm availability, scope and current credentials directly.",
-      "source_sha256": "4c973734ab921d5a95d1b98c89503e2226b4c991c583e8668e24125f8a48db79",
-      "markdown_sha256": "18dc743190ff97cae99383614a468e3b6695dca043ec9123cc4181fa0f034121",
-      "bytes": 2879
+      "source_sha256": "c1189fe5e59c7e54ae1c1c1a0d77aa9bf309cacfeba9b1fff7fc20aa45da0606",
+      "markdown_sha256": "14aee2100135a1cd1362785e2e43eb85b1cf85392d064badbdd003b961538e00",
+      "bytes": 2582
     },
     {
       "url": "https://jobhackai.io/directory/ev-charger-installation/brodbeck-electric",
@@ -278,9 +288,9 @@
       "path": "/directory/ev-charger-installation/brodbeck-electric.md",
       "title": "Brodbeck Electric LLC | Home Level 2 EV charger installation | JobHackAI Local",
       "description": "Published service and quote details for Brodbeck Electric LLC. Confirm availability, scope and current credentials directly.",
-      "source_sha256": "1af6a2a63c5f10d943bd2e220b639801a8c36f4c8e09218c745afd5af2cca482",
-      "markdown_sha256": "af668265bad12783cd4a0872715e3d459e62cc5e4bfdcf44c1eafaed539f0fcb",
-      "bytes": 2813
+      "source_sha256": "be190fabfdd29fc324116b69acb62329e6a13aa6c676cb7becc43d713887ebde",
+      "markdown_sha256": "a5258c54985ac53f4eef577384f60f8cb425246bb2bda681a01a3ee25771b1d6",
+      "bytes": 2510
     },
     {
       "url": "https://jobhackai.io/directory/ev-charger-installation/cdi-electric",
@@ -288,9 +298,9 @@
       "path": "/directory/ev-charger-installation/cdi-electric.md",
       "title": "CDI Electric Inc. | Home Level 2 EV charger installation | JobHackAI Local",
       "description": "Published service and quote details for CDI Electric Inc.. Confirm availability, scope and current credentials directly.",
-      "source_sha256": "7607100895bd51ee8b42dcb77d0a41c50e3775f7ed7ceb814c3b8c0d382b6280",
-      "markdown_sha256": "ae1e741a6db014b7ff536a6bf380be7e5ef6e2868b79ad3a52153567b86bc2c6",
-      "bytes": 2903
+      "source_sha256": "b7d32379cc0a66e98c930102bdde742a42dcd660147b5cefc8992678fe6d6bf9",
+      "markdown_sha256": "950073a951ede801e804d262d805c4e0338a3157ba258ef0c5c3c42b7ec70bca",
+      "bytes": 2610
     },
     {
       "url": "https://jobhackai.io/directory/ev-charger-installation/elite-electrical-solutions",
@@ -298,9 +308,9 @@
       "path": "/directory/ev-charger-installation/elite-electrical-solutions.md",
       "title": "Elite Electrical Solutions LLC | Home Level 2 EV charger installation | JobHackAI Local",
       "description": "Published service and quote details for Elite Electrical Solutions LLC. Confirm availability, scope and current credentials directly.",
-      "source_sha256": "b1719059ade34465f8e3da537434cd6ed4d3752ae92327e5ab78e5e8cd63f5a8",
-      "markdown_sha256": "7c38c44f877badcb48923f06b70b5403d74199eb9e3fcdbba5166ff91521d87c",
-      "bytes": 2983
+      "source_sha256": "b06f1f824bf84d5ba47618516f4deff36ed6ff6f3655b1a9076d30d7fa3d43b4",
+      "markdown_sha256": "43d0236a8e547b48c9417a1307c25f9aec39bd9ee0ce3d8f7ed0336787086d22",
+      "bytes": 2662
     },
     {
       "url": "https://jobhackai.io/directory/ev-charger-installation/gronotte-electric",
@@ -308,9 +318,9 @@
       "path": "/directory/ev-charger-installation/gronotte-electric.md",
       "title": "Gronotte Electric | Home Level 2 EV charger installation | JobHackAI Local",
       "description": "Published service and quote details for Gronotte Electric. Confirm availability, scope and current credentials directly.",
-      "source_sha256": "a4682f2c3cdadc3d5fc9231d56d00a7fea8b99964868344842725f417dfb4aa2",
-      "markdown_sha256": "535a2c23763f6a6feac47865f308a2dd11534369080cf99491976f0e64e6cf6c",
-      "bytes": 3020
+      "source_sha256": "a36a0d4e48dd0f6e6def97a8f189b63825ca945c146a5e775c58ce7e7afc0b84",
+      "markdown_sha256": "7dc4f1d49609ef4224a6324c515a86d0958f0d582a264a7183a98e6ba9adac78",
+      "bytes": 2717
     },
     {
       "url": "https://jobhackai.io/directory/ev-charger-installation/ground-zero-electric",
@@ -318,9 +328,9 @@
       "path": "/directory/ev-charger-installation/ground-zero-electric.md",
       "title": "Ground Zero Electric | Home Level 2 EV charger installation | JobHackAI Local",
       "description": "Published service and quote details for Ground Zero Electric. Confirm availability, scope and current credentials directly.",
-      "source_sha256": "07019f00240c955c4db3b7d7048049d6d51c798a1125b4b2abe1d30848b448f8",
-      "markdown_sha256": "4c4b6fbc4d42b20736d94ea917c3bbdc28d2f9a574943435d3a477e38cdf1b95",
-      "bytes": 3046
+      "source_sha256": "5fbc0d2a8da352f64ef020dc3322b9b1abe2fa32ef350d86afa2862d7337fb56",
+      "markdown_sha256": "79a3ffde688b91026fa7383a13ac33e46f67426942658a290d35e456a0f0d4fe",
+      "bytes": 2737
     },
     {
       "url": "https://jobhackai.io/directory/ev-charger-installation/jolly",
@@ -328,9 +338,9 @@
       "path": "/directory/ev-charger-installation/jolly.md",
       "title": "Jolly | Home Level 2 EV charger installation | JobHackAI Local",
       "description": "Published service and quote details for Jolly. Confirm availability, scope and current credentials directly.",
-      "source_sha256": "a23d6a1ee5601c13b419f4349b810782777020ad8a9f1a8664640ec2fe1f3657",
-      "markdown_sha256": "a874a2c346e1045db4a2076e5760a5938751e0decfb62c0687da158a70d46ce9",
-      "bytes": 3552
+      "source_sha256": "cd2eda93f5ca2304944c277548db4294fe42e739cb7ced28ece9dcbc3be72ff2",
+      "markdown_sha256": "f88f97378f671bd16983cec9f35d3bac1d377d1bd723a7da3606dd94e55c94eb",
+      "bytes": 2995
     },
     {
       "url": "https://jobhackai.io/directory/ev-charger-installation/lcs-electric",
@@ -338,9 +348,9 @@
       "path": "/directory/ev-charger-installation/lcs-electric.md",
       "title": "LCS Electric & Home Improvement Services | Home Level 2 EV charger installation | JobHackAI Local",
       "description": "Published service and quote details for LCS Electric & Home Improvement Services. Confirm availability, scope and current credentials directly.",
-      "source_sha256": "16cc024d3c4563d06a6a89443d1faf275dbc3709431bc9c999f9320eceef904e",
-      "markdown_sha256": "a4742cf0c33fa25c02429a50c0c8dba6ec74a41bacfff0321d618d6d054f9578",
-      "bytes": 2906
+      "source_sha256": "a0dbd41632632cbc678a4f2cf6d4605fa051d82ce0526a24f44f44a15efb612b",
+      "markdown_sha256": "cdaf858bb4551b63ee8a8185ac7b599fc3466e38463917e09440ce80f97bf392",
+      "bytes": 2613
     },
     {
       "url": "https://jobhackai.io/directory/ev-charger-installation/leitner-electric",
@@ -348,9 +358,9 @@
       "path": "/directory/ev-charger-installation/leitner-electric.md",
       "title": "Leitner Electric Co. | Home Level 2 EV charger installation | JobHackAI Local",
       "description": "Published service and quote details for Leitner Electric Co.. Confirm availability, scope and current credentials directly.",
-      "source_sha256": "ee756652e7b474d49e45ec11c69d45905d24a22c87bc953f01f5a550cde18076",
-      "markdown_sha256": "1a180c758a160b0a70de2c3556e181c55e3217cb10d30912f07985f49cfa017e",
-      "bytes": 3308
+      "source_sha256": "6331bc55aaad2b29eb8ed4fe57a4a3c220f0fa35c5c4b1b9ec7f74363468ab31",
+      "markdown_sha256": "4ccae8903e3ce2a38678ab6d144cdb84959759350730d3f2f28f7f0de2eafc6f",
+      "bytes": 2857
     },
     {
       "url": "https://jobhackai.io/directory/ev-charger-installation/mm-custom-wiring",
@@ -358,9 +368,9 @@
       "path": "/directory/ev-charger-installation/mm-custom-wiring.md",
       "title": "MM Custom Wiring | Home Level 2 EV charger installation | JobHackAI Local",
       "description": "Published service and quote details for MM Custom Wiring. Confirm availability, scope and current credentials directly.",
-      "source_sha256": "982f1e9b89f62ff62e212e4feee153a04319cf7aafbc7cb21f98ba5549aaffe4",
-      "markdown_sha256": "20e3099c90098ac793f1bfaeff881098ec9faba3163f21c269882fc2adf415fe",
-      "bytes": 2817
+      "source_sha256": "7d6a9d8cec9e95f4571eb0cb3536e9dba87a7bb2c4ab02742648f043026cd8c2",
+      "markdown_sha256": "eb4bc7dfcd855302315cf888fb1518e17fcd2b5def029a834d92e579602db0f3",
+      "bytes": 2516
     },
     {
       "url": "https://jobhackai.io/directory/ev-charger-installation/mr-electric-hamilton",
@@ -368,9 +378,9 @@
       "path": "/directory/ev-charger-installation/mr-electric-hamilton.md",
       "title": "Mr. Electric — Hamilton | Home Level 2 EV charger installation | JobHackAI Local",
       "description": "Published service and quote details for Mr. Electric — Hamilton. Confirm availability, scope and current credentials directly.",
-      "source_sha256": "bb1629e599fec18b6d1869cb9e081c0beb49e046a788eea424a9aa0d49d333c2",
-      "markdown_sha256": "a7241b09ff4f5249f026aec4c2fd8021263016fc57946fac60f142bb8fd21b7e",
-      "bytes": 2940
+      "source_sha256": "7e5fd4df42a4df2077c69d226378539c87b9e5bee81ff2ce035066cafb728275",
+      "markdown_sha256": "3387b2ddf305249a600aaf62cbbeb269e2ee68fd2e705c8dcc447d380107f94a",
+      "bytes": 2631
     },
     {
       "url": "https://jobhackai.io/directory/ev-charger-installation/nabi-electric",
@@ -378,9 +388,9 @@
       "path": "/directory/ev-charger-installation/nabi-electric.md",
       "title": "Nabi Electric | Home Level 2 EV charger installation | JobHackAI Local",
       "description": "Published service and quote details for Nabi Electric. Confirm availability, scope and current credentials directly.",
-      "source_sha256": "44814ce0b296a04dff04aa5eeab0fc25c607c7e7bc020028931deb560319618b",
-      "markdown_sha256": "e5dec5a0a338d6dd8288cce0bf58e47932312e33fa62f143d5de9571055e9de8",
-      "bytes": 3127
+      "source_sha256": "9dff7ed42fd4f5f31aeb16e8eab79b03c148253e9adc8359e8f782f400cf3b91",
+      "markdown_sha256": "e89a066c2e950f93ce62c1fe39af99e42bf0519ae792e2f0feb95e07a7726162",
+      "bytes": 2832
     },
     {
       "url": "https://jobhackai.io/directory/ev-charger-installation/pulsar-electrical-services",
@@ -388,9 +398,9 @@
       "path": "/directory/ev-charger-installation/pulsar-electrical-services.md",
       "title": "Pulsar Electrical Services | Home Level 2 EV charger installation | JobHackAI Local",
       "description": "Published service and quote details for Pulsar Electrical Services. Confirm availability, scope and current credentials directly.",
-      "source_sha256": "8b145d5801ed7ad330e7e89d21cf39d79d2cd13b250494c406482f650f2aadfc",
-      "markdown_sha256": "545f01e6c1a654dad06961d41a009168809baa76841820bc61a6f2408b8e84c0",
-      "bytes": 3331
+      "source_sha256": "8a911019ed139c143ec7cbde53332fb303ebbe08f711122fdc054232ac234f03",
+      "markdown_sha256": "08672c97e70c399d3a038ea382493eaab57a8aa88853a02858062a71dad221a2",
+      "bytes": 2850
     },
     {
       "url": "https://jobhackai.io/directory/ev-charger-installation/qei-electrical",
@@ -398,9 +408,9 @@
       "path": "/directory/ev-charger-installation/qei-electrical.md",
       "title": "QEI Electrical Service LLC | Home Level 2 EV charger installation | JobHackAI Local",
       "description": "Published service and quote details for QEI Electrical Service LLC. Confirm availability, scope and current credentials directly.",
-      "source_sha256": "737081483c9c9584ff4509a3c7d4dfd1b499457dd2216c78a9b6daaf7d013f34",
-      "markdown_sha256": "988c095f3646f6f99f92a15b64f1d6e175373e70ed694f1dd6900489d4094b2c",
-      "bytes": 2889
+      "source_sha256": "4599441cf13744552cf3d54910560408afcc4278dee5087bf822e49935e12005",
+      "markdown_sha256": "20cf7520aeba52f543ef00a5a9e5955ad8419a6ffd4bada8eb547249f0adebb9",
+      "bytes": 2592
     },
     {
       "url": "https://jobhackai.io/directory/ev-charger-installation/risen-electric",
@@ -408,9 +418,9 @@
       "path": "/directory/ev-charger-installation/risen-electric.md",
       "title": "Risen Electric | Home Level 2 EV charger installation | JobHackAI Local",
       "description": "Published service and quote details for Risen Electric. Confirm availability, scope and current credentials directly.",
-      "source_sha256": "6b9fc9977141fd95636715fe43f2375241ab137f02c792ae4e0f37b3a3da6015",
-      "markdown_sha256": "dedd7bcb013cb788df4ac627aeb76b53a7900245d0589b80bb42d4960bc71a6b",
-      "bytes": 3024
+      "source_sha256": "25c840a3d3c18d560ea17012315df53a01447dc553052b2ae24608f916681fee",
+      "markdown_sha256": "6fcf127dee13607b746a4ca60cf5ae76f5bdb1badf446c83c8ee7577e6de780b",
+      "bytes": 2727
     },
     {
       "url": "https://jobhackai.io/directory/ev-charger-installation/thomas-and-galbraith",
@@ -418,9 +428,9 @@
       "path": "/directory/ev-charger-installation/thomas-and-galbraith.md",
       "title": "Thomas & Galbraith | Home Level 2 EV charger installation | JobHackAI Local",
       "description": "Published service and quote details for Thomas & Galbraith. Confirm availability, scope and current credentials directly.",
-      "source_sha256": "a35501570279028cb8773a08a08fb03ef9890c743ff7e6dcec26be4bbe8a3843",
-      "markdown_sha256": "b891f6d1f6e3f8bc417928f15cb60e2f84db6aaf04baa0fe2a13b99408a12d69",
-      "bytes": 2836
+      "source_sha256": "da9924cfc62a4107b2dfcbede9209a2fd79bb9fa27a4c23b03b6f8b154eeeede",
+      "markdown_sha256": "509237c4cf2ac280f097145e8b0d78fec718e3aa90ec1fd54b420398b32b27d9",
+      "bytes": 2527
     },
     {
       "url": "https://jobhackai.io/directory/ev-charger-installation/velasco-electric",
@@ -428,9 +438,9 @@
       "path": "/directory/ev-charger-installation/velasco-electric.md",
       "title": "Velasco Electric | Home Level 2 EV charger installation | JobHackAI Local",
       "description": "Published service and quote details for Velasco Electric. Confirm availability, scope and current credentials directly.",
-      "source_sha256": "e31cb7340600dc9cba257ed176b955f50f1d4b74a802d88a7673cecfb7368d9c",
-      "markdown_sha256": "4ec73eaecdc85ec085c15419e563a71adae98d5df7ab8c5542b93e4ffb26fcbc",
-      "bytes": 3018
+      "source_sha256": "58d2f9e72d14e7594904e6596260a3795dc8500f4593631a83dc8fdd239d3e4f",
+      "markdown_sha256": "714cfeda6f64629d02c046cd9b2c93159bba24639f09cfb3b352186a99051259",
+      "bytes": 2717
     },
     {
       "url": "https://jobhackai.io/directory/ev-charger-installation/veneman-electric",
@@ -438,9 +448,19 @@
       "path": "/directory/ev-charger-installation/veneman-electric.md",
       "title": "Veneman Electric | Home Level 2 EV charger installation | JobHackAI Local",
       "description": "Published service and quote details for Veneman Electric. Confirm availability, scope and current credentials directly.",
-      "source_sha256": "fe1e1fd4f7d6adf84a5ba1669df449e8a1d99ad7e38fd36f91f190faed83f2b9",
-      "markdown_sha256": "6fde6eb19807b5bc9a7f0cf5489803a33125de4f070e17abc78f8cdff938d28e",
-      "bytes": 2871
+      "source_sha256": "84b37c83c108408bade438aae303af66129995888307802350476d38f0c93434",
+      "markdown_sha256": "83b3e763c374bfb46bb4b698a3cc20b2c9d8a9d6f53d8c6a6f4e216ba2b9eb87",
+      "bytes": 2570
+    },
+    {
+      "url": "https://jobhackai.io/directory/get-listed",
+      "markdown": "https://jobhackai.io/directory/get-listed.md",
+      "path": "/directory/get-listed.md",
+      "title": "Get listed | JobHackAI Local",
+      "description": "Suggest a local business for private editorial review.",
+      "source_sha256": "51c35107ee82edf6a00f458c38c0f1740dc4c4a99cedc4ac5473ab3a36b7216e",
+      "markdown_sha256": "9fd523fae366cd804ad3e73563e538d25825f25a3d94f838945cfa484c3e1796",
+      "bytes": 838
     },
     {
       "url": "https://jobhackai.io/directory/junk-removal/",
@@ -448,7 +468,7 @@
       "path": "/directory/junk-removal/index.md",
       "title": "Junk removal in Greater Cincinnati | JobHackAI Local",
       "description": "Compare local junk removal by accepted items, loading, service area and quote method. Check municipal pickup before paying for a haul.",
-      "source_sha256": "0803ce48adb1730ee44fd5d48d9c4c671873416f4396bc8a0f150810adb2b213",
+      "source_sha256": "b18a3af9d784297d1157cb343f9fb481775694ae5d9277095ab6e8e9a6a88ab3",
       "markdown_sha256": "386b83eb6e36e65d8bab22f1b1ad44d1851675a7defb4ab153b7a511641f8332",
       "bytes": 19111
     },
@@ -458,9 +478,9 @@
       "path": "/directory/junk-removal/1-800-got-junk.md",
       "title": "1-800-GOT-JUNK? Cincinnati / Northern Kentucky | Junk removal | JobHackAI Local",
       "description": "Published service and quote details for 1-800-GOT-JUNK? Cincinnati / Northern Kentucky. Confirm availability, scope and current credentials directly.",
-      "source_sha256": "d3411dcaf9793d34a8c490fdda2d5f0ea0c1d2e376c7c3c6d773334c2c67bcf2",
-      "markdown_sha256": "df6834203773133722992bb005d713c872ed5b37e02bb317b3d6a9d6d85c3e06",
-      "bytes": 2581
+      "source_sha256": "da0bc8ca5294a2d48b0a616b59d63463dee6f7da54ac28d2c34e77253269ea2d",
+      "markdown_sha256": "056b6c57cabf3ccf1e094691d568bda8aaaa68f1e5969db36d13f211608a1d6d",
+      "bytes": 2306
     },
     {
       "url": "https://jobhackai.io/directory/junk-removal/ak-site-services",
@@ -468,9 +488,9 @@
       "path": "/directory/junk-removal/ak-site-services.md",
       "title": "AK Site Services | Junk removal | JobHackAI Local",
       "description": "Published service and quote details for AK Site Services. Confirm availability, scope and current credentials directly.",
-      "source_sha256": "9a6824efee7a5386f6b41fdeefdbf44551e3ccdb263dd43bfd1c39f860d6cfd4",
-      "markdown_sha256": "60ad79412ec7f2b996e738c9e360255ddf70c6edd8ca57ec6ac1cbb9b01ebb98",
-      "bytes": 2412
+      "source_sha256": "bcbe00ec806288260e5443c9d1a6e2f76456966ef7fdb20a3273a8292c0d276a",
+      "markdown_sha256": "717e6d48eefc462a6192dd2eb62367ab302112e1e685385155a5aa5567095a05",
+      "bytes": 2133
     },
     {
       "url": "https://jobhackai.io/directory/junk-removal/all-in-1-junk-removal",
@@ -478,9 +498,9 @@
       "path": "/directory/junk-removal/all-in-1-junk-removal.md",
       "title": "All-In-1 Junk Removal and Demo | Junk removal | JobHackAI Local",
       "description": "Published service and quote details for All-In-1 Junk Removal and Demo. Confirm availability, scope and current credentials directly.",
-      "source_sha256": "64a753c73015f11b4944676a442b86269d329b4698165583a2dba976bd3a4783",
-      "markdown_sha256": "569a2742d79dd0370dd2d6fb8fe78769eecf4db0406d9d66ea60b76855a4e751",
-      "bytes": 2436
+      "source_sha256": "d590bcd8bcf850a3fd1484548a40e3186b007c40e45ae04891f83beaf5ff849b",
+      "markdown_sha256": "436aec6d63f9726e8949a5acf3e0bdc2c829eddd14034bb2e1d861c2989faa01",
+      "bytes": 2147
     },
     {
       "url": "https://jobhackai.io/directory/junk-removal/beckett-services",
@@ -488,9 +508,9 @@
       "path": "/directory/junk-removal/beckett-services.md",
       "title": "Beckett Services | Junk removal | JobHackAI Local",
       "description": "Published service and quote details for Beckett Services. Confirm availability, scope and current credentials directly.",
-      "source_sha256": "8231896120c5b291eb01a7cb38d4c797a46b08fdaae434daa6bb278d6b2f58d0",
-      "markdown_sha256": "aa57ee41d65e37961a8edc122d1b6bee918442b37adf52734d22bcd2ef8d6091",
-      "bytes": 2305
+      "source_sha256": "732fcb7f1ad98afc470d02aab96df415e514d74705707293dea5ae190bf1c079",
+      "markdown_sha256": "6cee019201f95620ad8aad8ff814fd5f8f32ba80ab31c0d4777a581adbafde43",
+      "bytes": 2026
     },
     {
       "url": "https://jobhackai.io/directory/junk-removal/blue-koi-hauling",
@@ -498,9 +518,9 @@
       "path": "/directory/junk-removal/blue-koi-hauling.md",
       "title": "Blue Koi Hauling and Junk Removal | Junk removal | JobHackAI Local",
       "description": "Published service and quote details for Blue Koi Hauling and Junk Removal. Confirm availability, scope and current credentials directly.",
-      "source_sha256": "5ea05760909e151e42764d638ef780f4d050d98a16c6d84d356726f658d1b106",
-      "markdown_sha256": "dce696671afced90177ba4dc259284e6a04645efee6e1b2557e827c4f63e5c82",
-      "bytes": 2377
+      "source_sha256": "20bc409a2fcfdfab13c4f7099a9dd2f52502e2eddeb7749993c8d7d1667e1c98",
+      "markdown_sha256": "6470bc9b6c0da36c03b649d4833f2c1712ce1353753c2ac2cb932138dbcde77d",
+      "bytes": 2098
     },
     {
       "url": "https://jobhackai.io/directory/junk-removal/bright-hauling-junk-removal",
@@ -508,9 +528,9 @@
       "path": "/directory/junk-removal/bright-hauling-junk-removal.md",
       "title": "Bright Hauling and Junk Removal | Junk removal | JobHackAI Local",
       "description": "Published service and quote details for Bright Hauling and Junk Removal. Confirm availability, scope and current credentials directly.",
-      "source_sha256": "8ccf805b434883f79aa7e738114b214feb54daa4e2763a4be68d2c32023624e7",
-      "markdown_sha256": "7806ec89a556624059c57d551f2739896c7ee144148a537070958682b74ee937",
-      "bytes": 2397
+      "source_sha256": "b9fedeed04a6204da8df13bd0650ea10235f249c03a8099ac72187ca60d152f2",
+      "markdown_sha256": "bf101b17868ee6f9c10568c829cec6b642b46a066a35b4c3175dbe2895b20a1d",
+      "bytes": 2096
     },
     {
       "url": "https://jobhackai.io/directory/junk-removal/cincy-junk-busters",
@@ -518,9 +538,9 @@
       "path": "/directory/junk-removal/cincy-junk-busters.md",
       "title": "Cincy Junk Busters | Junk removal | JobHackAI Local",
       "description": "Published service and quote details for Cincy Junk Busters. Confirm availability, scope and current credentials directly.",
-      "source_sha256": "d31f0e0e016489bc4b0986c105b6213dab1d938846a5b8f9f7180de45ddd696a",
-      "markdown_sha256": "de8f535845bd63a9ba845db10ce9d2001bc682542500c5fd7aaffc439f6ab48e",
-      "bytes": 2444
+      "source_sha256": "c8dc71468e21855356dc27261d8ffc35f493781eb9d519bf9ef8d690aefa2b9e",
+      "markdown_sha256": "6ea1aec83ad3650634ac662ed96b8d2f9e3e5e93096b1dd97ecff47f0cd2cec5",
+      "bytes": 2161
     },
     {
       "url": "https://jobhackai.io/directory/junk-removal/clutter-box-junk-removal",
@@ -528,9 +548,9 @@
       "path": "/directory/junk-removal/clutter-box-junk-removal.md",
       "title": "Clutter Box Junk Removal | Junk removal | JobHackAI Local",
       "description": "Published service and quote details for Clutter Box Junk Removal. Confirm availability, scope and current credentials directly.",
-      "source_sha256": "5c8994c893a06206e4671e2494992e9f75c0b0cf302012701bf3fd048c19f925",
-      "markdown_sha256": "cea48cf7dad04bada652d3147ec893bbcbd51ea7ccd29b8751419a89399e1c4b",
-      "bytes": 2403
+      "source_sha256": "a6fe59c05db854dae176495c69c4e976aef57b9660f86221f484ad8c0e2af407",
+      "markdown_sha256": "117101c9422998668f9758d6e1f15c2418c883c2e8dae4917146073eea033e02",
+      "bytes": 2108
     },
     {
       "url": "https://jobhackai.io/directory/junk-removal/college-hunks-florence",
@@ -538,9 +558,9 @@
       "path": "/directory/junk-removal/college-hunks-florence.md",
       "title": "College HUNKS Hauling Junk & Moving — Florence | Junk removal | JobHackAI Local",
       "description": "Published service and quote details for College HUNKS Hauling Junk & Moving — Florence. Confirm availability, scope and current credentials directly.",
-      "source_sha256": "84d80c4cbdf2ee7af5c3147a92a342f67c7145613f92e7702638874336cac9ed",
-      "markdown_sha256": "6999daaa66f7457dc83ccb320c35953c1882551e16569de81a30b2f400dc2de4",
-      "bytes": 2448
+      "source_sha256": "590a803bf676077bd3060d5aa2895de989b28e5c68e53b85e14e54442b393c53",
+      "markdown_sha256": "f1d22f69e037befb9d00b2a50812d08a55701a8aa4a25cc00a241ca0caf82997",
+      "bytes": 2157
     },
     {
       "url": "https://jobhackai.io/directory/junk-removal/evict-my-junk",
@@ -548,9 +568,9 @@
       "path": "/directory/junk-removal/evict-my-junk.md",
       "title": "Evict My Junk | Junk removal | JobHackAI Local",
       "description": "Published service and quote details for Evict My Junk. Confirm availability, scope and current credentials directly.",
-      "source_sha256": "bcd35c84bc431f7e687456e006458b40cda26bf2fd013a994c9dfebecd2a8c9a",
-      "markdown_sha256": "ac507680b6af1e340c6d0cda33ea240269a13e15814d86cda97aa4cb59f90c6c",
-      "bytes": 2385
+      "source_sha256": "d060bf60d705731757f3a79e37936d50ecb7582c64c8bb37e19c2c1f12d468f6",
+      "markdown_sha256": "754a8d6d159d2049ce0eb04c2fbb46a34de5fe3bd7d43f0dbf4ce53b5d1a4dde",
+      "bytes": 2112
     },
     {
       "url": "https://jobhackai.io/directory/junk-removal/goodfellas-junk-removal",
@@ -558,9 +578,9 @@
       "path": "/directory/junk-removal/goodfellas-junk-removal.md",
       "title": "GoodFellas Junk Removal | Junk removal | JobHackAI Local",
       "description": "Published service and quote details for GoodFellas Junk Removal. Confirm availability, scope and current credentials directly.",
-      "source_sha256": "91f1c01e1640d34f1fafd1581d069a7a9b4c80304d492fc1759de241c898c303",
-      "markdown_sha256": "4f2361e973fd6f0f8847d6cbec534a1fc5beeeef89d6960f4a341fdb4c151be8",
-      "bytes": 2466
+      "source_sha256": "fee7c83f8e42da532c04bae85987dba9e35da86a7e48f884348071f563931a00",
+      "markdown_sha256": "f8a285af554a51473f46e24680039cb95800ca4fc80f5d1af4664be33a5269fe",
+      "bytes": 2173
     },
     {
       "url": "https://jobhackai.io/directory/junk-removal/haulaway-pro",
@@ -568,9 +588,9 @@
       "path": "/directory/junk-removal/haulaway-pro.md",
       "title": "HaulAway Pro | Junk removal | JobHackAI Local",
       "description": "Published service and quote details for HaulAway Pro. Confirm availability, scope and current credentials directly.",
-      "source_sha256": "fc9ccf24725a310bab574df430c08e5d7ecade232a1b4fbb26d8df14f769333e",
-      "markdown_sha256": "7b08888d7bbffb0ea31cd64b676dc0918f74470b6f910ed595956cb38584b3f8",
-      "bytes": 2260
+      "source_sha256": "74ec33b23af4aa6e04c9cb2ebf0dc9dc4734c403d38c4074cb3ccb02f9661973",
+      "markdown_sha256": "10d57c0fd7b6f1c9f6f4fe00306925c68a58521a4e65bdc06ca4d376ad50e1d4",
+      "bytes": 1989
     },
     {
       "url": "https://jobhackai.io/directory/junk-removal/junk-junkies-llc",
@@ -578,9 +598,9 @@
       "path": "/directory/junk-removal/junk-junkies-llc.md",
       "title": "Junk Junkies LLC | Junk removal | JobHackAI Local",
       "description": "Published service and quote details for Junk Junkies LLC. Confirm availability, scope and current credentials directly.",
-      "source_sha256": "fe5ee124f4e4aee902d291fa9677cbc20a17eb8df70e42f47ff1d3f7fe703d0b",
-      "markdown_sha256": "9b1e7db900928b2783430e4233ee7e25a92a13876e0c56ed25a01aa412d8a5cf",
-      "bytes": 2292
+      "source_sha256": "7aacc048c2310d8c01f67ac67e048e5bc059886865c10452cfb0e22907667217",
+      "markdown_sha256": "9a1771c89456077cd4df0e4b1af387f7a33858564f62feb54badde50ebf790da",
+      "bytes": 2013
     },
     {
       "url": "https://jobhackai.io/directory/junk-removal/junk-king-cincinnati",
@@ -588,9 +608,9 @@
       "path": "/directory/junk-removal/junk-king-cincinnati.md",
       "title": "Junk King Cincinnati | Junk removal | JobHackAI Local",
       "description": "Published service and quote details for Junk King Cincinnati. Confirm availability, scope and current credentials directly.",
-      "source_sha256": "43f5bc879b56eb833084bb0996725919787ebc32cdc2a098a391314897048065",
-      "markdown_sha256": "12f346e5e0bec25dc379155b6e30046b7aa52a4089195397142ae4cb49a5385e",
-      "bytes": 2358
+      "source_sha256": "aa373df3d14ece844315a5a2f938ca18f3e7cd93e94243b1304acdde1c007d50",
+      "markdown_sha256": "371d4dffd9be2518c9f31e65a1c590e4880ac16dfa4b0ee55e1fb7ff63fe6513",
+      "bytes": 2071
     },
     {
       "url": "https://jobhackai.io/directory/junk-removal/junk-king-northern-kentucky",
@@ -598,9 +618,9 @@
       "path": "/directory/junk-removal/junk-king-northern-kentucky.md",
       "title": "Junk King Northern Kentucky | Junk removal | JobHackAI Local",
       "description": "Published service and quote details for Junk King Northern Kentucky. Confirm availability, scope and current credentials directly.",
-      "source_sha256": "ffabae2d7ca716a7406750c844c347464b981078bf4a1fd7b1adb1f458acf5b3",
-      "markdown_sha256": "9f15324e03660052131b1535ef7d8fd40db2e783096070dbbd0ca04cabbbc914",
-      "bytes": 2511
+      "source_sha256": "3fe6f655f895310dbb62e31489f587abf4ca166782c003b1c5debe033f241a6c",
+      "markdown_sha256": "d2cd874af298fa55abe015086c8f9b709c0203384ec2c0f00ae221f3ad55a6a6",
+      "bytes": 2210
     },
     {
       "url": "https://jobhackai.io/directory/junk-removal/junk-removal-guys",
@@ -608,9 +628,9 @@
       "path": "/directory/junk-removal/junk-removal-guys.md",
       "title": "Junk Removal Guys | Junk removal | JobHackAI Local",
       "description": "Published service and quote details for Junk Removal Guys. Confirm availability, scope and current credentials directly.",
-      "source_sha256": "abc9a4c961b0df7aa5dde0e0ae5a0674c375d4f08b58a5aceba161aa7b784bd1",
-      "markdown_sha256": "2c965bb540bb4124ccb4b04c04fc2acb209c40d883beac681cb12b2e8be3a4b9",
-      "bytes": 2355
+      "source_sha256": "57a11079630cb99973815ec431760ecb6f091113ebb08d796a6c7fe613d775eb",
+      "markdown_sha256": "bd094978165a8e543c2a8c13d694ee5b7f823b8e1b59ac4ab5dc180f4cf655be",
+      "bytes": 2074
     },
     {
       "url": "https://jobhackai.io/directory/junk-removal/larrys-junk-removal",
@@ -618,9 +638,9 @@
       "path": "/directory/junk-removal/larrys-junk-removal.md",
       "title": "Larry’s Junk Removal | Junk removal | JobHackAI Local",
       "description": "Published service and quote details for Larry’s Junk Removal. Confirm availability, scope and current credentials directly.",
-      "source_sha256": "c9411e3596bdb03808cadf90c1d0cd9af0274cfa3a8f85d28e9cbf4209bd5a6b",
-      "markdown_sha256": "ea5e5d585980210fe079afb8edf4fcdb8e96dbbb4163a7c39409ae5486874e52",
-      "bytes": 2464
+      "source_sha256": "a7d61db9129bd7d979b478c02bddc0b0d3dabff14ffdf14aa2810d2d70a309e5",
+      "markdown_sha256": "139a257dea7587e30b7bae8042dec30b92d4c432e317af7f7e3661769c0a3e6e",
+      "bytes": 2179
     },
     {
       "url": "https://jobhackai.io/directory/junk-removal/latham-junk-removal",
@@ -628,9 +648,9 @@
       "path": "/directory/junk-removal/latham-junk-removal.md",
       "title": "Latham Junk Removal | Junk removal | JobHackAI Local",
       "description": "Published service and quote details for Latham Junk Removal. Confirm availability, scope and current credentials directly.",
-      "source_sha256": "65eca8c03a4a7ee9af48d2b6520f55524c4c313cbcb8a22e559fb1d553799d38",
-      "markdown_sha256": "1cb854f634a0eba8cd277efe2e47da98a75412dec88eac7ff7647711367b391a",
-      "bytes": 2418
+      "source_sha256": "508d07fa56e76d26d5cb31dafbbf3e77ae79307a3d52e553fb3498ecce104348",
+      "markdown_sha256": "8d41dfebdacea9cedcf8db49fe83d28c9e6e4f9f31044bf099218e70ef5d1f8f",
+      "bytes": 2133
     },
     {
       "url": "https://jobhackai.io/directory/junk-removal/nky-junk-dads",
@@ -638,9 +658,9 @@
       "path": "/directory/junk-removal/nky-junk-dads.md",
       "title": "NKY Junk Dads | Junk removal | JobHackAI Local",
       "description": "Published service and quote details for NKY Junk Dads. Confirm availability, scope and current credentials directly.",
-      "source_sha256": "15af9f7a22a4f5c325a32ddda4ee7e9f9713f7121c3a1e109afece6b9218d0f8",
-      "markdown_sha256": "1e8b3324feae0baad50fdd752701654e7d55a30a3c1df89fffbe1b41621f4b40",
-      "bytes": 2324
+      "source_sha256": "d43c571bba5b9fb03cec5c253997777ec5f262883c6c2a9369cb58035faf5fc7",
+      "markdown_sha256": "920e7cdd1c4c60e192a4f5d41de9e7f81f6bfad8a3c7ae9f579d6ae7227c1fb8",
+      "bytes": 2051
     },
     {
       "url": "https://jobhackai.io/directory/junk-removal/royal-flush-enterprises",
@@ -648,9 +668,9 @@
       "path": "/directory/junk-removal/royal-flush-enterprises.md",
       "title": "Royal Flush Enterprises | Junk removal | JobHackAI Local",
       "description": "Published service and quote details for Royal Flush Enterprises. Confirm availability, scope and current credentials directly.",
-      "source_sha256": "66db2e36111a1be192d98346f6b6286231e55a2f11a5c83b955cda0355bf1b3d",
-      "markdown_sha256": "4927433ad6c13785ecd161619fff8900fc26366487eb68543c921733352de762",
-      "bytes": 2447
+      "source_sha256": "9d78aec542b8e203ff069510e212f4c9d9fe8ed1fd2cf89762bce35ebc80baf4",
+      "markdown_sha256": "1b3c58aab30502e1b5f7fd3d21d2781369940a5d273412224b2e64bfee5d74c0",
+      "bytes": 2154
     },
     {
       "url": "https://jobhackai.io/directory/junk-removal/rumpke-haul-it-away",
@@ -658,9 +678,9 @@
       "path": "/directory/junk-removal/rumpke-haul-it-away.md",
       "title": "Rumpke Haul-it-Away | Junk removal | JobHackAI Local",
       "description": "Published service and quote details for Rumpke Haul-it-Away. Confirm availability, scope and current credentials directly.",
-      "source_sha256": "f4ecc4c70866fec7cb230533ed0ef2f306110ed1d49185f7a9c095fe7d4d4da9",
-      "markdown_sha256": "31018d229f1bf191c4bcdcf3ca36e6de8a4a5c9db8a6cfffb96bbab459b80bd0",
-      "bytes": 2481
+      "source_sha256": "2114a776f554b9e1bf713cb91c025691baaa5b86df3574223be98612f128eaf4",
+      "markdown_sha256": "781a3016fcdd0bbb47b803fe1c87141fd9b53faa7bcd3f38a97f16295d60523c",
+      "bytes": 2196
     },
     {
       "url": "https://jobhackai.io/directory/junk-removal/sen-hauling-junk-removal",
@@ -668,9 +688,9 @@
       "path": "/directory/junk-removal/sen-hauling-junk-removal.md",
       "title": "SEN Hauling & Junk Removal | Junk removal | JobHackAI Local",
       "description": "Published service and quote details for SEN Hauling & Junk Removal. Confirm availability, scope and current credentials directly.",
-      "source_sha256": "7abb334c186049e118dad1f79a2c95a861e709221c8f1564fb0010e2a20bfb77",
-      "markdown_sha256": "68b84e0cd83179b113eab0a520cc93ced7e411d1659ad2693e623f9c7b868743",
-      "bytes": 2409
+      "source_sha256": "23e4c56c6d139ca67665ce6e0972578c5688bd3bb769d5d8170cb4fea4945bab",
+      "markdown_sha256": "9cdc567990b6ef320e199a4b5d0e55014a1285e467ce678288412a695be281a9",
+      "bytes": 2114
     },
     {
       "url": "https://jobhackai.io/directory/junk-removal/swat-junk-removal",
@@ -678,9 +698,279 @@
       "path": "/directory/junk-removal/swat-junk-removal.md",
       "title": "S.W.A.T. Junk Removal | Junk removal | JobHackAI Local",
       "description": "Published service and quote details for S.W.A.T. Junk Removal. Confirm availability, scope and current credentials directly.",
-      "source_sha256": "25c104f0f78cb5e14e1c5758beeda13da55b1d9aed72a1d1b17424a349566d80",
-      "markdown_sha256": "33f179b3e55799f5587f07c1c7d9e6fdad99bdf8f084d353c2856e3f5439fe07",
-      "bytes": 2339
+      "source_sha256": "43656b560c60d514d1a16f286cfd692bac972d418739b16a6a48934fe7078fee",
+      "markdown_sha256": "5aeb42cbfb1cc24c330eef865a04ee3f04146c83f52e10ca20c655765c2893c3",
+      "bytes": 2058
+    },
+    {
+      "url": "https://jobhackai.io/directory/mobile-detailing/513-auto-clean",
+      "markdown": "https://jobhackai.io/directory/mobile-detailing/513-auto-clean.md",
+      "path": "/directory/mobile-detailing/513-auto-clean.md",
+      "title": "513 Auto Clean — mobile detailing | JobHackAI Local",
+      "description": "Package details and booking requirements for 513 Auto Clean in the Greater Cincinnati tri-state area.",
+      "source_sha256": "5c9f6d983bfc9eb7a86a432143e9d34501a62e3a3490104c9c4e8b2303a32b8a",
+      "markdown_sha256": "3a8931937b8a1af029bf21041da75d788b0e6c9f607ee8ede146315b02ce836d",
+      "bytes": 3523
+    },
+    {
+      "url": "https://jobhackai.io/directory/mobile-detailing/a-good-mobile-detailing",
+      "markdown": "https://jobhackai.io/directory/mobile-detailing/a-good-mobile-detailing.md",
+      "path": "/directory/mobile-detailing/a-good-mobile-detailing.md",
+      "title": "A GOOD Mobile Detailing — mobile detailing | JobHackAI Local",
+      "description": "Package details and booking requirements for A GOOD Mobile Detailing in the Greater Cincinnati tri-state area.",
+      "source_sha256": "d6e969622df283fc37c705eb97d120b61b3d1029994732767c6b4a9bde251eba",
+      "markdown_sha256": "238390bb500094ea54be87ea41522ebf9fbcbcabb471f457c019e7203093f18f",
+      "bytes": 1631
+    },
+    {
+      "url": "https://jobhackai.io/directory/mobile-detailing/apex-detailing",
+      "markdown": "https://jobhackai.io/directory/mobile-detailing/apex-detailing.md",
+      "path": "/directory/mobile-detailing/apex-detailing.md",
+      "title": "Apex Detailing — mobile detailing | JobHackAI Local",
+      "description": "Package details and booking requirements for Apex Detailing in the Greater Cincinnati tri-state area.",
+      "source_sha256": "8f110651ea284532bc22fc2dbfb41e7fc1c5dd2e32521d56dccab2b30f448cde",
+      "markdown_sha256": "338aaeb058b765bbd997220973992dbf3d479c9b57efbc70869fe0008c115c18",
+      "bytes": 1540
+    },
+    {
+      "url": "https://jobhackai.io/directory/mobile-detailing/avalon-mobile-detailing",
+      "markdown": "https://jobhackai.io/directory/mobile-detailing/avalon-mobile-detailing.md",
+      "path": "/directory/mobile-detailing/avalon-mobile-detailing.md",
+      "title": "Avalon Mobile Detailing — mobile detailing | JobHackAI Local",
+      "description": "Package details and booking requirements for Avalon Mobile Detailing in the Greater Cincinnati tri-state area.",
+      "source_sha256": "f4ae88410b797b2bdeb0de3c6bb56fa55280694ff5ac84f207b8bbd1fc12e267",
+      "markdown_sha256": "6ca1923486e6878bf95f9b58096c8abe5e6976324c7030f8c1da631141cc1b7b",
+      "bytes": 1615
+    },
+    {
+      "url": "https://jobhackai.io/directory/mobile-detailing/car-detailing-direct",
+      "markdown": "https://jobhackai.io/directory/mobile-detailing/car-detailing-direct.md",
+      "path": "/directory/mobile-detailing/car-detailing-direct.md",
+      "title": "Car Detailing Direct — mobile detailing | JobHackAI Local",
+      "description": "Package details and booking requirements for Car Detailing Direct in the Greater Cincinnati tri-state area.",
+      "source_sha256": "f911462a20e9f2b68fc1ceced2f780a25e9769677f7353ec50c742c400a24a25",
+      "markdown_sha256": "a72fae4a2d42e54f10c6710cac6923ade9a0da56e795f4cb22cb641f29c0d1c0",
+      "bytes": 1610
+    },
+    {
+      "url": "https://jobhackai.io/directory/mobile-detailing/cincy-auto-care",
+      "markdown": "https://jobhackai.io/directory/mobile-detailing/cincy-auto-care.md",
+      "path": "/directory/mobile-detailing/cincy-auto-care.md",
+      "title": "Cincy Auto Care — mobile detailing | JobHackAI Local",
+      "description": "Package details and booking requirements for Cincy Auto Care in the Greater Cincinnati tri-state area.",
+      "source_sha256": "5d8d90e0e40e63d53067c76d72cc76fcea38c4203194dc452037a48100b1481b",
+      "markdown_sha256": "aa0c2e2b6d07b766d163f81e1a9e8a8d1647619582091fe4326c5f83575c93e1",
+      "bytes": 1502
+    },
+    {
+      "url": "https://jobhackai.io/directory/mobile-detailing/cincy-car-spa",
+      "markdown": "https://jobhackai.io/directory/mobile-detailing/cincy-car-spa.md",
+      "path": "/directory/mobile-detailing/cincy-car-spa.md",
+      "title": "Cincy Car Spa — mobile detailing | JobHackAI Local",
+      "description": "Package details and booking requirements for Cincy Car Spa in the Greater Cincinnati tri-state area.",
+      "source_sha256": "f3d4efd5bc29ef72deebb62f6e1edc0486f4eda6652644297b54580517b514b2",
+      "markdown_sha256": "771c57fbaa12de72afdbfe4edf85685aac88e99c2056dd42c0b5a0161a90207c",
+      "bytes": 1533
+    },
+    {
+      "url": "https://jobhackai.io/directory/mobile-detailing/dds-detailing-auto-care",
+      "markdown": "https://jobhackai.io/directory/mobile-detailing/dds-detailing-auto-care.md",
+      "path": "/directory/mobile-detailing/dds-detailing-auto-care.md",
+      "title": "DDS Detailing & Auto Care — mobile detailing | JobHackAI Local",
+      "description": "Package details and booking requirements for DDS Detailing & Auto Care in the Greater Cincinnati tri-state area.",
+      "source_sha256": "109801bcad56ee7e08a55bcca7bfe0df2ad2a9eae61693020118e446dca7629a",
+      "markdown_sha256": "62e69822680cff9e125d4465cbf1684fcbc6be630ec9a69691b9ab91050f6998",
+      "bytes": 1657
+    },
+    {
+      "url": "https://jobhackai.io/directory/mobile-detailing/deets-mobile-detailing",
+      "markdown": "https://jobhackai.io/directory/mobile-detailing/deets-mobile-detailing.md",
+      "path": "/directory/mobile-detailing/deets-mobile-detailing.md",
+      "title": "deets mobile detailing — mobile detailing | JobHackAI Local",
+      "description": "Package details and booking requirements for deets mobile detailing in the Greater Cincinnati tri-state area.",
+      "source_sha256": "2d6ccc11975d1d7575cb88b408cb34cd7eba4f67e1037c46a6f058784740f1de",
+      "markdown_sha256": "937ca700ef3acf854b00fb1197bd1eafc71e685fffcb167fe4d222b4268760f1",
+      "bytes": 1625
+    },
+    {
+      "url": "https://jobhackai.io/directory/mobile-detailing/detail-dr",
+      "markdown": "https://jobhackai.io/directory/mobile-detailing/detail-dr.md",
+      "path": "/directory/mobile-detailing/detail-dr.md",
+      "title": "Detail Dr. — mobile detailing | JobHackAI Local",
+      "description": "Package details and booking requirements for Detail Dr. in the Greater Cincinnati tri-state area.",
+      "source_sha256": "76dd623d4e5b3b4300d9c59167ad75a410ddf19c309cb40bc7f5b7e86ac58243",
+      "markdown_sha256": "d4dc7fff9ad715c2bcce2bbf3a0c3552ac088d1b4078d01ca8e40bf59ad4a75c",
+      "bytes": 1511
+    },
+    {
+      "url": "https://jobhackai.io/directory/mobile-detailing/detlings-detailing",
+      "markdown": "https://jobhackai.io/directory/mobile-detailing/detlings-detailing.md",
+      "path": "/directory/mobile-detailing/detlings-detailing.md",
+      "title": "Detling's Detailing — mobile detailing | JobHackAI Local",
+      "description": "Package details and booking requirements for Detling's Detailing in the Greater Cincinnati tri-state area.",
+      "source_sha256": "3147375b8bf93f0307793113c68179a8cad3f2343ae559e92c0f42a723fbefc1",
+      "markdown_sha256": "1091d62c9a0d619fffba31eb3bc1b767bcc7695595f9ee059b81e12941b07737",
+      "bytes": 1547
+    },
+    {
+      "url": "https://jobhackai.io/directory/mobile-detailing/diamond-cut-details",
+      "markdown": "https://jobhackai.io/directory/mobile-detailing/diamond-cut-details.md",
+      "path": "/directory/mobile-detailing/diamond-cut-details.md",
+      "title": "Diamond Cut Details — mobile detailing | JobHackAI Local",
+      "description": "Package details and booking requirements for Diamond Cut Details in the Greater Cincinnati tri-state area.",
+      "source_sha256": "02c1c404a7f31154f9a2303575ec36cc5e9925ba07ede65c90684624e72b1c58",
+      "markdown_sha256": "7e709013cffa9ff1386f66dc21ea557cd2b58b4c2e08b3904bf56e16f8813632",
+      "bytes": 1586
+    },
+    {
+      "url": "https://jobhackai.io/directory/mobile-detailing/every-detail-car-detailing",
+      "markdown": "https://jobhackai.io/directory/mobile-detailing/every-detail-car-detailing.md",
+      "path": "/directory/mobile-detailing/every-detail-car-detailing.md",
+      "title": "Every Detail Car Detailing — mobile detailing | JobHackAI Local",
+      "description": "Package details and booking requirements for Every Detail Car Detailing in the Greater Cincinnati tri-state area.",
+      "source_sha256": "dbc1e56c1d74272cd1ebd61b697c270cc38b83fa4d25c04e91ca8ba70fcccfe4",
+      "markdown_sha256": "f49d8d59bf5296af275c898d50866c40fb566666f938da3b7c6aa520bf939bbf",
+      "bytes": 1625
+    },
+    {
+      "url": "https://jobhackai.io/directory/mobile-detailing/her-majestys-detail",
+      "markdown": "https://jobhackai.io/directory/mobile-detailing/her-majestys-detail.md",
+      "path": "/directory/mobile-detailing/her-majestys-detail.md",
+      "title": "Her Majesty's Detail — mobile detailing | JobHackAI Local",
+      "description": "Package details and booking requirements for Her Majesty's Detail in the Greater Cincinnati tri-state area.",
+      "source_sha256": "cac1364aea76aa03b241e67f583022a25d2bca9657e311526ab64c7c32fa7306",
+      "markdown_sha256": "84229dee81e5c176fbe7bfdf5c7b7519f25923e1b5afcf63c93aefba26af4f8e",
+      "bytes": 2508
+    },
+    {
+      "url": "https://jobhackai.io/directory/mobile-detailing/jackson-bros-detail",
+      "markdown": "https://jobhackai.io/directory/mobile-detailing/jackson-bros-detail.md",
+      "path": "/directory/mobile-detailing/jackson-bros-detail.md",
+      "title": "Jackson Bros — mobile detailing | JobHackAI Local",
+      "description": "Package details and booking requirements for Jackson Bros in the Greater Cincinnati tri-state area.",
+      "source_sha256": "003747495f3571bbcd962982bbd66e55fe9ae5562f94447dfec346b57323c115",
+      "markdown_sha256": "2ab03428a45c7508e2629bcbb6c69e3eb7cd552a78c8857674bc7e15e3d78c49",
+      "bytes": 1592
+    },
+    {
+      "url": "https://jobhackai.io/directory/mobile-detailing/northern-kentucky-auto-detail",
+      "markdown": "https://jobhackai.io/directory/mobile-detailing/northern-kentucky-auto-detail.md",
+      "path": "/directory/mobile-detailing/northern-kentucky-auto-detail.md",
+      "title": "Northern KY Auto Detail — mobile detailing | JobHackAI Local",
+      "description": "Package details and booking requirements for Northern KY Auto Detail in the Greater Cincinnati tri-state area.",
+      "source_sha256": "c5e2192ff3bc0b58efd1ca6bc2add71af3ca24cbab19875a39edea386deda694",
+      "markdown_sha256": "1cbcf9149df1c5d1533ac235bf3be3870db94fddb7921e437be42e21731ee0d7",
+      "bytes": 1683
+    },
+    {
+      "url": "https://jobhackai.io/directory/mobile-detailing/ocg-auto-detailing",
+      "markdown": "https://jobhackai.io/directory/mobile-detailing/ocg-auto-detailing.md",
+      "path": "/directory/mobile-detailing/ocg-auto-detailing.md",
+      "title": "OCG Auto Detailing — mobile detailing | JobHackAI Local",
+      "description": "Package details and booking requirements for OCG Auto Detailing in the Greater Cincinnati tri-state area.",
+      "source_sha256": "71e80bef3bca2502755b73ee8d92ad3dc6507c3c3d149c3b13e109a8f988e8e0",
+      "markdown_sha256": "147b0962433e0e65fbce0c5a3d3b31f845e40c0582a2e742389cd389c9f5458f",
+      "bytes": 1589
+    },
+    {
+      "url": "https://jobhackai.io/directory/mobile-detailing/og-mobile-detailing",
+      "markdown": "https://jobhackai.io/directory/mobile-detailing/og-mobile-detailing.md",
+      "path": "/directory/mobile-detailing/og-mobile-detailing.md",
+      "title": "OG Mobile Detailing — mobile detailing | JobHackAI Local",
+      "description": "Package details and booking requirements for OG Mobile Detailing in the Greater Cincinnati tri-state area.",
+      "source_sha256": "9d4f016061667f7e15ef486a28db63d2c3a82dfa9e79a5668fc6f81b06d2e8fb",
+      "markdown_sha256": "157c73d02c9a6bf774dcdd8222b951fa6e12b8f7e9046028e86c04e8d9d90631",
+      "bytes": 1575
+    },
+    {
+      "url": "https://jobhackai.io/directory/mobile-detailing/onyx-pristine-co",
+      "markdown": "https://jobhackai.io/directory/mobile-detailing/onyx-pristine-co.md",
+      "path": "/directory/mobile-detailing/onyx-pristine-co.md",
+      "title": "Onyx Pristine Co. — mobile detailing | JobHackAI Local",
+      "description": "Package details and booking requirements for Onyx Pristine Co. in the Greater Cincinnati tri-state area.",
+      "source_sha256": "09d56490580ad5e8f685c357f3307569ab42e9ffa8d1108dd4c4cdf91212f5da",
+      "markdown_sha256": "54ba43e855782bf74d9eef92f77ffc806f4e7afe79b85070146313f69b262e69",
+      "bytes": 1580
+    },
+    {
+      "url": "https://jobhackai.io/directory/mobile-detailing/pearls-auto-recon",
+      "markdown": "https://jobhackai.io/directory/mobile-detailing/pearls-auto-recon.md",
+      "path": "/directory/mobile-detailing/pearls-auto-recon.md",
+      "title": "Pearl's Auto Recon — mobile detailing | JobHackAI Local",
+      "description": "Package details and booking requirements for Pearl's Auto Recon in the Greater Cincinnati tri-state area.",
+      "source_sha256": "db13144b27b36e904412e58231523b26a186f7a5bf73261c8e82b02ed4e39863",
+      "markdown_sha256": "b067f04ffc90a20527eb6c1d1930f09c09bf592c1c85e555c09927ddcaba3441",
+      "bytes": 1636
+    },
+    {
+      "url": "https://jobhackai.io/directory/mobile-detailing/perfect-touch-mobile-detailing",
+      "markdown": "https://jobhackai.io/directory/mobile-detailing/perfect-touch-mobile-detailing.md",
+      "path": "/directory/mobile-detailing/perfect-touch-mobile-detailing.md",
+      "title": "Perfect Touch Mobile Detailing — mobile detailing | JobHackAI Local",
+      "description": "Package details and booking requirements for Perfect Touch Mobile Detailing in the Greater Cincinnati tri-state area.",
+      "source_sha256": "62b55357d9288041b0e44b5c9270c6a75099c001852bcf96bde9a56540ab817e",
+      "markdown_sha256": "797baa1ae036793b24c27787aad08f0b7fdb03330d1834a36ff3cc2da7ead6ba",
+      "bytes": 1666
+    },
+    {
+      "url": "https://jobhackai.io/directory/mobile-detailing/precision-gloss",
+      "markdown": "https://jobhackai.io/directory/mobile-detailing/precision-gloss.md",
+      "path": "/directory/mobile-detailing/precision-gloss.md",
+      "title": "Precision Gloss — mobile detailing | JobHackAI Local",
+      "description": "Package details and booking requirements for Precision Gloss in the Greater Cincinnati tri-state area.",
+      "source_sha256": "d7b2bf5a51c6154d80b7008bb4f4ba07ab1e192212a59425d6ae88bbf8e814a8",
+      "markdown_sha256": "3b050ccd57a831cb517e82036f263511541631b6004f1cd5ad472cd893de1a01",
+      "bytes": 1501
+    },
+    {
+      "url": "https://jobhackai.io/directory/mobile-detailing/raad-detailing",
+      "markdown": "https://jobhackai.io/directory/mobile-detailing/raad-detailing.md",
+      "path": "/directory/mobile-detailing/raad-detailing.md",
+      "title": "RAAD Detailing — mobile detailing | JobHackAI Local",
+      "description": "Package details and booking requirements for RAAD Detailing in the Greater Cincinnati tri-state area.",
+      "source_sha256": "bb9e6af893fbdb9455ae4687f89df53f9c644febe32eaa134289e6677d8e2c3c",
+      "markdown_sha256": "68f2fd794fcedb30fc4da19f9059956c5c1e4acd251d14666e3560a33c4dd22d",
+      "bytes": 1576
+    },
+    {
+      "url": "https://jobhackai.io/directory/mobile-detailing/sammys-suds",
+      "markdown": "https://jobhackai.io/directory/mobile-detailing/sammys-suds.md",
+      "path": "/directory/mobile-detailing/sammys-suds.md",
+      "title": "Sammy's Suds — mobile detailing | JobHackAI Local",
+      "description": "Package details and booking requirements for Sammy's Suds in the Greater Cincinnati tri-state area.",
+      "source_sha256": "7b3c7812740dae5e04719c3d521975c4823fb333a77dd5b59337eba8cbbbc9bc",
+      "markdown_sha256": "46933b32188bc06394f182a799022db9a3fe7c799c3120f5a4a3d36db62427f6",
+      "bytes": 1502
+    },
+    {
+      "url": "https://jobhackai.io/directory/mobile-detailing/stang-detailing",
+      "markdown": "https://jobhackai.io/directory/mobile-detailing/stang-detailing.md",
+      "path": "/directory/mobile-detailing/stang-detailing.md",
+      "title": "Stang Detailing — mobile detailing | JobHackAI Local",
+      "description": "Package details and booking requirements for Stang Detailing in the Greater Cincinnati tri-state area.",
+      "source_sha256": "0aebbee22da360159a6a04929cd17582c45527d35a5bfc93b6b07337f4e43675",
+      "markdown_sha256": "4864600e89ef3233821e264d6fb54a70c9bee05a10ca84646e121c5f79647af4",
+      "bytes": 1563
+    },
+    {
+      "url": "https://jobhackai.io/directory/mobile-detailing/true-colors-detailing",
+      "markdown": "https://jobhackai.io/directory/mobile-detailing/true-colors-detailing.md",
+      "path": "/directory/mobile-detailing/true-colors-detailing.md",
+      "title": "True Colors Detailing — mobile detailing | JobHackAI Local",
+      "description": "Package details and booking requirements for True Colors Detailing in the Greater Cincinnati tri-state area.",
+      "source_sha256": "cfd13caa6487d0726073967df842de91369bb62562e489acc25e2c87200f165b",
+      "markdown_sha256": "af2278737252938186eb0c95ebfd7455770b7e27c8079f75aaae93899e6ce2b4",
+      "bytes": 1652
+    },
+    {
+      "url": "https://jobhackai.io/directory/mobile-detailing/zg-mobile-detailing",
+      "markdown": "https://jobhackai.io/directory/mobile-detailing/zg-mobile-detailing.md",
+      "path": "/directory/mobile-detailing/zg-mobile-detailing.md",
+      "title": "Z&G Mobile Detailing — mobile detailing | JobHackAI Local",
+      "description": "Package details and booking requirements for Z&G Mobile Detailing in the Greater Cincinnati tri-state area.",
+      "source_sha256": "7112c441810a248943bc86159e7857108d9223f3f318de62750c5f3abf595b7f",
+      "markdown_sha256": "cd7235991395a8449b6419ae20ddabefe27d7ea1a5c0b2a0a44baa9d23478549",
+      "bytes": 2712
     },
     {
       "url": "https://jobhackai.io/directory/move-out-kit",

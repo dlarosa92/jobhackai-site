@@ -200,3 +200,27 @@ The repository's deployed-app E2E suite targets the already-live base environmen
 and changes billing/test-account state. Use its documented `[skip-e2e]` gate for
 this static marketing PR; verify the actual candidate marketing deployment
 separately.
+
+## Production release candidate — October 9, 2026
+
+Dev0 PR #997 and QA PR #998 are merged and deployed. This release applies the same
+generator and clean-hub fix to current production content at `7763115`, preserving
+its newer pages and directory generator. It does not promote unrelated dev0 or QA
+application changes.
+
+- All 48 sitemap-listed pages have current Markdown mirrors.
+- 142 applicable tests pass, including the four clean/trailing-slash hub cases.
+- All 51 existing HTML files retain their content apart from discovery blocks
+  and the intended role metadata date removal. All 35 JavaScript/CSS files are
+  byte-identical to the production baseline; all 95 existing public files remain
+  present in the publishing output.
+- CI uploads the clean `marketing-dist` artifact. Cloudflare's marketing project
+  is to use `npm ci --ignore-scripts && npm run build`, root `marketing`, output
+  `dist`. Verify a preview built with these settings before merging to `main`.
+
+The approved release includes that publishing configuration change. The rollback
+reference is production deployment `c09364a0-71de-4633-b134-2f7f52ec4533` at
+`7763115e278b72f9270d4880b5eed77f3810d3b1`, with an empty build command and output
+`.` under root `marketing`. Restore the deployment and build settings together
+if rollback is necessary. Verify deployed commit, all manifest hashes, existing
+assets/redirects and HTML indexing headers after the production deployment.
