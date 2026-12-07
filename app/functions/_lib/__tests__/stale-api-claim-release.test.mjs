@@ -405,6 +405,8 @@ test('a preview read that fails once right after an apply is retried after the i
     assert.equal(applied.receipts.released, 3, env); assert.equal(applied.after.releasable_claims, 0, env);
     assert.deepEqual(flaky.waits, [READ_RETRY_DELAY_MS], env);
     assert.equal(READ_RETRY_DELAY_MS, 10000);
+    // The output names the retry, so the run stays auditable.
+    assert.equal(applied.read_retries, 1, env);
     // One write, then the failed read and its single retry.
     assert.deepEqual(flaky.kinds(), [...(env === 'prod' ? ['other'] : []),
       'preview', 'preview', 'apply', 'preview', 'preview', 'other', 'preview'], env);
@@ -415,6 +417,7 @@ test('a preview read that fails once right after an apply is retried after the i
   const flaky = flakyQuery(db, (call, n) => (call.kind === 'other' || call.kind === 'preview') && n === 0 ? 'before' : null);
   const applied = await run(parseArgs(['--env=dev', '--apply', '--batch=dev-test-1', '--operator=test']), { query: flaky.query, wait: flaky.wait });
   assert.equal(applied.receipts.released, 3); assert.deepEqual(flaky.waits, [10000, 10000]);
+  assert.equal(applied.read_retries, 2);
 });
 test('a read that fails twice aborts the run with the existing error and nothing runs after it', async t => {
   const { db } = setup(t); await fixtures(db);

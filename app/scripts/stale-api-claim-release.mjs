@@ -110,14 +110,19 @@ export async function run(args, { query = d1Query, wait = pause } = {}) {
   const approved = args.apply && needsApproval(args.env);
   // Every read only statement goes through read, which retries a failure
   // once. The apply statement below calls query directly, exactly once.
+  // A retried read is counted, and the output names the count when it is not
+  // zero, so a run that needed a retry stays auditable.
+  let readRetries = 0;
   const read = async sql => {
     try {
       return await query(args.env, sql);
     } catch {
+      readRetries++;
       await wait(READ_RETRY_DELAY_MS);
       return query(args.env, sql);
     }
   };
+  const withRetries = output => (readRetries ? { ...output, read_retries: readRetries } : output);
   if (approved) {
     // Read only. Nothing is written under a batch that already has receipts, or
     // under an approval that already covers the apply and its rerun.
@@ -127,7 +132,7 @@ export async function run(args, { query = d1Query, wait = pause } = {}) {
   }
   const preview = async () => (await read(PREVIEW_SQL))[0];
   const before = await preview();
-  if (!args.apply) return { environment: args.env, mode: 'preview', before };
+  if (!args.apply) return withRetries({ environment: args.env, mode: 'preview', before });
   // Each statement releases at most MAX_BATCH claims and is atomic on its own.
   // Stop when nothing eligible remains, or after the batches the preview needs.
   const rounds = Math.ceil(before.releasable_claims / MAX_BATCH) + 1;
@@ -135,8 +140,9 @@ export async function run(args, { query = d1Query, wait = pause } = {}) {
     await query(args.env, applySql({ batchRef: args.batch, operatorRef }));
   }
   const approval = approved ? { approval: args.productionApproval } : {};
-  return { environment: args.env, mode: 'apply', batch: args.batch, ...approval, before,
-    receipts: (await read(receiptSql(args.batch)))[0], after: await preview() };
+  const receipts = (await read(receiptSql(args.batch)))[0];
+  const after = await preview();
+  return withRetries({ environment: args.env, mode: 'apply', batch: args.batch, ...approval, before, receipts, after });
 }
 
 // What the command line prints on failure: a known refusal by name, otherwise
