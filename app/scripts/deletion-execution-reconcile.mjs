@@ -14,6 +14,30 @@ function target(args) {
   if(choices.length!==1)throw Error('reconciliation_one_target_required');
   const [arg,core,key,column]=choices[0];return {core,id:args[arg],key,column};
 }
+// Production application stays held for every target except the operations
+// listed here. The owner approved releasing this one retention claim on
+// 2026-12-07; see "Approved production release of one retention claim" in
+// docs/account-operation-reconciliation.md. Add nothing without a new approval.
+export const PRODUCTION_RELEASES=Object.freeze({
+  '2ef87063-5a64-42e2-82a1-6655a06b988f':Object.freeze({kind:'maintenance',purpose:'retention',
+    disposition:'retry_storage',approval:'owner-approval-2026-12-07-retention-claim'})
+});
+// The approved entry for a production apply, or production_reconciliation_held.
+// Only an operation target can be admitted, never a job or voice target.
+function productionRelease(args) {
+  const targets=['job','operation','voice-call','voice-legacy'].filter(arg=>Boolean(args[arg]));
+  if(targets.length!==1 || targets[0]!=='operation' || !Object.hasOwn(PRODUCTION_RELEASES,args.operation))throw Error('production_reconciliation_held');
+  return PRODUCTION_RELEASES[args.operation];
+}
+// Checked again right before dispatch, against the reviewed file, the plan
+// built from it and the row read from the database in this run.
+function assertProductionRelease(args,review,current,plan) {
+  const entry=productionRelease(args);
+  if(plan.operationId!==args.operation || current?.id!==args.operation ||
+      review?.disposition!==entry.disposition || plan.disposition!==entry.disposition ||
+      current.kind!==entry.kind || current.purpose!==entry.purpose ||
+      review.evidence?.operatorRef!==entry.approval)throw Error('production_reconciliation_held');
+}
 
 export function parseArgs(argv) {
   const result={apply:false};
@@ -26,7 +50,7 @@ export function parseArgs(argv) {
   assertTarget(result.env);
   if(!result.report || (result.apply && !result.review))throw Error('reconciliation_arguments_required');
   if(result.receipt && (result.apply || result.review))throw Error('reconciliation_argument_invalid');
-  if(result.apply && result.env==='prod')throw Error('production_reconciliation_held');
+  if(result.apply && result.env==='prod')productionRelease(result);
   const selected=target(result);selected.core.inspectionSql(selected.id);
   return result;
 }
@@ -64,7 +88,7 @@ export async function run(args,{query=d1Query,now=Date.now}={}) {
       writeFileSync(fdPath,JSON.stringify({mode:'plan',...plan},null,2)+'\n');
       return {mode:'plan',...identifier,report:fdPath};
     }
-    if(args.env==='prod')throw Error('production_reconciliation_held');
+    if(args.env==='prod')assertProductionRelease(args,review,current,plan);
     // Save the exact candidate command before dispatch, including if its
     // response is lost. Never re-dispatch automatically after an error.
     writeFileSync(fdPath,JSON.stringify({mode:'apply_pending',...plan},null,2)+'\n');
