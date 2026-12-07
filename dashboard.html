@@ -812,16 +812,7 @@
   <script src="js/state-persistence.js?v=20250115-1"></script>
   <script src="js/auth-persistence.js"></script>
   <script>
-    // --- CROSS-TAB LOGOUT SYNC ONLY ---
-    (function(){
-      try {
-        // Cross-tab logout sync only - removed problematic auth guard
-        const ch = new BroadcastChannel('auth');
-        ch.onmessage = (e) => { 
-          if (e?.data?.type === 'logout') location.replace('login.html'); 
-        };
-      } catch(_) {}
-    })();
+    // Cross tab logout is handled by js/universal-logout.js.
 
     // --- HELPER FUNCTIONS ---
     async function getFirebaseIdToken() {
