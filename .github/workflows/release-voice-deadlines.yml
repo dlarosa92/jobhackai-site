@@ -11,6 +11,9 @@ on:
       - 'app/functions/_lib/voice-interviewer.js'
       - 'app/functions/_lib/voice-coaching.js'
       - 'app/functions/_lib/db.js'
+      - 'app/functions/_lib/tombstone-email.js'
+      - 'app/functions/_lib/stripe-environment.js'
+      - 'app/functions/_lib/feedback-validator.js'
       - 'app/functions/_lib/consent-storage.js'
       - 'app/db/migrations/033_voice_early_end_grace.sql'
       - 'app/db/migrations/035_voice_audio_readiness.sql'
@@ -24,6 +27,9 @@ on:
       - 'app/functions/_lib/voice-interviewer.js'
       - 'app/functions/_lib/voice-coaching.js'
       - 'app/functions/_lib/db.js'
+      - 'app/functions/_lib/tombstone-email.js'
+      - 'app/functions/_lib/stripe-environment.js'
+      - 'app/functions/_lib/feedback-validator.js'
       - 'app/functions/_lib/consent-storage.js'
       - 'app/db/migrations/033_voice_early_end_grace.sql'
       - 'app/db/migrations/035_voice_audio_readiness.sql'
@@ -47,7 +53,9 @@ jobs:
           cache-dependency-path: workers/voice-deadlines/package-lock.json
       - run: npm ci --ignore-scripts
         working-directory: workers/voice-deadlines
-      - run: node --test scripts/voice-release-preflight.test.mjs
+      # The second file fails when the Worker imports a module that the path
+      # lists above do not name: such a change would leave the Worker stale.
+      - run: node --test scripts/voice-release-preflight.test.mjs scripts/voice-release-preflight-paths.test.mjs
       - run: npm run typecheck && npm test
         working-directory: workers/voice-deadlines
       - name: Compile all three explicit environments without deploying
