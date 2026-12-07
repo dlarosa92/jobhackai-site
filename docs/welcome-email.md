@@ -14,7 +14,7 @@ The API middleware (`app/functions/api/_middleware.js`) reads `users.welcome_ema
 
 1. claims the marker with one atomic `UPDATE ... RETURNING`: still NULL, the record's address equal to the token's verified address, no deletion tombstone and no deletion in progress. Only the request that claims it goes on;
 2. reads the account's creation time from Firebase. An account created before the cutoff that migration 037 recorded is marked `existing` and gets nothing;
-3. sends through Resend with `Idempotency-Key: welcome/<environment>/<users.id>` and a 10 second timeout.
+3. sends through Resend with `Idempotency-Key: welcome/<Firebase project id>/<SHA-256 of the UID, lowercase hex>` and a 10 second timeout. The project id is `FIREBASE_PROJECT_ID`, the binding the middleware verifies tokens against; the key never carries the UID, the address or `users.id`.
 
 A token qualifies when `email_verified` is `true`. A LinkedIn sign in (`oidc.linkedin.com`) whose token carries no `email_verified` claim also qualifies; a claim that is present always decides.
 
@@ -28,7 +28,7 @@ A token qualifies when `email_verified` is `true`. A LinkedIn sign in (`oidc.lin
 
 A refused API key (401 or 403) or an unreachable Firebase releases the claim back to NULL, and that isolate stops sending for ten minutes. A Firebase answer without a valid creation time (missing, or not whole epoch milliseconds) is handled the same way, so it can never make an existing account look new. A Firebase lookup that finds no account also releases it, without the pause.
 
-Logs: one `[WELCOME-EMAIL]` line per attempt with the outcome only, never an address, UID, key or provider response. Outcomes: `sent`, `not_claimed`, `existing`, `rejected`, `refused`, `ambiguous`, `lookup_failed`, `schema_outdated`, `config_invalid`, `unavailable`, `invalid_request`, `failed`. `schema_outdated`, `config_invalid` and `unavailable` are logged once per isolate.
+Logs: one `[WELCOME-EMAIL]` line per attempt with the outcome only, never an address, UID, key or provider response. Outcomes: `sent`, `not_claimed`, `existing`, `rejected`, `refused`, `ambiguous`, `lookup_failed`, `schema_outdated`, `config_invalid`, `unavailable`, `invalid_request`, `failed`. `config_invalid` carries `"reason":"project_id_missing"` when `FIREBASE_PROJECT_ID` is missing or blank. `schema_outdated`, `config_invalid` and `unavailable` are logged once per isolate for each reason.
 
 ## Rollout, each step with the owner's approval
 
@@ -47,7 +47,7 @@ Code that runs before the migration sends nothing (with the switch on, it logs `
 
 ## Configuration and kill switch
 
-Every environment needs, as the deletion and inactivity notices already do: `ENVIRONMENT` (dev, qa or prod), `FRONTEND_URL` equal to that environment's frontend (`https://dev.jobhackai.io`, `https://qa.jobhackai.io` or `https://app.jobhackai.io`), `RESEND_API_KEY`, `FIREBASE_PROJECT_ID` and `FIREBASE_SERVICE_ACCOUNT_JSON`. Anything missing or mismatched sends nothing and logs `config_invalid`.
+Every environment needs, as the deletion and inactivity notices already do: `ENVIRONMENT` (dev, qa or prod), `FRONTEND_URL` equal to that environment's frontend (`https://dev.jobhackai.io`, `https://qa.jobhackai.io` or `https://app.jobhackai.io`), `RESEND_API_KEY`, `FIREBASE_PROJECT_ID` and `FIREBASE_SERVICE_ACCOUNT_JSON`. Anything missing or mismatched sends nothing and logs `config_invalid`. Nothing is claimed then, so the account stays due. Without `FIREBASE_PROJECT_ID` there is no Idempotency-Key to send with, and the line names it with `"reason":"project_id_missing"`.
 
 `WELCOME_EMAIL_ENABLED` is the kill switch: only the exact value `true` sends, and unset means off. Pages variables apply at the next deployment, so every change to it, on or off, takes effect only once a new deployment is live. Leave it unset until the environment has been checked.
 
@@ -61,11 +61,13 @@ Every time the switch is turned on, in each environment, with the owner's approv
 
 ## Dev and QA share a Firebase project
 
-`js/firebase-config.js` serves the dev Firebase project (`jobhackai-90558`) on both `dev.jobhackai.io` and `qa.jobhackai.io`, so one Firebase account, with one UID, can sign in to both. Dev and QA still have separate D1 databases (`jobhackai-dev-db` and `jobhackai-qa-db`), and everything that prevents a second welcome lives in them: the `users.welcome_email_sent_at` marker, the `users.id` and with it the `Idempotency-Key` `welcome/<environment>/<users.id>`, and the cutoff. So the guarantee is once per account in each environment's database, and an account used on both dev and QA would get one welcome email from each while the switch is on in both.
+`js/firebase-config.js` serves the dev Firebase project (`jobhackai-90558`) on both `dev.jobhackai.io` and `qa.jobhackai.io`, so one Firebase account, with one UID, can sign in to both. Dev and QA still have separate D1 databases (`jobhackai-dev-db` and `jobhackai-qa-db`), and the `users.welcome_email_sent_at` marker and the cutoff live in them. So the guarantee is once per account in each environment's database, and an account used on both dev and QA would get one welcome email from each while the switch is on in both.
 
 Operator rule: while dev and QA share a Firebase project, `WELCOME_EMAIL_ENABLED` may be `true` in at most one of the dev and QA Pages projects at a time. Turn it off in one, and wait until that deployment is live, before turning it on in the other. Step 2 above then moves the other environment's cutoff past the creation of every account the first one could have welcomed, so those accounts count as existing there and no account gets a second welcome across dev and QA.
 
-Production uses its own Firebase project (`jobhackai-prod-510a4`) and its own database, so it is independent of this rule: its switch can be on whatever dev and QA do.
+The Idempotency-Key backs this rule up for 24 hours and does not replace it. It is built from the Firebase project and a hash of the UID, so dev and QA send the same key for the same account. Resend keeps a key for 24 hours and refuses a later request with the same key and a different payload with 409 (dev and QA payloads differ, because each links its own frontend). The sender treats that 409 as ambiguous and keeps the claim, so that environment sends nothing more for the account. After 24 hours Resend has forgotten the key, and only the rule and the rerun of step 2 prevent a second welcome.
+
+Production uses its own Firebase project (`jobhackai-prod-510a4`) and its own database, so it is independent of this rule: its switch can be on whatever dev and QA do, and its keys carry its own project id, so they never match a dev or QA key.
 
 ## Expected volume
 

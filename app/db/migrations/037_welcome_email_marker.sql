@@ -29,8 +29,12 @@
 -- projects at a time. Turn it off in one, and wait until that deployment is
 -- live, before turning it on in the other. Step 2 below then moves the cutoff
 -- past the creation of every account the other environment could have
--- welcomed, so no account gets a second welcome across dev and QA. Production
--- has its own Firebase project and is independent.
+-- welcomed, so no account gets a second welcome across dev and QA. The Resend
+-- Idempotency-Key, welcome/<Firebase project>/<SHA-256 of the UID>, is the
+-- same in dev and QA: for 24 hours Resend refuses the second environment's
+-- send with 409, which keeps its claim. That backs the rule up for 24 hours
+-- and does not replace it. Production has its own Firebase project and is
+-- independent.
 --
 -- Applying it, each step with the owner's approval: apply to dev, then QA,
 -- before the code that reads these is deployed there; apply to production

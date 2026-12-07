@@ -22,12 +22,15 @@
 // delivery keeps it: a missing welcome is better than a second.
 //
 // Not across environments. Dev and QA serve one Firebase project
-// (js/firebase-config.js) but keep separate D1 databases, so the marker, the
-// users.id and the key welcome/<environment>/<users.id> are all per
-// environment: an account used on both gets one welcome from each while the
-// switch is on in both. Operator rule (docs/welcome-email.md): the switch is
-// on in at most one of dev and QA at a time. Production has its own Firebase
-// project and is unaffected.
+// (js/firebase-config.js) but keep separate D1 databases, so the marker is per
+// environment: an account used on both would get one welcome from each while
+// the switch is on in both. Operator rule (docs/welcome-email.md): the switch
+// is on in at most one of dev and QA at a time. The Idempotency-Key backs that
+// rule up for 24 hours and does not replace it: it is
+// welcome/<Firebase project>/<SHA-256 of the UID>, the same in dev and QA, so
+// within Resend's window the second environment's send is refused with 409,
+// which keeps its claim like any ambiguous outcome. Production has its own
+// Firebase project, so its keys never meet dev or QA keys.
 //
 // The queued task never rejects. A rejected task would leave the request's
 // operation claim uncertain and hold account deletion for reconciliation.
@@ -54,7 +57,8 @@ const SEND_TIMEOUT_MS = 10000;
 const LOOKUP_TIMEOUT_MS = 4000;
 const PAUSE_MS = 10 * 60 * 1000;
 const SCHEMA_MISSING = /no such (?:table|column)/i;
-// Configuration and schema problems repeat on every request: log them once.
+// Configuration and schema problems repeat on every request: log each outcome
+// and reason once.
 const LOGGED_ONCE = new Set(['schema_outdated', 'config_invalid', 'unavailable']);
 const CLAIM = `UPDATE users SET welcome_email_sent_at = ?
   WHERE auth_id = ? AND welcome_email_sent_at IS NULL
@@ -108,23 +112,36 @@ export function welcomeEmailWanted(env, payload) {
   return welcomeEmailEnabled(env) && isWelcomeEmailEligible(payload);
 }
 
-// The environment scopes the Idempotency-Key in the Resend account every
-// environment shares, and names the only frontend the email may link to.
-// Anything unknown or mismatched sends nothing.
+// { config } or { invalid }: the outcome to log. FIREBASE_PROJECT_ID, the
+// binding the middleware verifies tokens against, scopes the Idempotency-Key
+// in the Resend account every environment shares; without it nothing is
+// claimed or sent, so the account stays due. The environment names the only
+// frontend the email may link to. Anything unknown or mismatched sends nothing.
 function welcomeEmailConfig(env) {
+  if (!present(env?.FIREBASE_PROJECT_ID)) return { invalid: { outcome: 'config_invalid', reason: 'project_id_missing' } };
   const environment = canonicalEnvironmentName(env);
   const origin = environment && Object.hasOwn(FRONTEND_ORIGINS, environment) ? FRONTEND_ORIGINS[environment] : null;
-  if (!origin || env.FRONTEND_URL !== origin || !present(env.RESEND_API_KEY) ||
-      !present(env.FIREBASE_SERVICE_ACCOUNT_JSON) || !present(env.FIREBASE_PROJECT_ID)) return null;
-  return { environment, origin, apiKey: env.RESEND_API_KEY,
-    serviceAccount: env.FIREBASE_SERVICE_ACCOUNT_JSON, projectId: env.FIREBASE_PROJECT_ID };
+  if (!origin || env.FRONTEND_URL !== origin || !present(env.RESEND_API_KEY) || !present(env.FIREBASE_SERVICE_ACCOUNT_JSON)) {
+    return { invalid: { outcome: 'config_invalid' } };
+  }
+  return { config: { origin, apiKey: env.RESEND_API_KEY,
+    serviceAccount: env.FIREBASE_SERVICE_ACCOUNT_JSON, projectId: env.FIREBASE_PROJECT_ID } };
+}
+
+// welcome/<Firebase project>/<SHA-256 of the UID, lowercase hex>: one key per
+// Firebase account whichever environment sends, and never the UID, the
+// address or users.id in clear.
+async function welcomeIdempotencyKey(projectId, uid) {
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(uid)));
+  return `welcome/${projectId}/${Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('')}`;
 }
 
 function report(result) {
   if (result.outcome === 'paused') return;
   if (LOGGED_ONCE.has(result.outcome)) {
-    if (logged.has(result.outcome)) return;
-    logged.add(result.outcome);
+    const kind = `${result.outcome}/${result.reason ?? ''}`;
+    if (logged.has(kind)) return;
+    logged.add(kind);
   }
   const line = JSON.stringify(result);
   if (['sent', 'not_claimed', 'existing'].includes(result.outcome)) console.log('[WELCOME-EMAIL]', line);
@@ -147,8 +164,9 @@ export function queueWelcomeEmail(context, { uid, payload, state } = {}) {
       return false;
     }
     if (state !== 'due' || Date.now() < pausedUntil) return false;
-    if (!welcomeEmailConfig(env)) {
-      report({ outcome: 'config_invalid' });
+    const { invalid } = welcomeEmailConfig(env);
+    if (invalid) {
+      report(invalid);
       return false;
     }
     const { email } = payload;
@@ -177,8 +195,8 @@ export async function sendWelcomeEmail(env, { uid, email } = {}) {
 }
 
 async function claimAndSend(env, uid, email) {
-  const config = welcomeEmailConfig(env);
-  if (!config) return { outcome: 'config_invalid' };
+  const { config, invalid } = welcomeEmailConfig(env);
+  if (invalid) return invalid;
   if (Date.now() < pausedUntil) return { outcome: 'paused' };
   if (typeof uid !== 'string' || !uid || uid.length > 128 || !isAddress(email)) return { outcome: 'invalid_request' };
   const db = getDb(env);
@@ -189,6 +207,8 @@ async function claimAndSend(env, uid, email) {
   } catch (_) {
     return { outcome: 'config_invalid' };
   }
+  // Before the claim: nothing after it may throw.
+  const idempotencyKey = await welcomeIdempotencyKey(config.projectId, uid);
   const cutoff = Date.parse(await db.prepare('SELECT existing_before FROM welcome_email_cutoff WHERE id = 1')
     .first('existing_before') ?? '');
   if (!Number.isFinite(cutoff)) return { outcome: 'schema_outdated' };
@@ -212,10 +232,10 @@ async function claimAndSend(env, uid, email) {
     return { outcome: 'lookup_failed', reason: 'not_found', marker: await settleClaim(db, id, claimedAt, null) };
   }
   if (createdAt < cutoff) return { outcome: 'existing', marker: await settleClaim(db, id, claimedAt, 'existing') };
-  return deliver(db, config, { id, to, claimedAt });
+  return deliver(db, config, { id, to, claimedAt, idempotencyKey });
 }
 
-async function deliver(db, config, { id, to, claimedAt }) {
+async function deliver(db, config, { id, to, claimedAt, idempotencyKey }) {
   const { subject, html } = welcomeEmail(to.split('@')[0], config.origin);
   let response;
   try {
@@ -225,7 +245,7 @@ async function deliver(db, config, { id, to, claimedAt }) {
       headers: {
         'Authorization': `Bearer ${config.apiKey}`,
         'Content-Type': 'application/json',
-        'Idempotency-Key': `welcome/${config.environment}/${id}`
+        'Idempotency-Key': idempotencyKey
       },
       body: JSON.stringify({ from: RESEND_FROM, to: [to], subject, html })
     });
