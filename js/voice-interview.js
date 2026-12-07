@@ -31,6 +31,11 @@
   // How long to wait after the closing response completes for its audio to
   // begin, before concluding there is no closing audio at all.
   var CONDUCT_END_AUDIO_GRACE_MS = 750;
+  // At the time limit the server's deadline alarm and this page end the same
+  // call at the same instant. The request that loses that race is told the
+  // closure is still in flight; it settles within seconds without the page.
+  // Ask again by ourselves before asking the candidate to press a button.
+  var CLOSURE_RECHECK_DELAYS_MS = [2000, 4000, 7000];
   // Includes response generation and complete spoken guidance, with a hard
   // stop if the provider never responds. The written guidance appears first.
   var SAFETY_END_MAX_WAIT_MS = 30000;
@@ -109,6 +114,8 @@
     completionSaved: false,
     reportPollingStarted: false,
     savingCompletion: false,
+    closureRechecks: 0,        // automatic re-asks after a closure reported as in flight
+    closureRecheckTimer: null,
     audioCheckCancelled: false,
     connected: false,
     connectionRejected: false, // server closure outranks delayed WebRTC state
@@ -2896,6 +2903,7 @@
     state.pendingCompletion = { sessionId: state.sessionId };
     state.completionSaved = false;
     state.reportPollingStarted = false;
+    clearClosureRecheck();
     // Terminal for every path — manual, time up, conduct, safety, connection
     // lost, or the natural close. COMPLETE is reachable from any phase, and
     // from here no late event can commit a turn, reopen the session, or start
@@ -2961,16 +2969,24 @@
     }).catch(function () { return null; }).finally(function () { clearTimeout(timeout); });
   }
 
+  function clearClosureRecheck() {
+    if (state.closureRecheckTimer) { clearTimeout(state.closureRecheckTimer); state.closureRecheckTimer = null; }
+    state.closureRechecks = 0;
+  }
+
   async function saveCompletion() {
     if (!state.pendingCompletion || state.savingCompletion) return;
     state.savingCompletion = true;
+    // A press of the retry button replaces a waiting automatic re-ask.
+    if (state.closureRecheckTimer) { clearTimeout(state.closureRecheckTimer); state.closureRecheckTimer = null; }
     var pending = state.pendingCompletion;
     var isSafetyEnd = pending.reason === 'ended_for_safety';
     var isAudioSetup = state.audioSetup;
     var retryBtn = $('vi-save-retry');
     var saveStatus = $('vi-save-status');
     if (retryBtn) { retryBtn.disabled = true; retryBtn.style.display = 'none'; }
-    if (saveStatus) saveStatus.textContent = isAudioSetup ? 'Confirming the connection has closed...' : 'Saving interview...';
+    if (saveStatus) saveStatus.textContent = state.completionSaved ? 'Interview saved. Confirming the connection has closed...'
+      : (isAudioSetup ? 'Confirming the connection has closed...' : 'Saving interview...');
     try {
       if (state.closeRequest) { await state.closeRequest; state.closeRequest = null; }
       var saved = await api('/api/voice/session/' + encodeURIComponent(pending.sessionId) + '/complete', {
@@ -2981,7 +2997,11 @@
       if (saved.status === 202 || (saved.data && saved.data.connectionClosed === false)) {
         state.completionSaved = !!(saved.data && saved.data.saved);
         var closureNeedsReview = !!(saved.data && saved.data.closureNeedsReview);
-        if (saveStatus) saveStatus.textContent = state.completionSaved
+        // In flight, not uncertain: the server can still settle it alone.
+        var recheck = !closureNeedsReview && state.closureRechecks < CLOSURE_RECHECK_DELAYS_MS.length;
+        if (saveStatus) saveStatus.textContent = recheck
+          ? (state.completionSaved ? 'Interview saved. Confirming the connection has closed...' : 'Confirming the connection has closed...')
+          : state.completionSaved
           ? (closureNeedsReview
             ? 'Your interview is saved. We couldn\'t confirm the connection ended, so it needs a technical review. You can leave this page.'
             : 'Interview saved. Connection closure still needs confirmation. Keep this page open and retry finishing.')
@@ -3004,9 +3024,17 @@
           state.pendingCompletion = null;
           state.startRequestId = null;
           if (!state.completionSaved) historyLiveClear(true);
+          clearClosureRecheck();
+        } else if (recheck) {
+          // Same payload, same endpoint as the button: the server answers
+          // from its own records and never extends the recorded end time.
+          var delay = CLOSURE_RECHECK_DELAYS_MS[state.closureRechecks];
+          state.closureRechecks += 1;
+          state.closureRecheckTimer = setTimeout(function () { state.closureRecheckTimer = null; saveCompletion(); }, delay);
         } else if (retryBtn) { retryBtn.textContent = 'Retry finishing'; retryBtn.style.display = ''; retryBtn.disabled = false; }
         return;
       }
+      clearClosureRecheck();
       state.pendingCompletion = null;
       state.startRequestId = null;
       if (saveStatus) saveStatus.textContent = '';
