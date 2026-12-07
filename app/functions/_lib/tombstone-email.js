@@ -6,7 +6,9 @@
 export const TOMBSTONE_EMAIL_PREFIX='sha256:';
 // Case sensitive SQLite GLOB that matches exactly one stored hash.
 export const TOMBSTONE_EMAIL_HASH_GLOB=TOMBSTONE_EMAIL_PREFIX+'[0-9a-f]'.repeat(64);
-export const TOMBSTONE_CONVERSION_BATCH=100;
+// Rows converted per run. Each row costs one D1 UPDATE, so this bound keeps
+// a scheduled run with a conversion backlog to a small number of queries.
+export const TOMBSTONE_CONVERSION_BATCH=20;
 
 /** 'sha256:' + lowercase hex SHA-256 of email.trim().toLowerCase(), or null
  * when there is no address. Uses WebCrypto, available in Workers and Node. */
