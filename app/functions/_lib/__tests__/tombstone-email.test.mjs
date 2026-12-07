@@ -42,13 +42,15 @@ test('the tombstone hash is sha256 of the trimmed lowercase address and null wit
 });
 
 test('the stored hash check runs within D1 pattern limits and agrees with isTombstoneEmailHash',async t=>{
-  // D1 rejects LIKE and GLOB patterns over 50 characters; the helper applies
-  // the same limit, so a pattern D1 would refuse fails this query too.
+  // D1 rejects LIKE and GLOB patterns over 50 bytes; the helper applies the
+  // same limit, so a pattern D1 would refuse fails this query too.
   const sql=tombstoneEmailHashSql('value');
   for(const [pattern] of sql.matchAll(/'[^']*'/g))assert.ok(pattern.length-2<=50,pattern);
   const hash=expected('person@example.test');
   const samples=[hash,hash.toUpperCase(),'sha256:'+hash.slice(7).toUpperCase(),hash.slice(0,-1),hash+'a',hash.slice(0,-1)+'g',
-    hash.replace('sha256:','sha512:'),' '+hash,hash+' ','person@example.test','',null];
+    hash.replace('sha256:','sha512:'),' '+hash,hash+' ','person@example.test','',null,
+    // A bad first digit, right where the hex check starts.
+    'sha256:g'+hash.slice(8),hash.slice(0,7)+'A'+hash.slice(8)];
   const db=sqliteD1();t.after(()=>db.close());
   db.exec('CREATE TABLE samples(id INTEGER PRIMARY KEY,value TEXT)');
   for(const [id,value] of samples.entries())await db.prepare('INSERT INTO samples(id,value) VALUES(?,?)').bind(id,value).run();
