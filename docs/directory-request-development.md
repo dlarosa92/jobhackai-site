@@ -1,5 +1,14 @@
 # Directory intake development task
 
+> **Historical record, superseded on September 22, 2026.** This page describes
+> the first, development only build of the listing request form. The owner then
+> authorized the directory release for development, QA and production
+> (`docs/directory-release-2026-09-22.md`, `docs/directory-api-promotion-2026-09-22.md`).
+> Since then the form posts from each environment's marketing host to its own
+> app, and the `directory_requests` table exists in all three databases. The
+> statements below that the API is development only, and "Do not migrate QA or
+> production", describe the state on September 21 and no longer apply.
+
 Owner authorized September 21, 2026 in the delegated voice handoff. Active bounded
 queue item: replace Get listed mailto-only intake with a private on-site form.
 Base: current origin/dev0 6f2b756. Isolated checkout; voice/QA changes preserved.
