@@ -40,3 +40,10 @@ test('the static cards a crawler sees match the listing data', () => {
     assert.equal($(card).find('.blog-card-excerpt').text(), rest[i].excerpt, rest[i].slug);
   });
 });
+
+test('every career article loads the shared offer script once', () => {
+  for (const post of posts.filter(post => post.category !== 'Local Services')) {
+    const count = read(`blog/${post.slug}.html`).split('src="/js/blog-cta.js"').length - 1;
+    assert.equal(count, 1, post.slug);
+  }
+});
