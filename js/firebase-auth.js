@@ -14,6 +14,7 @@ import { storeTokens, clearTokens, isAuthenticated as tokenManagerIsAuthenticate
 import { apiFetchJSON } from './api-fetch.js';
 import { holdSignupReceipt, sendHeldSignup } from './signup-receipt.js';
 import { markSignInConfirmed } from './auth-timing.js';
+import { holdSignupFollowUp } from './signup-follow-up.js';
 import { retryPendingTermsAcceptance } from './terms-acceptance.js';
 // Import Firebase Auth functions
 import {
@@ -221,7 +222,9 @@ async function runWithTimeout(label, task, timeoutMs = 8000) {
       Promise.resolve().then(task),
       new Promise((_, reject) => {
         timeoutId = setTimeout(() => {
-          reject(new Error(`${label} timed out after ${timeoutMs}ms`));
+          const error = new Error(`${label} timed out after ${timeoutMs}ms`);
+          error.timedOut = true; // The task may still finish later.
+          reject(error);
         }, timeoutMs);
       })
     ]);
@@ -1108,20 +1111,17 @@ class AuthManager {
       // Create user account
       const userCredential = await createUserWithEmailAndPassword(auth, email, password);
       const user = userCredential.user;
+      markSignInConfirmed('email-signup');
 
-      // Update profile with name
-      if (firstName || lastName) {
-        await runNonCriticalTask('Display name update', () => updateProfile(user, {
-          displayName: `${firstName} ${lastName}`.trim()
-        }), 6000);
-      }
-
-      // Send email verification for password-based signups
-      const verificationEmailSent = await runNonCriticalTask('Verification email send', async () => {
-        await this._sendVerificationEmail(user, 'signup');
-      }, 10000);
-      if (!verificationEmailSent) {
-        console.warn('[AUTH] Verification email did not send automatically during signup.');
+      // The account exists. Its display name and its verification email are
+      // left to the verify email page, which opens next: this page only notes
+      // them on the device and leaves. A device that cannot keep the note
+      // gets both done here, as before.
+      const followUp = { displayName: `${firstName || ''} ${lastName || ''}`.trim() };
+      let verificationEmailSent = null;
+      if (!holdSignupFollowUp(user, followUp)) {
+        const done = await this.completeSignupFollowUp(user, followUp);
+        verificationEmailSent = typeof done === 'boolean' ? done : null;
       }
 
       // Create user record in local database
@@ -1555,6 +1555,26 @@ class AuthManager {
     }
   }
 
+  // The rest of an email signup: the display name first (the verification
+  // email greets the user by it), then the verification email. Resolves to
+  // true (sent), false (not sent) or 'unknown' (no answer in time: the email
+  // may still arrive). `nameOnly` sets the name and sends nothing. Never throws.
+  async completeSignupFollowUp(user, { displayName = '', nameOnly = false } = {}) {
+    if (displayName) {
+      const named = await runNonCriticalTask('Display name update', () => updateProfile(user, { displayName }), 6000);
+      if (named) setStoredUserName(displayName);
+    }
+    if (nameOnly) return false;
+    if (user?.emailVerified === true) return true;
+    try {
+      await runWithTimeout('Verification email send', () => this._sendVerificationEmail(user, 'signup'), 10000);
+      return true;
+    } catch (error) {
+      console.warn('[AUTH] Verification email did not send automatically during signup.', error?.code || error?.message || '');
+      return error?.timedOut === true ? 'unknown' : false;
+    }
+  }
+
   async _sendVerificationEmail(user, source = 'manual') {
     if (!user) {
       throw new Error('Missing authenticated user for verification email send.');
@@ -1765,7 +1785,7 @@ class AuthManager {
         await user.reload();
         if (!user.emailVerified) {
           console.log('User not verified, redirecting to verify-email');
-          window.location.href = `/verify-email.html?email=${encodeURIComponent(user.email || '')}`;
+          window.location.href = '/verify-email.html'; // The verify page reads the address from the account.
           return false;
         }
       } else {

@@ -139,15 +139,16 @@ function verificationSenderFixture() {
       await sender._sendVerificationEmail(window.__authFixture.getCurrentUser(),'fixture');
       return {success:true};
     };
+    window.__authFixture.sendSignupEmail=user=>sender._sendVerificationEmail(user,'signup');
   `;
 }
 
-async function fixture(t, { query = '?redirect=%2Flinkedin-optimizer.html', existing = false, verified = true, storedPlan = null, returningEmail = false, initialPath = '/login.html', captureEmail = false, termsStatuses = [], googleOutcome = 'popup' } = {}) {
+async function fixture(t, { query = '?redirect=%2Flinkedin-optimizer.html', existing = false, verified = true, storedPlan = null, returningEmail = false, initialPath = '/login.html', captureEmail = false, termsStatuses = [], googleOutcome = 'popup', followUpOutcome = 'sent', slowUnverifiedReload = false } = {}) {
   const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
   context.setDefaultTimeout(5000);
   t.after(async () => { await context.unrouteAll({ behavior: 'wait' }); await context.close(); });
   const requests = [], errors = [];
-  await context.addInitScript(({ existing, verified, storedPlan, returningEmail, googleOutcome }) => {
+  await context.addInitScript(({ existing, verified, storedPlan, returningEmail, googleOutcome, slowUnverifiedReload }) => {
     // A returning user's remembered email selects Login without clicking the
     // explicit form toggle, which deliberately clears an old plan selection.
     if (returningEmail) {
@@ -171,7 +172,8 @@ async function fixture(t, { query = '?redirect=%2Flinkedin-optimizer.html', exis
         providerData: [{ providerId: provider === 'google' ? 'google.com' : provider }],
         getIdToken: async () => 'synthetic-auth-token',
         getIdTokenResult: async () => ({ claims: { auth_time: authTime, firebase: { sign_in_provider: signInProvider } } }),
-        reload: async () => { user.emailVerified = true; } };
+        // slowUnverifiedReload: the account is checked slowly and is still unverified.
+        reload: async () => { if (slowUnverifiedReload) { await new Promise(resolve => setTimeout(resolve, 500)); return; } user.emailVerified = true; } };
       sessionStorage.setItem('__fixture_auth', JSON.stringify({ provider, emailVerified }));
       for (const listener of listeners) listener(user);
       return { success: true, user, verificationEmailSent: true };
@@ -207,7 +209,7 @@ async function fixture(t, { query = '?redirect=%2Flinkedin-optimizer.html', exis
       sendVerificationEmail: async () => { throw Error('Fixture must never send an email'); }
     };
     window.FirebaseAuthManager = window.__authFixture;
-  }, { existing, verified, storedPlan, returningEmail, googleOutcome });
+  }, { existing, verified, storedPlan, returningEmail, googleOutcome, slowUnverifiedReload });
   await context.route('**/*', async route => {
     const req = route.request(), url = new URL(req.url());
     // No Firebase network request is sent. These SDK boundaries record the
@@ -244,11 +246,26 @@ async function fixture(t, { query = '?redirect=%2Flinkedin-optimizer.html', exis
       const terms = "import { retryPendingTermsAcceptance } from '/js/terms-acceptance.js';" +
         'const retryTerms = user => { if (user) retryPendingTermsAcceptance(user); };' +
         'retryTerms(window.__authFixture.getCurrentUser()); window.__authFixture.onAuthStateChange(retryTerms);';
-      return route.fulfill({ contentType: 'application/javascript', body: terms + sender + 'export default window.__authFixture; export const waitForAuthReady=window.__authFixture.waitForAuthReady; export const AUTH_PENDING={_authPending:true};' });
+      // Like js/firebase-auth.js, signUp only notes what the new account
+      // still needs; the verify email page claims the note and does it.
+      const followUp = "import { holdSignupFollowUp } from '/js/signup-follow-up.js';" +
+        '{ const fixture = window.__authFixture, signUp = fixture.signUp;' +
+        'fixture.signUp = async (...args) => { const result = await signUp(...args);' +
+        "return holdSignupFollowUp(result.user, { displayName: 'Synthetic Candidate' }) ? { ...result, verificationEmailSent: null } : result; };" +
+        'fixture.completeSignupFollowUp = async (user, note) => {' +
+        "const done = JSON.parse(sessionStorage.getItem('__fixture_follow_ups') || '[]'); done.push((note.nameOnly ? 'name only: ' : '') + note.displayName);" +
+        "sessionStorage.setItem('__fixture_follow_ups', JSON.stringify(done));" +
+        'if (note.nameOnly) return false;' +
+        // followUpOutcome: 'sent', 'failed', 'unknown' (no answer in time) or 'never' (still running).
+        `const outcome = ${JSON.stringify(followUpOutcome)};` +
+        "if (outcome === 'never') return new Promise(() => {});" +
+        "if (outcome !== 'sent') return outcome === 'unknown' ? 'unknown' : false;" +
+        'if (fixture.sendSignupEmail) await fixture.sendSignupEmail(user); return true; }; }';
+      return route.fulfill({ contentType: 'application/javascript', body: terms + followUp + sender + 'export default window.__authFixture; export const waitForAuthReady=window.__authFixture.waitForAuthReady; export const AUTH_PENDING={_authPending:true};' });
     }
     if (url.pathname === '/js/firebase-config.js') return route.fulfill({contentType:'application/javascript',body:'export const firebaseConfig={};'});
     if (url.pathname === '/js/analytics.js') return route.fulfill({ contentType: 'application/javascript', body: 'export function identifyUser(){}' });
-    if (url.pathname.startsWith('/js/') && !['/js/login-page.js', '/js/auth-tool-return.js', '/js/terms-acceptance.js', '/js/signup-receipt.js', '/js/auth-timing.js', '/js/verify-email.js', '/js/auth-action.js'].includes(url.pathname)) {
+    if (url.pathname.startsWith('/js/') && !['/js/login-page.js', '/js/auth-tool-return.js', '/js/terms-acceptance.js', '/js/signup-receipt.js', '/js/signup-follow-up.js', '/js/auth-timing.js', '/js/verify-email.js', '/js/auth-action.js'].includes(url.pathname)) {
       return route.fulfill({ contentType: 'application/javascript', body: '' });
     }
     if (!['/login.html', '/verify-email.html', '/auth/action'].includes(url.pathname) && !/^\/(css|js|assets)\//.test(url.pathname)) {
@@ -320,6 +337,100 @@ test('explicit signup mode opens signup and carries the tool after synthetic reg
   await page.waitForURL('**/verify-email.html?*');
   assert.equal(new URL(page.url()).searchParams.get('redirect'), target);
   assert.ok(requests.every(r => r.path === '/api/accept-terms'));
+  assert.deepEqual(errors, []);
+});
+
+test('a new email account leaves at once; the verify page sends its one verification email and its sign_up event', async t => {
+  const { page, errors } = await fixture(t, { query: '?mode=signup', captureEmail: true });
+  for (const [id, value] of [['firstName', 'Synthetic'], ['lastName', 'Candidate'], ['signupEmail', 'synthetic@example.test'], ['signupPassword', 'SyntheticPass123']]) {
+    await page.locator('#' + id).fill(value);
+  }
+  await page.locator('#acceptTerms').check();
+  await page.locator('#signupContinueBtn').click();
+  await page.waitForURL('**/verify-email.html');
+  // The login page did not send it, so it does not claim that it was sent,
+  // and the address is not in the URL.
+  assert.equal(new URL(page.url()).search, '');
+  await page.waitForFunction(() => window.__capturedVerificationSettings?.length === 1);
+  await page.waitForFunction(() => /Verification email sent/.test(document.getElementById('verifyStatus')?.textContent || ''));
+  assert.equal(await page.locator('#resendVerifyBtn').isEnabled(), true);
+  const state = () => page.evaluate(() => ({
+    followUps: JSON.parse(sessionStorage.getItem('__fixture_follow_ups') || '[]'),
+    signups: JSON.parse(sessionStorage.getItem('__fixture_auth_events') || '[]').filter(event => event.name === 'sign_up'),
+    note: sessionStorage.getItem('jha:signup-follow-up'), onDevice: JSON.stringify(localStorage).includes('Synthetic Candidate'),
+    receipt: sessionStorage.getItem('jha_signup_receipt') }));
+  const first = await state();
+  assert.deepEqual(first.followUps, ['Synthetic Candidate']);
+  assert.deepEqual(first.signups.map(event => event.params.method), ['email']);
+  assert.equal(first.note, null);
+  assert.equal(first.onDevice, false, 'the name is never left on the device');
+  assert.equal(first.receipt, null);
+  // A reload sends nothing more: the note and the receipt were taken.
+  await page.reload();
+  await page.waitForFunction(() => Array.isArray(window.__capturedVerificationSettings) && window.FirebaseAuthManager);
+  await page.waitForTimeout(300);
+  assert.equal(await page.evaluate(() => window.__capturedVerificationSettings.length), 0);
+  assert.deepEqual(await state(), first);
+  assert.deepEqual(errors, []);
+});
+
+async function emailSignup(page) {
+  for (const [id, value] of [['firstName', 'Synthetic'], ['lastName', 'Candidate'], ['signupEmail', 'synthetic@example.test'], ['signupPassword', 'SyntheticPass123']]) {
+    await page.locator('#' + id).fill(value);
+  }
+  await page.locator('#acceptTerms').check();
+  await page.locator('#signupContinueBtn').click();
+  await page.waitForURL('**/verify-email.html');
+}
+const verifyStatus = (page, pattern) => page.waitForFunction(source => new RegExp(source).test(document.getElementById('verifyStatus')?.textContent || ''), pattern.source);
+const followUps = page => page.evaluate(() => JSON.parse(sessionStorage.getItem('__fixture_follow_ups') || '[]'));
+
+for (const [followUpOutcome, status] of [['failed', /Automatic send failed/], ['unknown', /taking longer than usual/]]) {
+  test(`the verify page says so when its automatic email is ${followUpOutcome}, and gives Resend back`, async t => {
+    const { page, errors } = await fixture(t, { query: '?mode=signup', followUpOutcome });
+    await emailSignup(page);
+    await verifyStatus(page, status);
+    assert.equal(await page.locator('#resendVerifyBtn').isEnabled(), true);
+    assert.equal((await page.locator('#resendVerifyBtn').textContent()).includes('Sending'), false);
+    assert.deepEqual(await followUps(page), ['Synthetic Candidate']);
+    assert.equal(await page.evaluate(() => sessionStorage.getItem('jha:signup-follow-up')), null);
+    assert.deepEqual(errors, []);
+  });
+}
+
+test('Resend is held while the automatic email is being sent; a reload meanwhile sends nothing and says it may not have gone out', async t => {
+  const { page, errors } = await fixture(t, { query: '?mode=signup', followUpOutcome: 'never' });
+  await emailSignup(page);
+  await verifyStatus(page, /Sending your verification email/);
+  assert.equal(await page.locator('#resendVerifyBtn').isDisabled(), true);
+  assert.match(await page.locator('#resendVerifyBtn').textContent(), /Sending/);
+  assert.deepEqual(await followUps(page), ['Synthetic Candidate']);
+
+  await page.reload();
+  await verifyStatus(page, /may not have sent your verification email/);
+  assert.equal(await page.locator('#resendVerifyBtn').isEnabled(), true);
+  // The name is set again, which is harmless; no second email is started.
+  assert.deepEqual(await followUps(page), ['Synthetic Candidate', 'name only: Synthetic Candidate']);
+  assert.equal(await page.evaluate(() => sessionStorage.getItem('jha:signup-follow-up')), null);
+
+  await page.reload();
+  await page.waitForFunction(() => window.FirebaseAuthManager && document.getElementById('resendVerifyBtn'));
+  await page.waitForTimeout(300);
+  assert.equal(await followUps(page).then(list => list.length), 2);
+  assert.equal(await page.evaluate(() => /may not have sent/.test(document.getElementById('verifyStatus')?.textContent || '')), false);
+  assert.deepEqual(errors, []);
+});
+
+test('a verification check that overlaps the automatic email does not leave Resend on "Sending..."', async t => {
+  const { page, errors } = await fixture(t, { query: '?mode=signup', slowUnverifiedReload: true });
+  // Left by an earlier account that verified in this browser.
+  await page.evaluate(() => localStorage.setItem('emailJustVerified', String(Date.now())));
+  await emailSignup(page);
+  // The email is sent while the check still runs; the check then finds the account unverified.
+  await verifyStatus(page, /Verification detected, syncing status/);
+  assert.deepEqual(await followUps(page), ['Synthetic Candidate']);
+  assert.equal(await page.locator('#resendVerifyBtn').isEnabled(), true);
+  assert.equal((await page.locator('#resendVerifyBtn').textContent()).includes('Sending'), false);
   assert.deepEqual(errors, []);
 });
 

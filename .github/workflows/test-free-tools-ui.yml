@@ -14,6 +14,7 @@ on:
       - 'js/verify-email.js'
       - 'js/terms-acceptance.js'
       - 'js/signup-receipt.js'
+      - 'js/signup-follow-up.js'
       - 'js/auth-timing.js'
       - 'dashboard.html'
       - 'js/auth-action.js'

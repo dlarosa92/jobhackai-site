@@ -10,7 +10,7 @@ import authManager, { waitForAuthReady, AUTH_PENDING } from './firebase-auth.js'
 import { identifyUser } from './analytics.js';
 import { createAuthToolReturn } from './auth-tool-return.js';
 import { holdTermsAcceptance, releaseHeldTermsAcceptance, clearHeldTermsAcceptance, recordTermsAcceptance } from './terms-acceptance.js';
-import { sendHeldSignup } from './signup-receipt.js';
+import { holdSignupReceipt, sendHeldSignup } from './signup-receipt.js';
 import { markNavigation, markSessionFound } from './auth-timing.js';
 
 const toolReturn = createAuthToolReturn(window.location);
@@ -814,52 +814,37 @@ document.addEventListener('DOMContentLoaded', async function() {
         // waits; the next signed in page retries one that is not confirmed.
         recordTermsAcceptance(newUser, termsHold);
 
-        // Fire GA4 sign_up event + tie GA session to Firebase UID. This is
-        // the single most important conversion event for the funnel; gating
-        // is handled inside trackEventSafe (no-op without consent).
+        // The sign_up event is the funnel's main conversion. This page is
+        // about to leave, so it only writes a one use receipt to the tab; the
+        // verify email page, which opens next and stays open, sends the event
+        // (consent is checked there, inside trackEventSafe). A tab that cannot
+        // keep the receipt sends the event from here instead.
         try {
-          const uid = newUser?.uid;
           let plan = selectedPlan || 'free';
           try {
             const stored = sessionStorage.getItem('selectedPlan');
             if (stored) plan = JSON.parse(stored).planId || plan;
           } catch (_) {}
-          // identifyUser sets the GA `user_id` *and* calls
-          // clarity('identify', uid). Must fire BEFORE the sign_up event
-          // so GA4 attaches the user_id to that event — gtag('set', ...)
-          // only applies to subsequent events. Both calls now route
-          // through cookie-consent.js's queue, so even if GA hasn't
-          // loaded yet they're flushed in order.
-          if (uid) identifyUser(uid);
-          if (window.JHA?.trackEventSafe) {
-            window.JHA.trackEventSafe('sign_up', {
-              method: 'email',
-              plan: plan,
-              transport_type: 'beacon'
-            });
+          // Session recording attribution: queued, never awaited.
+          if (newUser?.uid) identifyUser(newUser.uid);
+          if (!holdSignupReceipt(newUser, true, 'email', { plan })) {
+            // Neither held nor sent. An earlier copy of the receipt module,
+            // kept by the browser, does not take email signups.
+            window.JHA?.trackEventSafe?.('sign_up', { method: 'email', transport_type: 'beacon' });
           }
         } catch (analyticsErr) {
-          console.warn('Analytics sign_up event failed (non-blocking):', analyticsErr);
+          console.warn('Analytics sign_up receipt failed (non-blocking):', analyticsErr);
         }
 
-        const emailForVerify = newUser?.email || email;
+        // The verify email page sends the verification email (it claims the
+        // note signUp left in the tab). `sent` is only passed when this page
+        // had to send it itself. The address is not put in the URL: the
+        // verify page reads it from the signed in account.
         const verifyUrl = new URL('verify-email.html', window.location.href);
-        if (emailForVerify) {
-          verifyUrl.searchParams.set('email', emailForVerify);
-        }
         if (result.verificationEmailSent === false) {
           verifyUrl.searchParams.set('sent', '0');
         } else if (result.verificationEmailSent === true) {
           verifyUrl.searchParams.set('sent', '1');
-        }
-        const flushAnalyticsBeforeNavigate =
-          window.JHA?.cookieConsent?.flushAnalyticsBeforeNavigate;
-        if (typeof flushAnalyticsBeforeNavigate === 'function') {
-          try {
-            await flushAnalyticsBeforeNavigate();
-          } catch (flushErr) {
-            console.warn('Analytics flush before navigate failed (non-blocking):', flushErr);
-          }
         }
         navigate(toolReturn.carryTo(verifyUrl.href));
         return;
