@@ -21,5 +21,11 @@ export function deletionWorkerSettings(env) {
   if(!['audit','execute'].includes(mode) || !['dev','qa','prod'].includes(environment) ||
       (scope!==null && (typeof scope!=='string'||!scope||scope.length>128||/\s/.test(scope))) ||
       (mode==='execute' && environment!=='prod' && !scope))throw new Error('inactivity_configuration_invalid');
-  return {mode,environment,scope,noticeSending:deletionNoticeSending(env)};
+  // Outside production, sending keeps the one disposable account rule that
+  // execute mode enforces above: 'enabled' without INACTIVITY_TEST_UID fails
+  // closed as 'invalid' instead of throwing, so every notice is held, retention
+  // and inactivity work still run, and the run reports one failure for review.
+  let noticeSending=deletionNoticeSending(env);
+  if(noticeSending==='enabled' && environment!=='prod' && !scope)noticeSending='invalid';
+  return {mode,environment,scope,noticeSending};
 }
