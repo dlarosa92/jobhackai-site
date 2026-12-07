@@ -290,7 +290,10 @@ const hearsActivity = page => page.evaluate(() => {
   new BroadcastChannel('inactivity-tracker').addEventListener('message', event => { if (event.data?.type === 'activity') window.__activityHeard += 1; });
 });
 const activityHeard = page => page.evaluate(() => window.__activityHeard);
-const act = page => page.evaluate(() => { document.dispatchEvent(new MouseEvent('click', { bubbles: true })); document.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'a' })); });
+// Real input, as a person gives it: the pointer moves and a key goes down.
+const act = async page => { await page.mouse.move(12, 14); await page.mouse.move(40, 60); await page.keyboard.press('Shift'); };
+// An event a script made up.
+const pretend = page => page.evaluate(() => { document.dispatchEvent(new MouseEvent('click', { bubbles: true })); document.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'a' })); });
 
 for (const address of ['/mock-interview.html', '/help.html']) {
   test(`a signed in tab on ${address}, which has no inactivity tracker, tells the other tabs the person is active`, async () => {
@@ -323,6 +326,9 @@ test('a tab with no session reports no activity, and a page can report it for a 
     assert.equal(await activityHeard(listener), 0, 'a visitor keeps nobody signed in');
     const page = await s.open('/help.html', member);
     await page.waitForFunction(() => window.__sdk?.reports.includes('member') && !!window.JHASessionActivity);
+    await pretend(page);
+    await quiet(listener);
+    assert.equal(await activityHeard(listener), 0, 'an event a script made up is not the person');
     await page.evaluate(() => window.JHASessionActivity.note());
     await quiet(listener);
     assert.equal(await activityHeard(listener), 1);
@@ -334,7 +340,6 @@ test('activity in a tab without the tracker resets the inactivity timers of a ta
   try {
     const tracked = await s.open('/dashboard.html', member);
     await signedIn(tracked);
-    await tracked.waitForFunction(() => !!window.JobHackAIInactivityTracker || !!window.InactivityTracker || true);
     await quiet(tracked); await quiet(tracked);
     const resets = [];
     tracked.on('console', message => { if (/\[INACTIVITY\] Timers reset/.test(message.text())) resets.push(message.text()); });
