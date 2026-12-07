@@ -608,6 +608,67 @@ test('an acceptance the device cannot store is still sent, and its hold stays un
   }
 });
 
+// LinkedIn in the same window: callback.js stores the new session token, and
+// the next page binds the hold through it.
+const linkedInToken = (uid, signedInAt) => sessionToken({ user_id: uid, auth_time: Math.floor(signedInAt / 1000), firebase: { sign_in_provider: 'oidc.linkedin.com' } });
+
+test('a LinkedIn same window sign in binds through its new session token, for an account already in the tab and on a device that cannot store', async () => {
+  const MIN = 60 * 1000;
+  const realSetItem = localStorage.setItem;
+  try {
+    // The account was already signed in here: only its new sign in may bind.
+    reset();
+    let terms = await loadPage();
+    sessionStorage.setItem('firebase_id_token', linkedInToken('member', Date.now() - 10 * MIN));
+    sdkSession('member', 'oidc.linkedin.com', Date.now() - 10 * MIN + 2000);
+    terms.holdTermsAcceptance('oidc.linkedin.com');
+    sessionStorage.setItem('firebase_id_token', linkedInToken('member', Date.now() + 1000));
+    terms = await loadPage();
+    const restored = user('member', 'oidc.linkedin.com', { createdAt: Date.now() - DAY, signedInAt: Date.now() - 10 * MIN + 2000 });
+    assert.equal(await terms.retryPendingTermsAcceptance(restored), true);
+    assert.equal(requests.length, 1);
+    assert.equal(held(), null);
+
+    // The device cannot store it: the page that binds it sends it all the same.
+    reset();
+    terms = await loadPage();
+    terms.holdTermsAcceptance('oidc.linkedin.com');
+    sessionStorage.setItem('firebase_id_token', linkedInToken('member', Date.now() + 1000));
+    localStorage.setItem = () => { throw new Error('QuotaExceededError'); };
+    terms = await loadPage();
+    assert.equal(await terms.retryPendingTermsAcceptance(user('member', 'oidc.linkedin.com', { createdAt: Date.now() - DAY })), true);
+    assert.equal(requests.length, 1);
+    assert.equal(bound(), null, 'never stored');
+    assert.equal(held(), null, 'confirmed: the hold is used up');
+  } finally {
+    localStorage.setItem = realSetItem;
+  }
+});
+
+// Nothing on the device would send it later, so it cannot wait for an earlier
+// request of other versions to settle: the page may leave before that.
+test('an acceptance the device cannot store is sent at once, not after an earlier request for other versions', async () => {
+  const realSetItem = localStorage.setItem;
+  try {
+    reset();
+    const terms = await loadPage();
+    localStorage.setItem(BOUND_KEY, JSON.stringify({ owner: { at: Date.now() - DAY, termsVersion: '0.9', privacyVersion: '2024-01-01' } }));
+    respond = () => new Promise(() => {});
+    terms.retryPendingTermsAcceptance(user('owner', 'google.com'));
+    await settle();
+    assert.equal(requests.length, 1);
+    localStorage.setItem = () => { throw new Error('QuotaExceededError'); };
+    terms.recordTermsAcceptance(user('owner', 'google.com'), 'no-such-flow');
+    await settle();
+    await settle();
+    assert.equal(requests.length, 2, 'sent while the earlier request is still unanswered');
+    assert.deepEqual(JSON.parse(requests[1].init.body), { termsVersion: terms.TERMS_VERSION, privacyVersion: terms.PRIVACY_VERSION });
+    assert.equal(timersScheduled, 0);
+  } finally {
+    localStorage.setItem = realSetItem;
+  }
+});
+
 test('the flow that signs the account in sends the versions its own hold was given under', async () => {
   reset();
   const terms = await loadPage();
