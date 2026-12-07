@@ -654,11 +654,26 @@ test('the page asks for the address the host serves, not the ".html" one it woul
   await attempt;
   assert.deepEqual(paid.redirects, ['https://checkout.stripe.test/session.html?x=1']);
 
-  // A local static server only knows the file names.
-  const local = harness({ host: 'http://localhost:8788' });
-  local.authReady.resolve(local.user);
-  assert.equal(await local.backgroundCheck(), true);
-  assert.deepEqual(local.redirects, ['/dashboard.html']);
+  // A local static server only knows the file names, however it is reached.
+  for (const host of ['http://localhost:8788', 'http://127.0.0.1:8788', 'http://jobhackai.local', 'http://192.168.1.20:8080', 'http://[::1]:8080', 'http://app.localhost:8788']) {
+    const local = harness({ host });
+    local.authReady.resolve(local.user);
+    assert.equal(await local.backgroundCheck(), true);
+    assert.deepEqual(local.redirects, ['/dashboard.html'], host);
+  }
+});
+
+test('the direct address keeps the query and the hash, and never names another host', () => {
+  const source = readFileSync(new URL('../../../../js/login-page.js', import.meta.url), 'utf8');
+  const body = source.slice(source.indexOf('function directAddress(target) {'), source.indexOf('// Once Firebase has confirmed a sign in'));
+  const directAddress = new Function('window', 'URL', body + '; return directAddress;')({ location: { href: 'https://app.jobhackai.io/login?plan=free' } }, URL);
+  const same = target => assert.equal(directAddress(target), target, target);
+  assert.equal(directAddress('/verify-email.html?sent=1&redirect=%2Fdashboard.html'), '/verify-email?sent=1&redirect=%2Fdashboard.html');
+  assert.equal(directAddress('/linkedin-optimizer.html#results'), '/linkedin-optimizer#results');
+  assert.equal(directAddress('https://app.jobhackai.io/dashboard.html?paid=1'), '/dashboard?paid=1');
+  assert.equal(directAddress('pricing.html'), '/pricing');
+  for (const target of ['/index.html', '/auth/action/index.html', '/dashboard', '/a.HTML', 'https://checkout.stripe.test/c.html',
+    'https://app.jobhackai.io//other.test/a.html', '/.//other.test/a.html', '//other.test/a.html', 'javascript:void(0)']) same(target);
 });
 
 test('signup CTA mode opens signup without a plan, preserving plan precedence', () => {

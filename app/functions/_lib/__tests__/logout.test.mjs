@@ -73,11 +73,24 @@ test('a logout that follows another tab\'s logout signs out without telling the 
 });
 
 test('on a local static server logout asks for the file name', async () => {
-  for (const hostname of ['localhost', '127.0.0.1', 'jobhackai.local']) {
+  for (const hostname of ['localhost', '127.0.0.1', 'jobhackai.local', '192.168.1.20', '[::1]', 'app.localhost']) {
     const p = navigationPage({ hostname });
     await p.logout();
-    assert.deepEqual(p.steps.filter(step => step[0] === 'redirect'), [['redirect', '/login.html', '1']]);
+    assert.deepEqual(p.steps.filter(step => step[0] === 'redirect'), [['redirect', '/login.html', '1']], hostname);
   }
+});
+
+test('every script that sends a tab to the login page uses one rule for a local static server', () => {
+  const rule = /\/\^\(localhost\|[^\n]*?\$\//;
+  const rules = ['js/login-page.js', 'js/navigation.js', 'js/static-auth-guard.js', 'js/universal-logout.js'].map(file => {
+    const found = read(file).match(rule);
+    assert.ok(found, file);
+    return found[0];
+  });
+  assert.equal(new Set(rules).size, 1, rules.join('\n'));
+  const local = new RegExp(rules[0].slice(1, -1));
+  for (const hostname of ['localhost', '127.0.0.1', '10.0.0.5', '[::1]', 'jobhackai.local', 'app.localhost']) assert.ok(local.test(hostname), hostname);
+  for (const hostname of ['app.jobhackai.io', 'dev.jobhackai.io', 'qa.jobhackai.io', 'localhost.example.com', 'mylocalhost']) assert.ok(!local.test(hostname), hostname);
 });
 
 // ------------------------------------------------------------- firebase-auth
