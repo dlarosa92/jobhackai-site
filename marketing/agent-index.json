@@ -18,9 +18,9 @@
       "path": "/blog.md",
       "title": "JobHackAI Blog | Job Search Tips, Resume & LinkedIn Guides",
       "description": "Actionable job search tips, resume optimization guides, LinkedIn strategies, and interview prep from the JobHackAI team. Published weekly.",
-      "source_sha256": "3d9fe650fb15310ae6e666e835965014280a8668b9a4717579441adf1abf4f1b",
-      "markdown_sha256": "0a42df5b632d8be3efd30b3a6b90f7cf1207f5b89fbd26435d330e7144e1ce86",
-      "bytes": 5163
+      "source_sha256": "cee31db6f9253d19d55b722d03ce1747e6bd847b9415a1c86bf55183ecd2c5b1",
+      "markdown_sha256": "6ad073bb69023f153a81733d828dd2e06e0a554e2c611e5c9a9b0272e762a9ee",
+      "bytes": 7585
     },
     {
       "url": "https://jobhackai.io/blog/68-5-days-response-gap-job-search-burnout",
@@ -51,6 +51,16 @@
       "source_sha256": "b02051df1abee53d84d07fc95b272c42828a482ca8d6e5c7d8ca2c934565134b",
       "markdown_sha256": "cb8ac0a145f76ecc34fdaf27c0549271b9fb1551e6652a2c437fb3992dda0b8f",
       "bytes": 7405
+    },
+    {
+      "url": "https://jobhackai.io/blog/behavioral-interview-answers-real-evidence",
+      "markdown": "https://jobhackai.io/blog/behavioral-interview-answers-real-evidence.md",
+      "path": "/blog/behavioral-interview-answers-real-evidence.md",
+      "title": "Behavioral Interview Answers: Use Real Evidence | JobHackAI Blog",
+      "description": "Prepare behavioral interview answers with a practical evidence worksheet, a fictional worked example and follow-up questions, even without impressive metrics.",
+      "source_sha256": "e775033fdae3c3b1084f67dc0e8d38b89aa38b3821be151bdd576edb1534a8af",
+      "markdown_sha256": "9dbc68283427016fc5ccee71d421d1fbf858a8166b43555d9b12a602159f397c",
+      "bytes": 13017
     },
     {
       "url": "https://jobhackai.io/blog/behavioral-interview-anxiety",
@@ -101,6 +111,36 @@
       "source_sha256": "5c51ee3b1e8f9df00b73e4bd926ca620dcd9ec7d21821ec8a3c1237125099a64",
       "markdown_sha256": "05103512162efbef98fb19f2efe6f9fd98061c39718cc82aa7d55147cf2c94e6",
       "bytes": 6361
+    },
+    {
+      "url": "https://jobhackai.io/blog/how-to-answer-tell-me-about-yourself",
+      "markdown": "https://jobhackai.io/blog/how-to-answer-tell-me-about-yourself.md",
+      "path": "/blog/how-to-answer-tell-me-about-yourself.md",
+      "title": "How to Answer “Tell Me About Yourself” in an Interview | JobHackAI Blog",
+      "description": "Build an introduction around your current work, one relevant example and why this role fits. Includes two illustrative answers and a short practice exercise.",
+      "source_sha256": "519602cd4a9db8c4461df4fc0b6ef086679eabfa396561e170d270c859b51701",
+      "markdown_sha256": "2faa282f73a98a06f414936012002757e59c83a371d8a63f0d0a3161f022c922",
+      "bytes": 5936
+    },
+    {
+      "url": "https://jobhackai.io/blog/how-to-prepare-a-salary-range-and-a-private-minimum",
+      "markdown": "https://jobhackai.io/blog/how-to-prepare-a-salary-range-and-a-private-minimum.md",
+      "path": "/blog/how-to-prepare-a-salary-range-and-a-private-minimum.md",
+      "title": "How to Prepare a Salary Range and a Private Minimum for an Interview | JobHackAI Blog",
+      "description": "Prepare two numbers before the salary conversation: a defensible range to share and a private minimum to keep. Includes early-screen and later-stage answer examples.",
+      "source_sha256": "618eb857e752c77d32e369570eff3e721bc4313f5ea0536f0df0bd21dfe64d05",
+      "markdown_sha256": "b24875f7cc88ad5e86e92b2e41e5585437252b0d0ed9000721ce85153dc0319d",
+      "bytes": 12291
+    },
+    {
+      "url": "https://jobhackai.io/blog/how-to-prepare-for-a-phone-screen-interview",
+      "markdown": "https://jobhackai.io/blog/how-to-prepare-for-a-phone-screen-interview.md",
+      "path": "/blog/how-to-prepare-for-a-phone-screen-interview.md",
+      "title": "How to Prepare for a Phone Screen Interview | JobHackAI Blog",
+      "description": "Prepare for a phone screen with a practical plan for your space, materials, spoken answers, salary and scheduling questions, and a read-aloud practice drill.",
+      "source_sha256": "2f0dda041054b20599a1a6e764cf3087d8fd99057c810c70d6e2ff764c9f7025",
+      "markdown_sha256": "0c241e012572ac564eeb2e359564c7618647ba4b45d3de3781f1679ad048d7e5",
+      "bytes": 11806
     },
     {
       "url": "https://jobhackai.io/blog/linkedin-profile-optimization",

@@ -43,6 +43,56 @@ window.BLOG_POSTS = [
     "featured": false
   },
   {
+    "slug": "how-to-prepare-for-a-phone-screen-interview",
+    "title": "How to Prepare for a Phone Screen Interview",
+    "excerpt": "Prepare for a phone screen with a practical plan for your space, materials, spoken answers, salary and scheduling questions, and a read-aloud practice drill.",
+    "category": "Interview Prep",
+    "date": "2026-10-24",
+    "readTime": 7,
+    "author": "JobHackAI",
+    "featured": false
+  },
+  {
+    "slug": "behavioral-interview-answers-real-evidence",
+    "title": "Behavioral Interview Answers: Show Real Impact With the Evidence You Have",
+    "excerpt": "Prepare behavioral interview answers with a practical evidence worksheet, a fictional worked example and follow-up questions, even without impressive metrics.",
+    "category": "Interview Prep",
+    "date": "2026-10-10",
+    "readTime": 8,
+    "author": "JobHackAI",
+    "featured": true
+  },
+  {
+    "slug": "how-to-prepare-a-salary-range-and-a-private-minimum",
+    "title": "How to Prepare a Salary Range and a Private Minimum for an Interview",
+    "excerpt": "Prepare two numbers before the salary conversation: a defensible range to share and a private minimum to keep. Includes early-screen and later-stage answer examples.",
+    "category": "Interview Prep",
+    "date": "2026-10-09",
+    "readTime": 7,
+    "author": "JobHackAI",
+    "featured": false
+  },
+  {
+    "slug": "what-to-expect-from-a-voice-mock-interview",
+    "title": "What to expect from a JobHackAI Voice Mock Interview",
+    "excerpt": "See how to choose your role, answer aloud, handle follow-up questions, and review feedback. Includes the free preview and paid full report.",
+    "category": "Interview Prep",
+    "date": "2026-09-29",
+    "readTime": 4,
+    "author": "JobHackAI",
+    "featured": false
+  },
+  {
+    "slug": "how-to-answer-tell-me-about-yourself",
+    "title": "How to Answer “Tell Me About Yourself” in an Interview",
+    "excerpt": "Build an introduction around your current work, one relevant example and why this role fits. Includes two illustrative answers and a short practice exercise.",
+    "category": "Interview Prep",
+    "date": "2026-09-29",
+    "readTime": 4,
+    "author": "JobHackAI",
+    "featured": false
+  },
+  {
     "slug": "compare-mobile-detailing-cincinnati-nky",
     "title": "Comparing mobile detailers in Cincinnati and Northern Kentucky",
     "excerpt": "A practical guide to comparing mobile detailing quotes in Cincinnati and Northern Kentucky: what packages include, how vehicle condition and on-site requirements change the price, and the questions to ask before you book.",
@@ -60,7 +110,7 @@ window.BLOG_POSTS = [
     date: '2026-05-23',
     readTime: 7,
     author: 'JobHackAI Team',
-    featured: true,
+    featured: false,
   },
   {
     slug: 'below-1-0-leverage-gap-resume',
@@ -104,8 +154,8 @@ window.BLOG_POSTS = [
   },
   {
     slug: 'mock-interview-online',
-    title: 'Mock Interview Online: Why Real-Time Practice Is Your Secret Weapon',
-    excerpt: 'Stop reading interview tips and start practicing. Real-time mock interview sessions build the structured communication skills that actually win job offers.',
+    title: 'Mock Interview Online: How to Run a Useful Practice Session',
+    excerpt: 'Choose a relevant question, practice a specific example, and review one change at a time. A practical guide to typed and spoken interview preparation.',
     category: 'Interview Prep',
     date: '2026-03-18',
     readTime: 9,
