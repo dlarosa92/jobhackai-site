@@ -75,7 +75,7 @@ function acceptedWarning(f) {
     SELECT 'notice',auth_id,email,'sent','old_receipt',deletion_warning_sent_at FROM users;`);
 }
 
-test('audit is bounded and read-only, and database candidates are not claimed as provider-verified eligibility',async t=>{
+test('audit inactivity work is bounded and makes no inactivity writes, and database candidates are not claimed as provider-verified eligibility',async t=>{
   const f=setup(t);delete f.env.INACTIVITY_MODE;delete f.env.INACTIVITY_TEST_UID;
   for(let id=2;id<=7;id++)f.db.exec(`INSERT INTO users(id,auth_id,email,last_login_at) VALUES(${id},'owner${id}','owner${id}@example.test','2020-01-01 00:00:00')`);
   const first=await f.run();assert.equal(first.mode,'audit');assert.equal(first.database_candidates,5);assert.equal(first.next_user_id,5);
@@ -164,6 +164,16 @@ test('scheduled completion delivery failures count in audit mode only when sendi
   f.env.DELETION_NOTICE_SENDING='true';const invalid=await f.run();
   assert.equal(invalid.notifications.sending,'invalid');assert.equal(invalid.failed,1);await assert.rejects(f.tick(),/inactivity_batch_requires_review/);
   assert.equal((await f.notice()).state,'pending');assert.equal((await f.notice()).attempts,0);assert.equal(f.sent().length,0);
+});
+for(const environment of ['dev','qa'])test(`scheduled completion enabled in ${environment} audit mode without INACTIVITY_TEST_UID sends nothing and fails the tick`,async t=>{
+  const f=setup(t);acceptedWarning(f);await f.run();
+  f.env.ENVIRONMENT=environment;f.env.FRONTEND_URL=`https://${environment}.jobhackai.io`;
+  delete f.env.INACTIVITY_MODE;delete f.env.INACTIVITY_TEST_UID;delete f.env.FIREBASE_SERVICE_ACCOUNT_JSON;delete f.env.STRIPE_SECRET_KEY;
+  const result=await f.run();assert.equal(result.mode,'audit');assert.equal(result.notifications.sending,'invalid');
+  assert.equal(result.notifications.eligible,1);assert.equal(result.failed,1);assert.equal(result.uncertain,0);
+  await assert.rejects(f.tick(),/inactivity_batch_requires_review/);
+  const notice=await f.notice();assert.equal(notice.state,'pending');assert.equal(notice.attempts,0);assert.equal(notice.execution_token,null);
+  assert.equal(f.sent().length,0);
 });
 test('scheduled completion held in execute mode completes erasure and never sends or fails',async t=>{
   const f=setup(t);delete f.env.DELETION_NOTICE_SENDING;acceptedWarning(f);

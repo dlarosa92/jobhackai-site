@@ -113,6 +113,32 @@ test('an invalid sending setting holds every notice, keeps retention running and
   assert.equal(redacted,1);assert.equal(await f.db.prepare("SELECT email FROM account_deletion_notifications WHERE job_id='other-job'").first('email'),null);
   assert.deepEqual(await f.row(),before);assert.equal(f.calls.length,0);
 });
+for(const environment of ['dev','qa'])test(`${environment} sending without INACTIVITY_TEST_UID holds every notice and reports one failure in any mode`,async t=>{
+  const f=setup(t);f.env.ENVIRONMENT=environment;f.env.FRONTEND_URL=`https://${environment}.jobhackai.io`;
+  delete f.env.INACTIVITY_MODE;delete f.env.INACTIVITY_TEST_UID;
+  f.db.exec(`INSERT INTO account_deletion_jobs(id,auth_id,phase,kv_keys_json) VALUES('job-other','other','complete','[]'),('job-gone','gone','complete','[]');
+    INSERT INTO account_deletion_admissions(id,auth_id,origin,state) VALUES('job-other','other','user_request','complete'),('job-gone','gone','user_request','complete');
+    INSERT INTO account_deletion_notifications(job_id,email) VALUES('job-other','other@example.test');
+    INSERT INTO account_deletion_notifications(job_id,email,expires_at) VALUES('job-gone','gone@example.test','2000-01-01');`);
+  const notice=id=>f.db.prepare('SELECT * FROM account_deletion_notifications WHERE job_id=?').bind(id).first();
+  const owner=await f.row(),other=await notice('job-other');
+  const unscoped=await f.run();
+  assert.equal(unscoped.mode,'audit');assert.equal(unscoped.sending,'invalid');assert.equal(unscoped.failed,1);assert.equal(unscoped.eligible,2);
+  for(const key of ['accepted','rejected','uncertain','skipped'])assert.equal(unscoped[key],0,key);
+  assert.equal(unscoped.addresses_redacted,1);assert.equal((await notice('job-gone')).email,null);
+  assert.deepEqual(await f.row(),owner);assert.deepEqual(await notice('job-other'),other);assert.equal(f.calls.length,0);
+  f.env.INACTIVITY_MODE='execute';await assert.rejects(f.run(),/inactivity_configuration_invalid/);assert.equal(f.calls.length,0);
+  delete f.env.INACTIVITY_MODE;f.env.INACTIVITY_TEST_UID='owner';
+  const scoped=await f.run();assert.equal(scoped.sending,'enabled');assert.equal(scoped.accepted,1);assert.equal(scoped.failed,0);
+  assert.equal(f.calls.length,1);assert.deepEqual(JSON.parse(f.calls[0].body).to,['owner@example.test']);
+  assert.deepEqual(await notice('job-other'),other);
+});
+test('production sending without INACTIVITY_TEST_UID is not limited to one account',async t=>{
+  const f=setup(t);f.env.ENVIRONMENT='production';f.env.FRONTEND_URL='https://app.jobhackai.io';
+  delete f.env.INACTIVITY_MODE;delete f.env.INACTIVITY_TEST_UID;
+  const result=await f.run();assert.equal(result.sending,'enabled');assert.equal(result.accepted,1);assert.equal(result.failed,0);
+  assert.equal(f.calls.length,1);assert.equal((await f.row()).state,'sent');
+});
 for(const outcome of ['timeout','malformed',408,409,429,503])test(`ambiguous completion outcome ${outcome} is never automatically resent`,async t=>{
   const f=setup(t);f.state.outcome=outcome;assert.equal((await f.run()).uncertain,1);
   assert.equal((await f.row()).state,'needs_review');assert.ok((await f.row()).execution_token);

@@ -1,6 +1,6 @@
 # Inactive-account cleanup and saved deletion recovery
 
-This draft replaces the old Firebase-first, best-effort cleanup. All environments default to `INACTIVITY_MODE="audit"`. The hourly schedule, configuration and migration 028 are not deployed. Do not enable execution until the remaining recovery/reconciliation and external-writer checks in `docs/account-deletion-recovery.md` pass.
+This draft replaces the old Firebase-first, best-effort cleanup. All environments default to `INACTIVITY_MODE="audit"`. Dev and QA run this build hourly in audit mode; production receives it only at release. Execution is not enabled anywhere. Do not enable execution until the remaining recovery/reconciliation and external-writer checks in `docs/account-deletion-recovery.md` pass.
 
 An audit reads at most five database candidates and reports `next_user_id`; pass `afterUserId` to inspect the next audit page. It does not call Firebase or Stripe, send inactivity warnings, mutate KV, claim operations, set warning flags or advance the stored cursor. A database candidate is not verified deletion eligibility. Completion notice retention and sending, and the conversion of deletion tombstone addresses, are not inactivity work: they run in every mode as described below.
 
@@ -30,9 +30,10 @@ Completion notices follow user requested deletions as well as inactivity cleanup
 
 * Redaction of expired addresses and the purge of old receipts run on every invocation in every mode, with the same batch limits, `INACTIVITY_TEST_UID` scope and race rules.
 * Sending is controlled by `DELETION_NOTICE_SENDING`. Only the exact value `enabled` sends, and it then still requires `RESEND_API_KEY` and the environment's exact `FRONTEND_URL`. Absent, empty or `held` holds: eligible notices are counted, and nothing is claimed, sent or counted as a failure. Any other value is invalid and fails closed: it holds like `held` but reports one failure so the run is marked for review.
+* In dev and QA, sending also requires `INACTIVITY_TEST_UID`, the same single disposable account rule that execute mode enforces, and then reaches only that account's notice. `enabled` without it is treated as invalid in any mode: every notice is held, retention still runs, and the run reports one failure.
 * While sending is not held, notice failures and uncertain outcomes are added to the batch's `failed` and `uncertain` counters in every mode, which makes the scheduled run fail. In execute mode they also hold the inactivity cursor, as before. An expired address backlog left after a redaction pass is reported as `retention_failed` in every mode (and still holds the execute cursor); `retention_failed` fails the scheduled run without moving or holding the cursor.
 
-Dev and QA hold sending: their configuration sets no `DELETION_NOTICE_SENDING` and no secrets. Production also holds until release. The release enables completion notices by adding `DELETION_NOTICE_SENDING = "enabled"` to `[env.production.vars]` and putting the `RESEND_API_KEY` secret on the production worker. Keep the hourly schedule running in every environment: an unsent notice's address expires seven days after the deletion completes, so a stopped schedule both delays redaction and lets notices expire unsent.
+Dev and QA hold sending: their configuration sets no `DELETION_NOTICE_SENDING` and no secrets. Completion notice QA there sets `DELETION_NOTICE_SENDING = "enabled"`, the `RESEND_API_KEY` secret and `INACTIVITY_TEST_UID` for one disposable account together. Production also holds until release. The release enables completion notices by adding `DELETION_NOTICE_SENDING = "enabled"` to `[env.production.vars]` and putting the `RESEND_API_KEY` secret on the production worker. Keep the hourly schedule running in every environment: an unsent notice's address expires seven days after the deletion completes, so a stopped schedule both delays redaction and lets notices expire unsent.
 
 ### Deletion tombstone addresses
 
