@@ -2,7 +2,7 @@
 
 The existing develop Pages marketing alias has no local consent API and keeps analytics disabled. It is useful for content review, but cannot verify the marketing-to-app campaign journey required before release.
 
-The QA marketing hostname is `qa-marketing.jobhackai.io`, paired with `qa.jobhackai.io`. Only those two exact hosts opt into the existing QA GA stream G-VH888WWY3M. Marketing sends consent to the QA app; its navigation and blog CTAs also target QA. The host is explicitly noindex/nofollow and no-store. Arbitrary Pages previews remain off by default.
+The QA marketing hostname is `qa-marketing.jobhackai.io`, paired with `qa.jobhackai.io`. Only those two exact hosts opt into the existing QA GA stream G-VH888WWY3M. Marketing sends consent to the QA app; its navigation and blog CTAs also target QA. The host is explicitly noindex/nofollow. It was also `no-store` until December 2026; it now caches as production does, so QA shows what a returning visitor's browser keeps. Arbitrary Pages previews remain off by default.
 
 QA uses `jha_client_id_qa`, `jha_campaign_qa_v2`, and GA's `jha_qa` cookie prefix across the shared jobhackai.io cookie domain. Production retains its existing names and measurement destination. Dev uses its own host-only client cookie. Server consent and checkout attribution read only their configured environment's client cookie; conflicting duplicates are rejected as an identity source. This intentionally starts new anonymous QA/dev browser identities rather than copying production identities into testing. Existing authenticated account consent remains authoritative. Internal QA links preserve the external acquisition campaign.
 
