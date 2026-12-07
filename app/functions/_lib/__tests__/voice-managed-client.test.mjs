@@ -2,6 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createVoiceClientHarness, PLAN_PAYLOAD, scoredSessionPayload } from './helpers/voice-client-harness.mjs';
 const deferred=()=>{let resolve,reject;const promise=new Promise((r,j)=>{resolve=r;reject=j;});return {promise,resolve,reject};};
+// The page re-asks about a closure reported as in flight after these delays.
+const RECHECKS=[2000,4000,7000];
+const instantRechecks=ms=>RECHECKS.includes(ms)?0:ms;
+const inFlight=()=>({__status:202,connectionClosed:false,closureNeedsReview:false});
+const pause=async(h,ms)=>{await new Promise(resolve=>setTimeout(resolve,ms));await h.settle();};
+const until=async(h,done)=>{for(let i=0;i<400 && !done();i++)await pause(h,5);};
 const mic=()=>{const track={enabled:true,stop(){this.enabled=false;}};return {track,getTracks:()=>[track],getAudioTracks:()=>[track]};};
 function fixture(t,options={}) {
   let opened=0;
@@ -14,7 +20,7 @@ function fixture(t,options={}) {
     '/api/voice/session/':url=>url.includes('/complete')?{status:'completed',saved:true,connectionClosed:true}:{scorecardReady:false},
     '/api/voice/connection':(url,init)=>{
       const body=JSON.parse(init.body);
-      return body.action==='close'?{connectionClosed:true,sessionReserved:true}:answer(body);
+      return body.action==='close'?(options.closeAnswer?options.closeAnswer(body):{connectionClosed:true,sessionReserved:true}):answer(body);
     },...options.routes
   };
   const h=createVoiceClientHarness({...options,routes});t.after(()=>h.dispose());
@@ -86,13 +92,14 @@ test('End while microphone permission is pending records closure and never attac
 
 test('End aborts a pending managed SDP exchange and ignores a successful late answer',async t=>{
   const answer=deferred();let body;
-  const f=fixture(t,{routes:{'/api/voice/connection':(url,init)=>{
+  const f=fixture(t,{timerDelay:instantRechecks,routes:{'/api/voice/connection':(url,init)=>{
     const data=JSON.parse(init.body);if(data.action==='close')return {connectionClosed:false};body=data;return answer.promise;
   },'/api/voice/session/':()=>({__status:202,status:'ending',saved:false,connectionClosed:false})}});
   await f.h.ready();f.h.el('vi-role').value='Engineer';const starting=f.h.click('vi-start-btn');await f.h.settle();
   const pc=f.h.peerConnection();await f.h.endInterview();answer.resolve(f.answer(body));await starting;
   assert.equal(f.opens()[0].signal.aborted,true);assert.equal(pc.remoteDescription,undefined);
   assert.equal(pc.connectionState,'closed');assert.ok(pc.tracks.every(track=>!track.enabled));
+  await until(f.h,()=>f.h.el('vi-save-retry').style.display==='');assert.equal(f.h.completeBodies().length,1+RECHECKS.length);
   assert.match(f.h.el('vi-save-status').textContent,/still pending/);assert.equal(f.h.el('vi-save-retry').style.display,'');
   assert.equal(f.h.logs.filter(l=>l[0]==='alert').length,0);
 });
@@ -258,16 +265,69 @@ test('an active call records End before transcript flush and keeps its peer unti
   assert.equal(f.h.peerConnection().connectionState,'closed');assert.ok(f.h.completeBodies()[0].transcript.some(turn=>turn.text.includes('support tickets')));
 });
 
-test('saved transcript with in-flight closure keeps an exact retry payload and does not claim completion',async t=>{
-  let attempts=0;
-  const f=fixture(t,{routes:{'/api/voice/session/':url=>url.includes('/complete')
-    ? (++attempts===1?{__status:202,status:'completed',saved:true,connectionClosed:false}:{status:'completed',saved:true,connectionClosed:true})
-    : {scorecardReady:false}}});
-  await live(f);await f.h.endInterview();
-  assert.match(f.h.el('vi-save-status').textContent,/Interview saved.*needs confirmation/);
-  assert.equal(f.h.requests.filter(r=>r.method==='GET' && r.url.includes('/api/voice/session/')).length,0);
-  await f.h.click('vi-save-retry');assert.deepEqual(f.h.completeBodies()[0],f.h.completeBodies()[1]);
-  assert.equal(f.h.el('vi-save-status').textContent,'');assert.match(f.h.el('vi-done-status').textContent,/Interview saved/);
+// A saved interview whose closure is reported as in flight. `reasks` counts
+// the closure questions asked after the first save answer: the page always
+// asks to close before it saves, so those are the automatic re-asks.
+function savedInFlight(t,{reask=()=>inFlight(),timerDelay=instantRechecks}={}) {
+  let saves=0,reasks=0;
+  const f=fixture(t,{timerDelay,
+    closeAnswer:body=>saves?reask(++reasks,body):{connectionClosed:true,sessionReserved:true},
+    routes:{'/api/voice/session/':url=>url.includes('/complete')
+      ? (++saves,{__status:202,status:'completed',saved:true,connectionClosed:false}):{scorecardReady:false}}});
+  return {f,h:f.h,saves:()=>saves,reasks:()=>reasks,button:()=>f.h.el('vi-save-retry'),status:()=>f.h.el('vi-save-status').textContent};
+}
+const slowRechecks=ms=>RECHECKS.includes(ms)?150:ms;
+
+test('a saved interview with an in-flight closure settles by itself, asking about the closure only',async t=>{
+  // The time limit case: the deadline alarm is still closing the call when
+  // this page finishes, and has closed it a few seconds later.
+  const c=savedInFlight(t,{timerDelay:slowRechecks,reask:()=>({connectionClosed:true,closureNeedsReview:false})});
+  await live(c.f);await c.h.endInterview();
+  assert.equal(c.status(),'Interview saved. Confirming the connection has closed...');
+  assert.equal(c.button().style.display,'none');assert.equal(c.saves(),1);assert.equal(c.reasks(),0);
+  await until(c.h,()=>c.status()==='');
+  // A repeated save would start the report's scoring again: none is sent.
+  assert.equal(c.saves(),1);assert.equal(c.reasks(),1);
+  assert.equal(c.f.closes().at(-1).body.sessionId,c.h.completeBodies()[0].sessionId);
+  assert.equal(c.f.closes().at(-1).body.flushTranscript,false);
+  assert.match(c.h.el('vi-done-status').textContent,/Interview saved/);assert.equal(c.button().style.display,'none');
+  await pause(c.h,400);assert.equal(c.reasks(),1);assert.equal(c.saves(),1);
+});
+
+test('a closure that stays in flight is re-asked a bounded number of times, then the button is offered',async t=>{
+  const c=savedInFlight(t);await live(c.f);await c.h.endInterview();
+  await until(c.h,()=>c.button().style.display==='');
+  assert.equal(c.saves(),1);assert.equal(c.reasks(),RECHECKS.length);
+  assert.match(c.status(),/Interview saved.*needs confirmation/);assert.equal(c.button().disabled,false);
+  await pause(c.h,60);assert.equal(c.reasks(),RECHECKS.length);
+  // The button still sends the exact saved payload, and starts no new round.
+  await c.h.click('vi-save-retry');assert.equal(c.saves(),2);
+  assert.deepEqual(c.h.completeBodies()[1],c.h.completeBodies()[0]);
+  await pause(c.h,60);assert.equal(c.reasks(),RECHECKS.length);assert.equal(c.button().style.display,'');
+});
+
+test('a re-ask that finds the closure needs a technical review stops and releases the page',async t=>{
+  const c=savedInFlight(t,{reask:n=>n<2?inFlight():{__status:202,connectionClosed:false,closureNeedsReview:true}});
+  await live(c.f);await c.h.endInterview();await until(c.h,()=>/technical review/.test(c.status()));
+  assert.match(c.status(),/needs a technical review\. You can leave this page/);
+  assert.equal(c.button().style.display,'none');
+  await pause(c.h,60);assert.equal(c.reasks(),2);assert.equal(c.saves(),1);
+});
+
+test('a re-ask that cannot reach the server offers the button and keeps the interview labelled as saved',async t=>{
+  const c=savedInFlight(t,{reask:n=>n<2?inFlight():{__status:500,error:'temporary'}});
+  await live(c.f);await c.h.endInterview();await until(c.h,()=>c.button().style.display==='');
+  assert.match(c.status(),/Your interview is saved/);assert.doesNotMatch(c.status(),/not been saved/);
+  await pause(c.h,60);assert.equal(c.reasks(),2);assert.equal(c.saves(),1);
+});
+
+test('pressing retry replaces a waiting automatic re-ask instead of adding a request',async t=>{
+  const c=savedInFlight(t,{timerDelay:slowRechecks});await live(c.f);await c.h.endInterview();
+  assert.equal(c.saves(),1);assert.equal(c.reasks(),0);
+  await c.h.click('vi-save-retry');assert.equal(c.saves(),2);
+  await until(c.h,()=>c.button().style.display==='');await pause(c.h,400);
+  // The press used one of the three chances; two questions about the closure remained.
+  assert.equal(c.saves(),2);assert.equal(c.reasks(),RECHECKS.length-1);
 });
 
 test('a later network failure cannot relabel an acknowledged transcript as unsaved',async t=>{
@@ -286,9 +346,9 @@ test('starting a managed connection warns before tab close, even before WebRTC b
 });
 
 test('an acknowledged report remains available while call closure is separately pending',async t=>{
-  const f=fixture(t,{timerDelay:ms=>ms===2500?0:ms,routes:{'/api/voice/session/':url=>url.includes('/complete')
+  const f=fixture(t,{timerDelay:ms=>ms===2500?0:instantRechecks(ms),closeAnswer:inFlight,routes:{'/api/voice/session/':url=>url.includes('/complete')
     ? {__status:202,status:'completed',saved:true,connectionClosed:false}:scoredSessionPayload()}});
-  await live(f);await f.h.endInterview();await new Promise(resolve=>setTimeout(resolve,10));await f.h.settle();
+  await live(f);await f.h.endInterview();await until(f.h,()=>f.h.el('vi-save-retry').style.display==='');await pause(f.h,20);
   assert.ok(f.h.requests.some(r=>r.method==='GET' && r.url.includes('/api/voice/session/')));
   assert.match(f.h.el('vi-scorecard').innerHTML,/Your practice feedback/);
   assert.match(f.h.el('vi-save-status').textContent,/Connection closure still needs confirmation/);
