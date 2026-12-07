@@ -1,6 +1,7 @@
-import authManager from './firebase-auth.js';
+import authManager from './firebase-auth.js?v=20261207-3';
 import { createAuthToolReturn } from './auth-tool-return.js';
-import { retryPendingTermsAcceptance } from './terms-acceptance.js';
+import { runClaimedSignupFollowUp } from './signup-follow-up.js';
+import { sendHeldSignup } from './signup-receipt.js';
 const toolReturn = createAuthToolReturn(window.location);
 
 document.addEventListener('DOMContentLoaded', async () => {
@@ -12,13 +13,13 @@ document.addEventListener('DOMContentLoaded', async () => {
     return;
   }
 
-  // Record a signup terms acceptance the login page could not confirm before
-  // navigating. No request when none is pending; keepalive outlives routing.
-  const pendingTerms = retryPendingTermsAcceptance(user);
+  // A new account's sign_up event waits in this tab as a one use receipt (the
+  // login page left without sending it). Sending it here does not depend on
+  // which copy of js/firebase-auth.js the browser has cached.
+  try { sendHeldSignup(user); } catch (_) {}
 
   // Social (non-password) users skip verification
   if (!authManager.isEmailPasswordUser(user)) {
-    await pendingTerms;
     await routeAfterVerification();
     return;
   }
@@ -245,6 +246,58 @@ document.addEventListener('DOMContentLoaded', async () => {
       }
     }
   }
+
+  // A new email account arrives here before its verification email exists:
+  // the login page left as soon as the account was created and only noted the
+  // rest in the tab. The note is marked before any work starts, so a reload
+  // cannot send a second email.
+  runClaimedSignupFollowUp(user, (account, note) => {
+    if (typeof authManager.completeSignupFollowUp === 'function') return authManager.completeSignupFollowUp(account, note);
+    // An earlier copy of the auth script, kept by the browser.
+    if (note.nameOnly) return false;
+    return authManager.sendVerificationEmail().then(result => result?.success === true && !result.alreadyVerified);
+  }, {
+    onStart() {
+      applyResendCooldown(0); // Stops a countdown left by an earlier account.
+      setResendButton(true, 'Sending...');
+      setStatus('Sending your verification email...', false);
+    },
+    // An earlier load of this page started the send and was left before it
+    // ended. Nothing is sent again from here; the person decides.
+    onInterrupted() {
+      applyResendCooldown(0);
+      if (routingInProgress) return;
+      setStatus('We may not have sent your verification email. If it has not arrived, click "Resend link".', true);
+    },
+    onDone(outcome) {
+      // A verification check that is running owns the status line. The button
+      // is restored either way, or it would stay on "Sending...".
+      const say = (message, isError) => { if (!routingInProgress) setStatus(message, isError); };
+      if (outcome === true) {
+        say('Verification email sent. Check your inbox (and spam).', false);
+        if (IS_PROD_APP_HOST) {
+          applyResendCooldown(Date.now() + PROD_INITIAL_RESEND_COOLDOWN_MS);
+        } else {
+          setResendButton(false);
+        }
+        return;
+      }
+      if (outcome === 'unknown') {
+        // The request may still finish: hold Resend back so it is not sent twice.
+        say('Your verification email is taking longer than usual. Check your inbox in a minute before asking for another.', true);
+        if (IS_PROD_APP_HOST) {
+          applyResendCooldown(Date.now() + PROD_RESEND_COOLDOWN_MS);
+        } else {
+          setResendButton(false);
+        }
+        return;
+      }
+      applyResendCooldown(0);
+      say(IS_PROD_APP_HOST
+        ? 'We could not send the verification email automatically. Click "Resend link" to try now.'
+        : 'Automatic send failed. Click "Resend link" to send the verification email.', true);
+    }
+  });
 
   window.addEventListener('beforeunload', () => {
     if (resendCooldownTimer) {

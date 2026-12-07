@@ -153,6 +153,36 @@ test('a disconnected microphone keeps a truthful status and only offers useful r
   assert.match(h.el('vi-status').textContent,/microphone disconnected/i);
 });
 
+test('a running session counts as activity for the other tabs, and a page with no session does not',async t=>{
+  let notes=0,tick=null;
+  const f=fixture(t,{globals:{JHASessionActivity:{note(){notes+=1;}}},onInterval:(fn,ms)=>{if(ms===1000)tick=fn;}});
+  await f.h.ready();
+  assert.equal(notes,0,'nothing before a session starts');
+  await live(f);
+  assert.ok(notes>=1,'the session timer notes activity');
+  const before=notes;tick();tick();
+  assert.equal(notes,before+2,'on every tick of a running session');
+});
+
+test('a start that is waiting for a retry does not count as activity',async t=>{
+  let notes=0,tick=null;
+  const f=audioFixture(t,{globals:{JHASessionActivity:{note(){notes+=1;}}},onInterval:(fn,ms)=>{if(ms===1000)tick=fn;},timerDelay:ms=>ms===10000?10:ms,routes:{
+    '/api/voice/connection':(url,init)=>{
+      const body=JSON.parse(init.body);
+      if(body.action==='activate')return new Promise((_,reject)=>init.signal.addEventListener('abort',()=>reject(Error('timeout'))));
+      if(body.action==='close')return {connectionClosed:true};
+      return {...f.answer(body),requiresAudioCheck:true,interviewInstructions:f.instructions};
+    }
+  }});
+  await f.check();await f.greetingDone();f.speech();await f.h.click('vi-audio-confirm');await f.acknowledge();
+  await new Promise(resolve=>setTimeout(resolve,25));await f.h.settle();
+  assert.equal(f.h.el('vi-audio-confirm').textContent,'Retry start');
+  assert.equal(typeof tick,'function');
+  const before=notes;for(let i=0;i<5;i++)tick();
+  assert.equal(f.h.el('vi-timer').textContent,'Retry start');
+  assert.equal(notes,before,'no activity while the start waits for a retry');
+});
+
 test('a reply stall on a connected managed call replaces only the attempt and preserves the deadline',async t=>{
   const f=fixture(t,{timerDelay:ms=>ms===15000?1:ms});await live(f);
   const h=f.h,old=h.peerConnection();old.connectionState='connected';

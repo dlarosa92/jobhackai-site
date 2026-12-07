@@ -13,6 +13,9 @@ on:
       - 'js/login-page.js'
       - 'js/verify-email.js'
       - 'js/terms-acceptance.js'
+      - 'js/signup-receipt.js'
+      - 'js/signup-follow-up.js'
+      - 'js/auth-timing.js'
       - 'dashboard.html'
       - 'js/auth-action.js'
       - 'js/linkedin-optimizer.js'
@@ -21,6 +24,11 @@ on:
       - 'js/cookie-consent.js'
       - 'marketing/js/cookie-consent.js'
       - 'js/firebase-auth.js'
+      - 'js/navigation.js'
+      - 'js/universal-logout.js'
+      - 'js/static-auth-guard.js'
+      - 'login.html'
+      - 'account-setting.html'
       - 'js/allowance-reset.js'
       - 'js/voice-interview.js'
       - 'css/header.css'
@@ -28,6 +36,7 @@ on:
       - 'app/functions/api/auth/linkedin/callback.js'
       - 'app/functions/_lib/__tests__/allowance-reset.test.mjs'
       - 'app/functions/_lib/__tests__/terms-acceptance-client.test.mjs'
+      - 'app/functions/_lib/__tests__/terms-firebase-auth.test.mjs'
       - 'app/tests/ui/**'
       - 'app/package*.json'
       - '.github/workflows/test-free-tools-ui.yml'
@@ -49,16 +58,16 @@ jobs:
       # Candidate fixtures only: no deployed auth, billing, or email requests.
       - run: npx playwright install --with-deps chromium webkit
         working-directory: app
-      - run: node --test tests/ui/linkedin-preview.test.cjs tests/ui/auth-tool-return.test.cjs tests/ui/tool-preview.test.cjs tests/ui/tool-preview-telemetry.test.cjs tests/ui/dashboard-usage-token.test.cjs
+      - run: node --test tests/ui/linkedin-preview.test.cjs tests/ui/auth-tool-return.test.cjs tests/ui/logout-pages.test.cjs tests/ui/tool-preview.test.cjs tests/ui/tool-preview-telemetry.test.cjs tests/ui/dashboard-usage-token.test.cjs
         working-directory: app
-      - run: node --test tests/ui/linkedin-preview.test.cjs tests/ui/auth-tool-return.test.cjs tests/ui/tool-preview.test.cjs tests/ui/tool-preview-telemetry.test.cjs tests/ui/dashboard-usage-token.test.cjs
+      - run: node --test tests/ui/linkedin-preview.test.cjs tests/ui/auth-tool-return.test.cjs tests/ui/logout-pages.test.cjs tests/ui/tool-preview.test.cjs tests/ui/tool-preview-telemetry.test.cjs tests/ui/dashboard-usage-token.test.cjs
         working-directory: app
         env:
           LINKEDIN_TEST_BROWSER: webkit
           AUTH_TEST_BROWSER: webkit
           PREVIEW_TEST_BROWSER: webkit
           TOOL_TELEMETRY_TEST_BROWSER: webkit
-      - run: node --test app/functions/_lib/__tests__/allowance-reset.test.mjs app/functions/_lib/__tests__/terms-acceptance-client.test.mjs
+      - run: node --test app/functions/_lib/__tests__/allowance-reset.test.mjs app/functions/_lib/__tests__/terms-acceptance-client.test.mjs app/functions/_lib/__tests__/terms-firebase-auth.test.mjs
       - run: npm run test:ui:pricing-navigation
         working-directory: app
       - run: npm run test:ui:free-tools

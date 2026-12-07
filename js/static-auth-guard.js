@@ -6,10 +6,14 @@
     // Hide page until decision
     document.documentElement.classList.add('auth-pending');
 
+    // The host answers "/login.html" with a redirect to "/login": ask for
+    // that directly. A local static server only knows the file name.
+    var LOGIN_ADDRESS = /^(localhost|\[[0-9a-f:.]+\]|\d+\.\d+\.\d+\.\d+)$|\.(local|localhost)$/.test(location.hostname || '') ? '/login.html' : '/login';
+
     // Respect forced logout cooldown (60s)
     var ts = parseInt(localStorage.getItem('force-logged-out') || '0', 10);
     if (ts && (Date.now() - ts) < 60000) {
-      location.replace('/login.html');
+      location.replace(LOGIN_ADDRESS);
       return;
     }
 
@@ -45,22 +49,20 @@
     }
 
     function redirectToLoggedOutDestination() {
-      try { location.replace('/login.html'); } catch (_) {}
+      try { location.replace(LOGIN_ADDRESS); } catch (_) {}
     }
 
-    // Cross-tab logout sync
-    try {
-      var ch = new BroadcastChannel('auth');
-      ch.onmessage = function (e) {
-        if (e && (e.type === 'logout' || (e.data && e.data.type === 'logout'))) {
-          redirectToLoggedOutDestination();
-        }
-      };
-    } catch (_) {}
+    // Cross-tab logout sync. js/universal-logout.js, loaded by every page
+    // that loads this guard, ends this tab's own session when the person logs
+    // out in another tab and sends the tab to the login page. This guard only
+    // keeps the signals that script does not handle.
     try {
       window.addEventListener('storage', function (e) {
         if (!e) return;
-        if (e.key === 'user-authenticated' && e.newValue === 'false') {
+        // The shared flag also turns false when a signed out page is merely
+        // opened in another tab: a signal only where there is no
+        // BroadcastChannel to carry a real logout.
+        if (e.key === 'user-authenticated' && e.newValue === 'false' && typeof BroadcastChannel === 'undefined') {
           redirectToLoggedOutDestination();
           return;
         }
@@ -93,7 +95,7 @@
         try { document.dispatchEvent(new CustomEvent('jha-preview-mode')); } catch (_) {}
       } else {
         console.log('⏰ Static auth guard resolved unauthenticated, redirecting to login');
-        location.replace('/login.html');
+        location.replace(LOGIN_ADDRESS);
       }
     }
 
@@ -156,6 +158,6 @@
     checkAndReveal();
   } catch (_) {
     // Fail safe: if guard errors, go conservative
-    try { location.replace('/login.html'); } catch (_) {}
+    try { location.replace(LOGIN_ADDRESS); } catch (_) {}
   }
 })();

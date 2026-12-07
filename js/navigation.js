@@ -1256,8 +1256,11 @@ function setAuthState(isAuthenticated, plan = null) {
 // EDGE CASE FIX: Prevent multiple rapid logout calls
 let logoutInProgress = false;
 
+// `e` is the click, or `{ announce: false }` when this tab logs out because
+// another tab did: that tab has already told the others.
 async function logout(e) {
   e?.preventDefault?.();
+  const quiet = e?.announce === false;
 
   // EDGE CASE FIX: Debounce rapid logout clicks
   if (logoutInProgress) {
@@ -1272,6 +1275,9 @@ async function logout(e) {
     // CRITICAL SECURITY FIX: Set logout intent IMMEDIATELY (before any async operations)
     // This prevents race conditions where UI updates before state is cleared
     sessionStorage.setItem('logout-intent', '1');
+    // When it was set: the auth script ignores an intent that never reached
+    // the login page and is older than a few minutes.
+    try { sessionStorage.setItem('logout-intent-at', String(Date.now())); } catch (_) {}
     console.log('[LOGOUT] Logout intent flag set');
 
     // CRITICAL: Update navigation state IMMEDIATELY (synchronously, before Firebase signOut)
@@ -1338,7 +1344,8 @@ async function logout(e) {
     // NOW do Firebase signOut (async, but UI already updated synchronously above)
     try {
       if (window.FirebaseAuthManager?.signOut) {
-        await window.FirebaseAuthManager.signOut();
+        if (quiet) await window.FirebaseAuthManager.signOut({ announce: false });
+        else await window.FirebaseAuthManager.signOut();
         console.log('[LOGOUT] Firebase signOut complete');
       } else {
         console.warn('[LOGOUT] FirebaseAuthManager.signOut not available');
@@ -1347,21 +1354,15 @@ async function logout(e) {
       console.warn('[LOGOUT] signOut error (ignored):', signOutError.message);
     }
 
-    // Small delay to ensure all cleanup completes before redirect
-    // This prevents race conditions with auth state listeners
-    await new Promise(resolve => setTimeout(resolve, 100));
-
-    // Redirect to login
-    // Clear logout-intent to avoid stale state on back/cached navigation
-    try {
-      sessionStorage.removeItem('logout-intent');
-      console.log('[LOGOUT] Logout intent flag cleared');
-    } catch (sessionError) {
-      console.warn('[LOGOUT] Failed to clear logout-intent:', sessionError.message);
-    }
-
-    console.log('[LOGOUT] Redirecting to /login.html');
-    location.replace('/login.html');
+    // Redirect to login at once. The logout intent stays set: the login page
+    // clears it once Firebase reports no session there. If the sign out above
+    // failed or had not taken effect yet, the auth script on the next page
+    // finishes it instead of restoring the session.
+    // The host answers "/login.html" with a redirect to "/login": ask for
+    // that directly. A local static server only knows the file name.
+    const loginAddress = /^(localhost|\[[0-9a-f:.]+\]|\d+\.\d+\.\d+\.\d+)$|\.(local|localhost)$/.test(location.hostname || '') ? '/login.html' : '/login';
+    console.log('[LOGOUT] Redirecting to ' + loginAddress);
+    location.replace(loginAddress);
   } finally {
     // EDGE CASE FIX: Reset flag after a delay in case redirect fails
     setTimeout(() => {

@@ -2449,6 +2449,11 @@
       if (timerEl) timerEl.textContent = state.activationRequestPending ? 'Confirming...' : 'Retry start';
       return;
     }
+    // A running session counts as activity for the other tabs' inactivity
+    // timers: the candidate may speak for a long time without touching the
+    // page. A start that is waiting for a retry, or a session past its time,
+    // does not.
+    if (remaining > 0 && window.JHASessionActivity && typeof window.JHASessionActivity.note === 'function') window.JHASessionActivity.note();
     if (timerEl) {
       timerEl.textContent = formatClock(Math.max(0, remaining));
     }

@@ -144,7 +144,7 @@
       }
     })();
   </script>
-  <script src="js/static-auth-guard.js?v=20260125-1"></script>
+  <script src="js/static-auth-guard.js?v=20261207-1"></script>
   <script>
     // Single consolidated auth check - wait for firebase-auth-ready event
     let authCheckComplete = false;
@@ -662,8 +662,8 @@
   </footer>
   <!-- Removed duplicate checkAuthentication - now handled by firebase-auth-ready event -->
   <!-- Load navigation system -->
-  <script src="js/navigation.js?v=20261031-directory-nav-1"></script>
-  <script src="js/universal-logout.js?v=20260208-1"></script>
+  <script src="js/navigation.js?v=20261207-1"></script>
+  <script src="js/universal-logout.js?v=20261207-2"></script>
   <script src="js/stripe-integration.js?v=20260930-tracking-1"></script>
   <!-- Inactivity tracker - auto-logout after 30 minutes of inactivity -->
   <script src="js/inactivity-tracker.js?v=20250115-1"></script>
@@ -717,8 +717,7 @@
   
   <!-- Account Settings Functionality -->
   <script src="js/plan-cache.js"></script>
-  <script type="module" src="js/firebase-auth.js?v=20260207-2"></script>
-  <script type="module" src="js/firestore-profiles.js"></script>
+  <script type="module" src="js/firebase-auth.js?v=20261207-3"></script>
   <script>
     // --- BILLING PORTAL FUNCTION ---
     async function openBillingPortal() {
@@ -1114,7 +1113,7 @@
       
       if (confirm(`Send password reset email to ${user.email}?`)) {
         try {
-          const authManager = (await import('./js/firebase-auth.js?v=20260207-2')).default;
+          const authManager = (await import('./js/firebase-auth.js?v=20261207-3')).default;
           const result = await authManager.resetPassword(user.email);
           if (result.success) {
             alert(`Password reset email sent to ${user.email}. Please check your inbox.`);
@@ -1206,37 +1205,24 @@
           return;
         }
         
-        const profilePromise = user ? (async () => {
-          try {
-            return await UserProfileManager.getProfile(user.uid);
-          } catch (error) {
-            return null;
-          }
-        })() : Promise.resolve(null);
-
         const billingPromise = renderBillingSection().catch(() => null);
 
-        const [profileResult] = await Promise.allSettled([profilePromise, billingPromise]);
-        
-        // Update profile name if we got better data
-        if (user && profileResult?.status === 'fulfilled' && profileResult?.value) {
-          const profile = profileResult.value;
-          if (profile.success && profile.profile && !profile.isPermissionError) {
-            const profileData = profile.profile;
-            const userName = profileData.displayName || 
-              `${profileData.firstName || ''} ${profileData.lastName || ''}`.trim() || 
-              user.displayName ||
-              user.email?.split('@')[0] ||
-              'User';
-            
-            const profileNameEl = document.getElementById('profile-name');
-            if (profileNameEl) {
-              profileNameEl.textContent = userName;
-              // Cache for next time
-              setAccountSettingsSessionValue('user-name', userName);
-            }
+        // Update profile name from the signed in Firebase user, which holds
+        // the display name set at sign up or by the identity provider
+        if (user) {
+          const userName = user.displayName ||
+            user.email?.split('@')[0] ||
+            'User';
+
+          const profileNameEl = document.getElementById('profile-name');
+          if (profileNameEl) {
+            profileNameEl.textContent = userName;
+            // Cache for next time
+            setAccountSettingsSessionValue('user-name', userName);
           }
         }
+
+        await billingPromise;
       })();
       
       // Don't await - let it run in background, page is already visible

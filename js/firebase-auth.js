@@ -10,9 +10,12 @@ console.log('🔧 firebase-auth.js VERSION: fix-auth-cache-loop-v1 - ' + new Dat
 import { firebaseConfig } from './firebase-config.js';
 import { createAuthToolReturn } from './auth-tool-return.js';
 
-import UserProfileManager from './firestore-profiles.js';
 import { storeTokens, clearTokens, isAuthenticated as tokenManagerIsAuthenticated, getIdTokenSync } from './token-manager.js';
 import { apiFetchJSON } from './api-fetch.js';
+import { holdSignupReceipt, sendHeldSignup } from './signup-receipt.js';
+import { markSignInConfirmed } from './auth-timing.js';
+import { holdSignupFollowUp } from './signup-follow-up.js';
+import { retryPendingTermsAcceptance } from './terms-acceptance.js?v=20261207-1';
 // Import Firebase Auth functions
 import {
   getAuth,
@@ -21,6 +24,7 @@ import {
   signInWithPopup,
   signInWithRedirect,
   getRedirectResult,
+  getAdditionalUserInfo,
   GoogleAuthProvider,
   onAuthStateChanged,
   signOut,
@@ -71,6 +75,8 @@ function normalizeAuthCookiePlan(plan) {
   return AUTH_COOKIE_ALLOWED_PLANS.has(normalized) ? normalized : 'free';
 }
 
+// `plan` null means not known yet (a sign in that did not wait for the plan):
+// the plan cookie is left as it is, and the next signed in page sets it.
 function setAuthCookies(plan, isVerified = true) {
   try {
     if (!isProdHost()) return;
@@ -78,9 +84,11 @@ function setAuthCookies(plan, isVerified = true) {
     const maxAge = 60 * 60 * 24 * 30; // 30 days
     const secure = '; Secure';
     const authValue = isVerified ? '1' : '0';
-    const planValue = encodeURIComponent(normalizeAuthCookiePlan(plan));
     document.cookie = `jhai_auth=${authValue}; domain=${domain}; path=/; max-age=${maxAge}; SameSite=Lax${secure}`;
-    document.cookie = `jhai_plan=${planValue}; domain=${domain}; path=/; max-age=${maxAge}; SameSite=Lax${secure}`;
+    if (plan != null) {
+      const planValue = encodeURIComponent(normalizeAuthCookiePlan(plan));
+      document.cookie = `jhai_plan=${planValue}; domain=${domain}; path=/; max-age=${maxAge}; SameSite=Lax${secure}`;
+    }
     // Clear legacy PII cookie if it exists from older builds.
     document.cookie = `jhai_name=; domain=${domain}; path=/; max-age=0`;
   } catch (e) { /* best-effort */ }
@@ -214,7 +222,9 @@ async function runWithTimeout(label, task, timeoutMs = 8000) {
       Promise.resolve().then(task),
       new Promise((_, reject) => {
         timeoutId = setTimeout(() => {
-          reject(new Error(`${label} timed out after ${timeoutMs}ms`));
+          const error = new Error(`${label} timed out after ${timeoutMs}ms`);
+          error.timedOut = true; // The task may still finish later.
+          reject(error);
         }, timeoutMs);
       })
     ]);
@@ -448,6 +458,32 @@ function restoreLinkedInUserFromStoredTokens(context = 'fallback') {
 /**
  * Authentication Manager
  */
+// The logout intent lives in the tab from the click on Log out until the login
+// page sees Firebase report no session. One that never got there (the login
+// page did not load) lapses, so it cannot sign anyone out much later.
+const LOGOUT_INTENT_LIFETIME_MS = 5 * 60 * 1000;
+function pendingLogoutIntent() {
+  try {
+    if (sessionStorage.getItem('logout-intent') !== '1') return false;
+    const setAt = Number(sessionStorage.getItem('logout-intent-at'));
+    // No time recorded: set by an earlier copy of the navigation script.
+    if (!Number.isFinite(setAt) || setAt <= 0 || Date.now() - setAt <= LOGOUT_INTENT_LIFETIME_MS) return true;
+    sessionStorage.removeItem('logout-intent');
+    sessionStorage.removeItem('logout-intent-at');
+  } catch (_) {}
+  return false;
+}
+
+// Runs while this script loads, before Firebase has read what the tab kept.
+// After a logout that the login page has not confirmed yet, anything left of
+// the session is removed here, so Firebase starts signed out: nothing is
+// signed out afterwards and no other tab is told a second time.
+function dropKeptSession() {
+  for (const storage of getStorageBackends()) clearFirebaseAuthShards(storage);
+  clearTokens();
+  try { sessionStorage.removeItem('linkedin_oidc_id_token'); } catch (_) {}
+}
+
 class AuthManager {
   constructor() {
     this.currentUser = null;
@@ -463,8 +499,25 @@ class AuthManager {
     this._explicitSignOutInProgress = false;
     this._linkedInSessionRestoreInFlight = false;
     this._linkedInSessionRestorePromise = null;
+    // Resolves once Firebase reports no session on this page.
+    this._finishingLogout = false;
+    this._signedOutPromise = new Promise(resolve => { this._signedOutResolver = resolve; });
     this._initializeAuthReady();
     this._redirectProcessing = this._isGoogleRedirectInProgress();
+    // A logout on the previous page that the login page has not confirmed yet.
+    // What the tab kept of that session is dropped before Firebase reads it.
+    // Returning from a Google sign in is newer than any logout: the first
+    // state Firebase reports there is the new account, so the rule is off.
+    this._logoutPendingAtLoad = !this._redirectProcessing && pendingLogoutIntent();
+    this._firstAuthStateSeen = false;
+    // Settles when the first report was no session, or when a session Firebase
+    // kept somewhere else has been signed out. An email sign in waits for it,
+    // so that sign out can never land after the new account.
+    this._keptSessionSettled = Promise.resolve();
+    if (this._logoutPendingAtLoad) {
+      dropKeptSession();
+      this._keptSessionSettled = new Promise(resolve => { this._keptSessionSettledResolver = resolve; });
+    }
     this.setupAuthStateListener();
     this._redirectResultHandled = false;
     this._handleRedirectResult();
@@ -645,7 +698,10 @@ class AuthManager {
         return;
       }
       console.log('✅ Google redirect sign-in result received');
-      await this._completeGoogleSignIn(result.user);
+      markSignInConfirmed('google-redirect');
+      const completed = this._completeGoogleSignIn(result.user);
+      // Before the page is told it may navigate: the next page sends the event.
+      if (completed.success) holdSignupReceipt(result.user, getAdditionalUserInfo(result)?.isNewUser, 'google');
       this._finishRedirectProcessing();
     } catch (error) {
       console.warn('Google redirect result handling failed:', error);
@@ -746,12 +802,21 @@ class AuthManager {
       // ✅ CRITICAL: Check for logout-intent FIRST before setting currentUser or dispatching event
       // This prevents race conditions where Firebase auth persistence restores user during logout
       let effectiveUser = user;
+      const keptFromLogout = this._logoutPendingAtLoad && !this._firstAuthStateSeen;
+      this._firstAuthStateSeen = true;
       if (user) {
         const logoutIntent = sessionStorage.getItem('logout-intent');
-        if (logoutIntent === '1') {
+        if (logoutIntent === '1' || keptFromLogout) {
           console.log('🚫 Logout in progress, ignoring auth state change and preventing user restoration');
           effectiveUser = null; // Treat as logged out for this callback
+          // Firebase kept the session somewhere this script could not clear
+          // while loading. Sign it out here; the null state that follows
+          // confirms it.
+          this._finishLogout();
         }
+      } else {
+        this._keptSessionSettledResolver?.();
+        this._signedOutResolver();
       }
 
       // ✅ LinkedIn token restoration: If Firebase SDK sees no user but LinkedIn tokens exist, restore session
@@ -831,6 +896,12 @@ class AuthManager {
         return;
       }
 
+      // Every signed in page sends the Terms acceptance this browser still
+      // holds for this account, if any: one not yet confirmed, or one this tab
+      // held for the Google redirect or LinkedIn same window sign in it just
+      // completed. At most one request per page load; nothing here waits for it.
+      if (effectiveUser) retryPendingTermsAcceptance(effectiveUser);
+
       // effectiveUser is now guaranteed to match this.currentUser
 
       if (effectiveUser && typeof effectiveUser.reload === 'function') {
@@ -859,11 +930,6 @@ class AuthManager {
           lastName: user.displayName ? user.displayName.split(' ').slice(1).join(' ') : '',
         };
 
-
-        // Sync with Firestore (update last login) - non-blocking, errors handled internally
-        UserProfileManager.updateLastLogin(user.uid).catch(() => {
-          // Error already handled in updateLastLogin - silence this to reduce console noise
-        });
 
         // CRITICAL: Prioritize fresh plan selections over existing plans
         let pendingSelection = null;
@@ -906,15 +972,9 @@ class AuthManager {
             actualPlan = kvPlan;
             console.log('✅ Retrieved user plan from D1 (via API):', actualPlan);
           } else if (!kvPlan) {
-            // API fetch returned null - try Firestore as fallback (but NOT email-based lookup)
-            const profileResult = await UserProfileManager.getProfile(user.uid);
-            if (profileResult.success && profileResult.profile) {
-              actualPlan = profileResult.profile.plan || 'free';
-              console.log('✅ Retrieved user plan from Firestore (API fallback):', actualPlan);
-            } else {
-              actualPlan = 'free';
-              console.log('ℹ️ Using default plan (API/Firestore unavailable). D1 is source of truth.');
-            }
+            // API fetch returned null: default to free (D1 is the source of truth, no email-based lookup)
+            actualPlan = 'free';
+            console.log('ℹ️ Using default plan (API unavailable). D1 is source of truth.');
           }
         }
 
@@ -1001,24 +1061,6 @@ class AuthManager {
               }
             }
 
-            // Create or update Firestore profile
-            const firestoreData = {
-              email,
-              displayName: `${firstName} ${lastName}`.trim() || email,
-              firstName,
-              lastName,
-              photoURL: null,
-              plan: selectedPlan === 'trial' ? 'pending' : (selectedPlan || 'free'),
-              signupSource: 'linkedin_oauth',
-              pendingPlan: selectedPlan === 'trial' ? 'trial' : null
-            };
-
-            try {
-              await UserProfileManager.upsertProfile(uid, firestoreData);
-            } catch (err) {
-              console.warn('Could not sync Firestore profile:', err);
-            }
-
             if (window.JobHackAINavigation) {
               window.JobHackAINavigation.setAuthState(true, actualPlan);
             }
@@ -1068,6 +1110,8 @@ class AuthManager {
 
         this.notifyAuthStateChange(null, null);
       }
+      // A new account confirmed on the page before this one: send its event.
+      sendHeldSignup(effectiveUser);
     });
   }
 
@@ -1086,18 +1130,29 @@ class AuthManager {
     });
   }
 
+  // Returns a function that removes the listener. The callback can run before
+  // this returns (the session is already known), so a callback must not use
+  // that function; a failing callback never stops the caller.
   onAuthStateChange(callback) {
     this.authStateListeners.push(callback);
+    const unsubscribe = () => {
+      this.authStateListeners = this.authStateListeners.filter(listener => listener !== callback);
+    };
 
     // Immediately call with current state
     if (this.currentUser && !this._redirectProcessing) {
       // Note: UserDatabase.getUser is only for non-plan data (name, etc.)
       // Plan data comes from D1 via API, not from email-based lookup
       const userRecord = UserDatabase.getUser(this.currentUser.email);
-      callback(this.currentUser, userRecord);
+      try {
+        callback(this.currentUser, userRecord);
+      } catch (error) {
+        console.error('Error in auth state listener:', error);
+      }
     } else if (this.currentUser && this._redirectProcessing) {
       console.log('⏳ Skipping immediate auth state callback during redirect processing');
     }
+    return unsubscribe;
   }
 
   /**
@@ -1105,23 +1160,22 @@ class AuthManager {
    */
   async signUp(email, password, firstName, lastName) {
     try {
+      // Only after a logout this page has not confirmed yet (see constructor).
+      if (this._logoutPendingAtLoad) await this._keptSessionSettled;
       // Create user account
       const userCredential = await createUserWithEmailAndPassword(auth, email, password);
       const user = userCredential.user;
+      markSignInConfirmed('email-signup');
 
-      // Update profile with name
-      if (firstName || lastName) {
-        await runNonCriticalTask('Display name update', () => updateProfile(user, {
-          displayName: `${firstName} ${lastName}`.trim()
-        }), 6000);
-      }
-
-      // Send email verification for password-based signups
-      const verificationEmailSent = await runNonCriticalTask('Verification email send', async () => {
-        await this._sendVerificationEmail(user, 'signup');
-      }, 10000);
-      if (!verificationEmailSent) {
-        console.warn('[AUTH] Verification email did not send automatically during signup.');
+      // The account exists. Its display name and its verification email are
+      // left to the verify email page, which opens next: this page only notes
+      // them on the device and leaves. A device that cannot keep the note
+      // gets both done here, as before.
+      const followUp = { displayName: `${firstName || ''} ${lastName || ''}`.trim() };
+      let verificationEmailSent = null;
+      if (!holdSignupFollowUp(user, followUp)) {
+        const done = await this.completeSignupFollowUp(user, followUp);
+        verificationEmailSent = typeof done === 'boolean' ? done : null;
       }
 
       // Create user record in local database
@@ -1141,20 +1195,6 @@ class AuthManager {
           window.freeAccountManager.initializeForNewUser();
         }
       }
-
-      // Create Firestore profile
-      const firestoreData = {
-        email: email,
-        displayName: `${firstName} ${lastName}`.trim(),
-        firstName: firstName || '',
-        lastName: lastName || '',
-        plan: selectedPlan === 'trial' ? 'pending' : (selectedPlan || 'free'), // Don't set trial immediately, wait for webhook
-        signupSource: 'email_password',
-        pendingPlan: selectedPlan === 'trial' ? 'trial' : null // Track what they selected
-      };
-
-      await runNonCriticalTask('Firestore profile create', () =>
-        UserProfileManager.createProfile(user.uid, firestoreData), 8000);
 
       // Ensure navigation/auth state is in sync immediately to prevent race conditions
       if (window.JobHackAINavigation) {
@@ -1176,61 +1216,26 @@ class AuthManager {
    */
   async signIn(email, password) {
     try {
+      // Only after a logout this page has not confirmed yet (see constructor).
+      if (this._logoutPendingAtLoad) await this._keptSessionSettled;
       const userCredential = await signInWithEmailAndPassword(auth, email, password);
       const user = userCredential.user;
+      markSignInConfirmed('email-login');
 
-      // CRITICAL: Retrieve user's actual plan from KV first, then Firestore
-      let actualPlan = 'free'; // default fallback
-
-      // FIX: Wait for auth to be ready before fetching plan to prevent race condition
-      let kvPlan = null;
-      try {
-        const idToken = await user.getIdToken();
-        if (window.PlanCache) {
-          // Invalidate cache on fresh sign-in so we get the latest plan
-          window.PlanCache.invalidate();
-          const result = await window.PlanCache.getPlan(idToken);
-          kvPlan = result && result.plan;
-          if (kvPlan) console.log('✅ Fetched plan via PlanCache during sign-in:', kvPlan);
-        } else {
-          kvPlan = await fetchPlanFromAPI();
-          if (kvPlan) console.log('✅ Fetched plan directly from API during sign-in:', kvPlan);
-        }
-      } catch (e) {
-        console.warn('Could not fetch plan from API during sign-in:', e);
-      }
-
-      if (kvPlan && kvPlan !== 'free') {
-        actualPlan = kvPlan;
-        console.log('✅ Retrieved user plan from D1 (via API) during sign-in:', actualPlan);
-      } else if (!kvPlan) {
-        // API fetch returned null - try Firestore as fallback (but NOT email-based lookup)
-        const profileResult = await UserProfileManager.getProfile(user.uid);
-        if (profileResult.success && profileResult.profile) {
-          actualPlan = profileResult.profile.plan || 'free';
-          console.log('✅ Retrieved user plan from Firestore during sign-in (API fallback):', actualPlan);
-        } else {
-          actualPlan = 'free';
-          console.log('ℹ️ All plan sources failed during sign-in, defaulting to free.');
-        }
-      }
-
-      // Update local database with correct plan
-      UserDatabase.createOrUpdateUser(email, {
-        uid: user.uid,
-        plan: actualPlan
-      });
-
-      // Persist auth state immediately
+      // Firebase confirmed the credentials. From here on nothing waits for the
+      // network: the page that opens next reads the plan from the API (the
+      // auth state listener above), so this page only records the sign in on
+      // the device and returns.
+      try { window.PlanCache?.invalidate?.(); } catch (_) {}
+      UserDatabase.createOrUpdateUser(email, { uid: user.uid });
       setStoredAuthFlag(true);
       // SECURITY: Do NOT store email in localStorage
       if (user.displayName) {
         setStoredUserName(user.displayName);
       }
-      setAuthCookies(actualPlan, user.emailVerified === true);
-      // Update navigation state with correct plan
+      setAuthCookies(null, user.emailVerified === true);
       if (window.JobHackAINavigation) {
-        window.JobHackAINavigation.setAuthState(true, actualPlan);
+        window.JobHackAINavigation.setAuthState(true);
       }
 
       return { success: true, user };
@@ -1243,55 +1248,30 @@ class AuthManager {
   /**
    * Sign in with Google
    */
-  async _completeGoogleSignIn(user) {
+  // Records a confirmed Google sign in on the device. Synchronous: nothing
+  // here waits for the network. The plan is only known when it was just
+  // chosen on the pricing page; otherwise the page that opens next reads it
+  // from the API (the auth state listener above).
+  _completeGoogleSignIn(user) {
     // Extract name from display name
     const nameParts = user.displayName ? user.displayName.split(' ') : ['', ''];
 
     // CRITICAL: Prioritize newly selected plan over existing plans
     const selectedPlan = this.getSelectedPlan();
-    let actualPlan = 'free';
+    let actualPlan = null;
 
     if (selectedPlan && selectedPlan !== 'free') {
       actualPlan = selectedPlan === 'trial' ? 'pending' : selectedPlan;
       console.log('✅ Using newly selected plan for Google sign-in:', actualPlan);
     } else {
-      // Fetch plan via PlanCache (deduplicated)
-      let kvPlan = null;
-      try {
-        const idToken = await user.getIdToken();
-        if (window.PlanCache) {
-          window.PlanCache.invalidate(); // Fresh sign-in, get latest
-          const result = await window.PlanCache.getPlan(idToken);
-          kvPlan = result && result.plan;
-          if (kvPlan) console.log('✅ Fetched plan via PlanCache during Google sign-in:', kvPlan);
-        } else {
-          kvPlan = await fetchPlanFromAPI();
-          if (kvPlan) console.log('✅ Fetched plan directly from API during Google sign-in:', kvPlan);
-        }
-      } catch (e) {
-        console.warn('Could not fetch plan from API during Google sign-in:', e);
-      }
-
-      if (kvPlan && kvPlan !== 'free') {
-        actualPlan = kvPlan;
-        console.log('✅ Retrieved user plan from D1 (via API) during Google sign-in:', actualPlan);
-      } else if (!kvPlan) {
-        const profileResult = await UserProfileManager.getProfile(user.uid);
-        if (profileResult.success && profileResult.profile) {
-          actualPlan = profileResult.profile.plan || 'free';
-          console.log('✅ Retrieved user plan from Firestore during Google sign-in (API fallback):', actualPlan);
-        } else {
-          actualPlan = 'free';
-          console.log('ℹ️ All plan sources failed during Google sign-in, defaulting to free.');
-        }
-      }
+      try { window.PlanCache?.invalidate?.(); } catch (_) {}
     }
 
     const userData = {
       uid: user.uid,
       firstName: nameParts[0] || '',
       lastName: nameParts.slice(1).join(' ') || '',
-      plan: actualPlan
+      ...(actualPlan ? { plan: actualPlan } : {})
     };
 
     UserDatabase.createOrUpdateUser(user.email, userData);
@@ -1311,29 +1291,12 @@ class AuthManager {
       console.warn('auth state persist failed during Google sign-in:', e);
     }
 
-    // Initialize free account tracking for new free users
-    if (userData.plan === 'free') {
+    // Initialize free account tracking unless a paid plan was just chosen
+    // (it only acts for an account whose stored plan is free).
+    if (!actualPlan) {
       if (window.freeAccountManager) {
         window.freeAccountManager.initializeForNewUser();
       }
-    }
-
-    // Create or update Firestore profile
-    const firestoreData = {
-      email: user.email,
-      displayName: user.displayName || '',
-      firstName: nameParts[0] || '',
-      lastName: nameParts.slice(1).join(' ') || '',
-      photoURL: user.photoURL || null,
-      plan: selectedPlan === 'trial' ? 'pending' : (selectedPlan || 'free'), // Don't set trial immediately, wait for webhook
-      signupSource: 'google_oauth',
-      pendingPlan: selectedPlan === 'trial' ? 'trial' : null // Track what they selected
-    };
-
-    try {
-      await UserProfileManager.upsertProfile(user.uid, firestoreData);
-    } catch (err) {
-      console.warn('Could not sync Firestore profile:', err);
     }
 
     return { success: true, user };
@@ -1342,7 +1305,11 @@ class AuthManager {
   async signInWithGoogle() {
     try {
       const result = await signInWithPopup(auth, googleProvider);
-      return await this._completeGoogleSignIn(result.user);
+      markSignInConfirmed('google-popup');
+      const completed = this._completeGoogleSignIn(result.user);
+      // The next signed in page sends the event; nothing here waits for it.
+      if (completed.success) holdSignupReceipt(result.user, getAdditionalUserInfo(result)?.isNewUser, 'google');
+      return completed;
     } catch (error) {
       console.error('Google sign in error:', error);
 
@@ -1386,7 +1353,9 @@ class AuthManager {
         const useSameWindow = confirm('Popup was blocked. Click OK to continue in this window, or Cancel to allow popups and try again.');
         if (useSameWindow) {
           window.location.href = startUrl;
-          return resolve({ success: false, error: 'Redirecting to authentication...' });
+          // The sign in completes on a later page load, which records any
+          // held Terms acceptance; redirecting tells the caller to keep it.
+          return resolve({ success: false, error: 'Redirecting to authentication...', redirecting: true });
         } else {
           return resolve({ success: false, error: 'Popup blocked. Please allow popups for this site and try again.' });
         }
@@ -1452,41 +1421,16 @@ class AuthManager {
               }
             }
 
-            // CRITICAL: Prioritize newly selected plan over existing plans (same as Google)
+            // The plan is only known when it was just chosen on the pricing
+            // page (same as Google). Otherwise the page that opens next reads it
+            // from the API; nothing here waits for it.
             const selectedPlan = this.getSelectedPlan();
-            let actualPlan = 'free';
+            let actualPlan = null;
 
             if (selectedPlan && selectedPlan !== 'free') {
               actualPlan = selectedPlan === 'trial' ? 'pending' : selectedPlan;
-              console.log('✅ Using newly selected plan for LinkedIn sign-in:', actualPlan);
             } else {
-              // Fetch plan from API using PlanCache (deduplicated)
-              let kvPlan = null;
-              try {
-                const idToken = getIdTokenSync();
-                if (window.PlanCache && idToken) {
-                  window.PlanCache.invalidate(); // Fresh sign-in, get latest
-                  const result = await window.PlanCache.getPlan(idToken);
-                  kvPlan = result && result.plan ? result : null;
-                } else {
-                  kvPlan = await apiFetchJSON('/api/plan/me');
-                }
-                if (kvPlan?.plan) {
-                  actualPlan = kvPlan.plan;
-                  console.log('✅ Fetched plan from API during LinkedIn sign-in:', actualPlan);
-                }
-              } catch (e) {
-                console.warn('Could not fetch plan from API during LinkedIn sign-in:', e);
-                try {
-                  const profileResult = await UserProfileManager.getProfile(uid);
-                  if (profileResult.success && profileResult.profile) {
-                    actualPlan = profileResult.profile.plan || 'free';
-                    console.log('✅ Retrieved user plan from Firestore during LinkedIn sign-in (API fallback):', actualPlan);
-                  }
-                } catch (firestoreError) {
-                  console.warn('Could not fetch plan from Firestore:', firestoreError);
-                }
-              }
+              try { window.PlanCache?.invalidate?.(); } catch (_) {}
             }
 
             // Extract name from email (LinkedIn doesn't provide displayName in REST response)
@@ -1498,7 +1442,7 @@ class AuthManager {
               uid,
               firstName,
               lastName,
-              plan: actualPlan
+              ...(actualPlan ? { plan: actualPlan } : {})
             };
 
             // Update local database
@@ -1515,33 +1459,16 @@ class AuthManager {
               console.warn('auth state persist failed during LinkedIn sign-in:', e);
             }
 
-            // Initialize free account tracking for new free users
-            if (userData.plan === 'free') {
+            // Initialize free account tracking unless a paid plan was just
+            // chosen (it only acts for an account whose stored plan is free).
+            if (!actualPlan) {
               if (window.freeAccountManager) {
                 window.freeAccountManager.initializeForNewUser();
               }
             }
 
-            // Create or update Firestore profile
-            const firestoreData = {
-              email,
-              displayName: `${firstName} ${lastName}`.trim() || email,
-              firstName,
-              lastName,
-              photoURL: null,
-              plan: selectedPlan === 'trial' ? 'pending' : (selectedPlan || 'free'),
-              signupSource: 'linkedin_oauth',
-              pendingPlan: selectedPlan === 'trial' ? 'trial' : null
-            };
-
-            try {
-              await UserProfileManager.upsertProfile(uid, firestoreData);
-            } catch (err) {
-              console.warn('Could not sync Firestore profile:', err);
-            }
-
             // Sign into Firebase SDK using LinkedIn OIDC id_token for proper SDK auth state
-            // This enables Firestore permissions and user.getIdToken() to work
+            // This enables user.getIdToken() to work
             try {
               const linkedinOidcIdToken = event.data.linkedinOidcIdToken;
               if (linkedinOidcIdToken) {
@@ -1572,6 +1499,9 @@ class AuthManager {
               }
             }
 
+            markSignInConfirmed('linkedin-popup');
+            // The next signed in page sends the event; nothing here waits for it.
+            holdSignupReceipt({ uid }, event.data.isNewUser, 'linkedin');
             return resolve({ success: true, user: { uid, email } });
           } catch (error) {
             console.error('Error processing LinkedIn auth success:', error);
@@ -1618,13 +1548,27 @@ class AuthManager {
   /**
    * Sign out
    */
-  async signOut() {
+  async signOut(options) {
+    // Other tabs are told once, by the page where the person logged out.
+    const announce = options?.announce !== false;
+    // Sessions are kept per tab, so another tab may hold a different account:
+    // the message names the one that logged out.
+    const account = auth.currentUser?.uid || this.currentUser?.uid || null;
     // Clear cross-domain cookies immediately (before async signOut) so marketing nav
     // reverts to visitor state even if Firebase sign-out throws a network error.
     clearAuthCookies();
     this._explicitSignOutInProgress = true;
+    let failure = null;
     try {
       await signOut(auth);
+    } catch (error) {
+      failure = error;
+      console.error('Sign out error:', error?.code || error?.message || '');
+    }
+    // What this browser keeps about the account is cleared whether or not the
+    // SDK call worked. A session the SDK still holds is signed out by the
+    // next page while the logout intent is set (see setupAuthStateListener).
+    try {
 
       // Clear cached client-side auth/profile state from both session and local storage.
       for (const storage of getStorageBackends()) {
@@ -1634,7 +1578,9 @@ class AuthManager {
         try { storage.removeItem('user-name'); } catch (_) {}
       }
       setStoredAuthFlag(false);
-      try { new BroadcastChannel('auth').postMessage({ type: 'logout' }); } catch (_) {}
+      if (announce) {
+        try { new BroadcastChannel('auth').postMessage(account ? { type: 'logout', uid: account } : { type: 'logout' }); } catch (_) {}
+      }
       // Clear any pending plan selections from both storages
       try { sessionStorage.removeItem('selectedPlan'); } catch (_) {}
       try { localStorage.removeItem('selectedPlan'); } catch (_) {}
@@ -1653,19 +1599,32 @@ class AuthManager {
 
       // Clear LinkedIn tokens from sessionStorage
       clearTokens();
+      try { sessionStorage.removeItem('linkedin_oidc_id_token'); } catch (_) {}
 
       // Sync navigation if available
       if (window.JobHackAINavigation && typeof window.JobHackAINavigation.setAuthState === 'function') {
         window.JobHackAINavigation.setAuthState(false, 'visitor');
       }
+    } catch (_) {}
+    setTimeout(() => { this._explicitSignOutInProgress = false; }, 0);
+    return failure ? { success: false, error: this.getErrorMessage(failure) } : { success: true };
+  }
 
-      return { success: true };
-    } catch (error) {
-      console.error('Sign out error:', error);
-      return { success: false, error: this.getErrorMessage(error) };
-    } finally {
-      setTimeout(() => { this._explicitSignOutInProgress = false; }, 0);
-    }
+  // Sign out a session that outlived the page that logged out. Quietly: the
+  // other tabs heard about the logout from that page.
+  _finishLogout() {
+    if (this._finishingLogout) return;
+    this._finishingLogout = true;
+    this.signOut({ announce: false }).catch(() => {}).finally(() => {
+      this._finishingLogout = false;
+      this._keptSessionSettledResolver?.();
+    });
+  }
+
+  // Resolves once Firebase has reported no session on this page. After a
+  // logout, the login page keeps the logout intent until then.
+  whenSignedOut() {
+    return this._signedOutPromise;
   }
 
   /**
@@ -1678,6 +1637,26 @@ class AuthManager {
     } catch (error) {
       console.error('Password reset error:', error);
       return { success: false, error: this.getErrorMessage(error) };
+    }
+  }
+
+  // The rest of an email signup: the display name first (the verification
+  // email greets the user by it), then the verification email. Resolves to
+  // true (sent), false (not sent) or 'unknown' (no answer in time: the email
+  // may still arrive). `nameOnly` sets the name and sends nothing. Never throws.
+  async completeSignupFollowUp(user, { displayName = '', nameOnly = false } = {}) {
+    if (displayName) {
+      const named = await runNonCriticalTask('Display name update', () => updateProfile(user, { displayName }), 6000);
+      if (named) setStoredUserName(displayName);
+    }
+    if (nameOnly) return false;
+    if (user?.emailVerified === true) return true;
+    try {
+      await runWithTimeout('Verification email send', () => this._sendVerificationEmail(user, 'signup'), 10000);
+      return true;
+    } catch (error) {
+      console.warn('[AUTH] Verification email did not send automatically during signup.', error?.code || error?.message || '');
+      return error?.timedOut === true ? 'unknown' : false;
     }
   }
 
@@ -1891,7 +1870,7 @@ class AuthManager {
         await user.reload();
         if (!user.emailVerified) {
           console.log('User not verified, redirecting to verify-email');
-          window.location.href = `/verify-email.html?email=${encodeURIComponent(user.email || '')}`;
+          window.location.href = '/verify-email.html'; // The verify page reads the address from the account.
           return false;
         }
       } else {
