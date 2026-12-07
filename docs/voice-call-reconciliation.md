@@ -1,5 +1,31 @@
 # Verified voice-call recovery
 
+## November 8: server connection monitoring
+
+New clients opt into a durable connection watch before receiving their SDP.
+While the current peer connection and data channel are healthy, they send an
+authenticated heartbeat every eight seconds. The server validates the owner and
+current active application attempt. It closes that owned provider call after
+25 seconds without a heartbeat (35 seconds for initial connection setup).
+
+A missed heartbeat only triggers the existing exclusive hangup operation. It is
+never proof of closure. Only a successful hangup or the exact structured
+`call_id_not_found` / `invalid_request_error` HTTP404 response permits another
+call. Ambiguous responses retain the hold and are never automatically retried.
+
+Confirmed closure leaves the interview open for reconnect until its original
+deadline. The original credit, transcript and time limit remain unchanged.
+Duplicate or stale heartbeats cannot revive a closing attempt or affect a
+replacement. Existing cached clients retain the original deadline behavior
+until they load the new client. No migration or historical reclassification is
+needed. The watch shares the existing private Durable Object and alarm.
+
+The previous same-call sideband fallback from PR1185 was removed: the live
+abandoned-setup test returned an empty HTTP503 after an empty hangup HTTP404.
+That did not establish closure. Its failed evidence and historical holds remain
+intact. The new monitoring still requires development network-loss acceptance
+before promotion; it does not resolve OpenAI support case 19425445.
+
 ## November 8: durable diagnosis for new unconfirmed 404 responses
 
 New ambiguous hangup 404s retain their safe diagnostic in
