@@ -1,11 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {readFileSync,writeFileSync,mkdtempSync,rmSync} from 'node:fs';
+import {readFileSync,writeFileSync,mkdtempSync,rmSync,statSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {sqliteD1} from './sqlite-d1-helper.mjs';
 import {admitAccountOperation,settleAccountOperation,beginDeletionAdmission,assertDeletionQuiescent} from '../account-deletion-admission.js';
-import {inspectionSql,inspectReport,planReconciliation} from '../../../scripts/lib/account-operation-reconcile-core.mjs';
+import {inspectionSql,inspectReport,planReconciliation,receiptSql} from '../../../scripts/lib/account-operation-reconcile-core.mjs';
+import * as jobs from '../../../scripts/lib/deletion-execution-reconcile-core.mjs';
+import {calls as voiceCalls,legacy as voiceLegacy} from '../../../scripts/lib/voice-closure-reconcile-core.mjs';
 import {run,parseArgs} from '../../../scripts/deletion-execution-reconcile.mjs';
 const NOW=Date.parse('2026-09-20T12:00:00Z');
 function setup(t) {
@@ -138,4 +140,214 @@ test('purpose and operation kind cannot be mislabeled to evade reconciliation po
     ['account',{purpose:'analytics'}],['billing',{purpose:'api',webhookEventId:'evt_test'}],['account',{purpose:'__proto__'}]])
     await assert.rejects(admitAccountOperation(f.env,'owner',kind,options));
   assert.equal(await f.db.prepare('SELECT COUNT(*) n FROM account_operation_claims').first('n'),0);
+});
+
+// Production application: the one approved retention claim, and nothing else.
+const APPROVED='2ef87063-5a64-42e2-82a1-6655a06b988f',APPROVAL='owner-approval-2026-12-07-retention-claim';
+const PROD_NOW=Date.parse('2026-12-07T12:00:00Z'),KEY='a'.repeat(64);
+const isHeld=error=>error.message==='production_reconciliation_held';
+function approvedRow(patch={}) {
+  return {id:APPROVED,auth_id:'approved-owner',kind:'maintenance',purpose:'retention',state:'active',
+    created_at:'2026-11-01 02:13:31',updated_at:'2026-11-01 02:13:31',webhook_event_id:null,analytics_event_key:null,
+    user_id:7,followup_marker:null,warning_id:null,warning_state:null,warning_operation:null,warning_receipt:null,
+    warning_sent_at:null,warning_user_time:null,analytics_state:null,analytics_updated_at:null,...patch};
+}
+function evidence(executionToken,{operatorRef=APPROVAL,status='storage_only',providerObservedAt='2026-12-07T11:55:00Z',providers={}}={}) {
+  return {operatorRef,
+    invocation:{status:'terminated',executionToken,observedAt:'2026-12-07T11:50:00Z',reference:'developers.cloudflare.com/workers/platform/limits'},
+    providers:{status,pendingRequests:false,observedAt:providerObservedAt,reference:'fixture/retention-storage',...providers}};
+}
+function productionReview(row,{disposition='retry_storage',environment='prod',...options}={}) {
+  const report=inspectReport(environment,row,PROD_NOW);report.disposition=disposition;
+  report.evidence=evidence(row.id,{status:disposition==='retry_storage'?'storage_only':disposition==='suppress_delivery'?'settled_unknown':'settled',...options});
+  return report;
+}
+function privateDir(t) {
+  const dir=mkdtempSync(join(tmpdir(),'production-release-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));return dir;
+}
+// Runs one production apply against rows served by a fake executor and
+// returns the refusal, every statement it was sent and the report's content.
+async function heldApply(t,args,row,review) {
+  const dir=privateDir(t),reviewPath=join(dir,'review.json'),report=join(dir,'apply.json'),sent=[];
+  writeFileSync(reviewPath,JSON.stringify(review));
+  let error;
+  try {await run({...args,env:'prod',apply:true,review:reviewPath,report},{now:()=>PROD_NOW,query:async(env,sql)=>{sent.push(sql);return [row];}});}
+  catch(caught) {error=caught;}
+  return {error,sent,report:readFileSync(report,'utf8')};
+}
+test('production apply passes argument parsing only for the approved operation, never for a job or voice target',()=>{
+  const tail=['--review=/tmp/review.json','--report=/tmp/report.json','--apply'];
+  assert.equal(parseArgs(['--env=prod','--operation='+APPROVED,...tail]).operation,APPROVED);
+  for(const target of ['--operation=3f1d2c4b-1111-4111-8111-111111111111','--operation=2EF87063-5A64-42E2-82A1-6655A06B988F',
+    '--operation=constructor','--operation=hasOwnProperty','--job='+APPROVED,'--voice-call='+APPROVED,'--voice-legacy='+APPROVED,
+    '--job=job','--voice-call=attempt','--voice-legacy=session'])
+    assert.throws(()=>parseArgs(['--env=prod',target,...tail]),isHeld,target);
+  assert.throws(()=>parseArgs(['--env=prod','--operation='+APPROVED,'--job=job',...tail]),isHeld);
+  // Inspection, preview and receipt lookup stay available for every production target.
+  for(const target of ['--job=job','--operation=other','--voice-call=attempt','--operation='+APPROVED])
+    for(const mode of [[],['--review=/tmp/review.json'],['--receipt=receipt-1']])
+      assert.equal(parseArgs(['--env=prod',target,'--report=/tmp/report.json',...mode]).apply,false);
+});
+test('production apply of an operation outside the allowlist is held in run() before any write',async t=>{
+  for(const id of ['3f1d2c4b-1111-4111-8111-111111111111','constructor']) {
+    const row=approvedRow({id}),held=await heldApply(t,{operation:id},row,productionReview(row));
+    assert.ok(held.error && isHeld(held.error),id);assert.equal(held.report,'');
+    assert.deepEqual(held.sent,[inspectionSql(id)]);
+  }
+});
+test('production apply of a job or voice target is held in run() even with a valid plan and the approved ID',async t=>{
+  const job={id:APPROVED,auth_id:'approved-owner',phase:'billing_verified',execution_token:'execution-1',execution_started_at:'2026-12-07 10:00:00',
+    attempts:1,updated_at:'2026-12-07 10:30:00',origin:'user_request',admission_state:'requested',pending_operations:0};
+  const jobReview=jobs.inspectReport('prod',job,PROD_NOW);jobReview.evidence=evidence('execution-1',{status:'settled'});
+  const call={id:APPROVED,auth_id:'approved-owner',session_id:'11111111-1111-4111-8111-111111111111',state:'uncertain',provider_call_id:'rtc_known',
+    provider_key_sha256:KEY,execution_token:'execution',created_at:'2026-12-07 11:00:00',updated_at:'2026-12-07 11:10:00',last_error_code:null,
+    provider_closed_at:null,control_owner:'approved-owner',current_attempt_id:APPROVED,deadline_at:'2026-12-07 11:20:00',reserved_at:'2026-12-07 11:00:00',
+    legacy_unverified:0,closed_at:null,control_created:'2026-12-07 11:00:00',control_updated:'2026-12-07 11:10:00'};
+  const callReview=voiceCalls.inspectReport('prod',call,PROD_NOW);callReview.resolution='closed';
+  callReview.evidence=evidence('execution',{status:'closed',providers:{environment:'prod',projectRef:'fixture/project',
+    scope:'one_create_attempt',attemptId:APPROVED,providerKeySha256:KEY,providerCallId:'rtc_known'}});
+  const session={id:APPROVED,auth_id:'approved-owner',session_id:APPROVED,created_at:'2026-12-07 11:00:00',control_owner:'approved-owner',
+    current_attempt_id:null,deadline_at:'2026-12-07 11:20:00',reserved_at:'2026-12-07 11:00:00',legacy_unverified:1,closed_at:'2026-12-07 11:10:00',
+    control_created:'2026-12-07 11:00:00',control_updated:'2026-12-07 11:10:00',pending_calls:0};
+  const sessionReview=voiceLegacy.inspectReport('prod',session,PROD_NOW);sessionReview.resolution='legacy_drained';
+  sessionReview.evidence=evidence(APPROVED,{status:'legacy_drained',providers:{environment:'prod',projectRef:'fixture/project',
+    scope:'environment_legacy_calls',issuersDisabled:true,credentialsDrained:true,allInvocationsTerminal:true}});
+  for(const [arg,core,row,review] of [['job',jobs,job,jobReview],['voice-call',voiceCalls,call,callReview],['voice-legacy',voiceLegacy,session,sessionReview]]) {
+    // The plan itself is valid, so the refusal comes from the production hold.
+    assert.match(core.planReconciliation(review,row,'prod',PROD_NOW).sql,/^INSERT INTO /);
+    const held=await heldApply(t,{[arg]:APPROVED},row,review);
+    assert.ok(held.error && isHeld(held.error),arg);assert.equal(held.report,'');assert.deepEqual(held.sent,[core.inspectionSql(APPROVED)]);
+  }
+});
+test('the approved operation is held in run() when its disposition, kind, purpose or approval reference differs',async t=>{
+  const args=parseArgs(['--env=prod','--operation='+APPROVED,'--review=/tmp/review.json','--report=/tmp/report.json','--apply']);
+  const cases=[
+    ['verified disposition',approvedRow(),{disposition:'verified'}],
+    ['generic maintenance purpose',approvedRow({purpose:'maintenance'}),{disposition:'verified'}],
+    ['inactivity purpose',approvedRow({purpose:'inactivity'}),{disposition:'suppress_delivery'}],
+    ['account kind and API purpose',approvedRow({kind:'account',purpose:'api'}),{disposition:'verified'}],
+    ['operator reference',approvedRow(),{operatorRef:'fixture-operator'}],
+    ['extended approval reference',approvedRow(),{operatorRef:APPROVAL+'/extra'}],
+    ['earlier approval reference',approvedRow(),{operatorRef:'owner-approval-2026-12-06-retention-claim'}]];
+  for(const [name,row,options] of cases) {
+    const review=productionReview(row,options);planReconciliation(review,row,'prod',PROD_NOW);
+    const held=await heldApply(t,{operation:args.operation},row,review);
+    assert.ok(held.error && isHeld(held.error),name);assert.equal(held.report,'',name);assert.deepEqual(held.sent,[inspectionSql(APPROVED)],name);
+  }
+  // retry_storage on a claim that is not a retention maintenance claim, stale
+  // evidence and a changed row are refused by the unchanged plan checks.
+  for(const [name,row,review,code] of [
+    ['account kind',approvedRow({kind:'account'}),productionReview(approvedRow({kind:'account'})),/operation_not_releasable/],
+    ['maintenance purpose',approvedRow({purpose:'maintenance'}),productionReview(approvedRow({purpose:'maintenance'})),/disposition_invalid/],
+    ['evidence older than 30 minutes',approvedRow(),productionReview(approvedRow(),{providerObservedAt:'2026-12-07T11:29:00Z'}),/evidence_required/],
+    ['changed row',approvedRow({updated_at:'2026-12-07 11:59:00'}),productionReview(approvedRow()),/snapshot_changed/]]) {
+    const held=await heldApply(t,{operation:args.operation},row,review);
+    assert.match(held.error?.message,code,name);assert.equal(held.report,'',name);assert.deepEqual(held.sent,[inspectionSql(APPROVED)],name);
+  }
+});
+test('the approved retention claim applies on production through an injected executor: the planned SQL once, then its receipt',async t=>{
+  const dir=privateDir(t),row=approvedRow(),review=productionReview(row),reviewPath=join(dir,'review.json'),reportPath=join(dir,'apply.json');
+  writeFileSync(reviewPath,JSON.stringify(review));
+  const args=parseArgs(['--env=prod','--operation='+APPROVED,'--review='+reviewPath,'--report='+reportPath,'--apply']);
+  const sent=[];let pending;
+  const query=async(env,sql)=>{
+    assert.equal(env,'prod');sent.push(sql);
+    if(sql===inspectionSql(APPROVED))return [row];
+    if(sql.startsWith('INSERT')) {
+      // The apply_pending report is written before dispatch and holds the plan.
+      pending=JSON.parse(readFileSync(reportPath,'utf8'));assert.equal(pending.mode,'apply_pending');return [];
+    }
+    assert.equal(sql,receiptSql(pending.id,APPROVED));
+    return [{id:pending.id,operation_id:APPROVED,disposition:'retry_storage',evidence_sha256:pending.evidenceHash,created_at:'2026-12-07 12:00:00'}];
+  };
+  const result=await run(args,{query,now:()=>PROD_NOW});
+  assert.deepEqual(result,{mode:'applied',id:pending.id,operationId:APPROVED,report:reportPath});
+  assert.deepEqual(sent,[inspectionSql(APPROVED),pending.sql,receiptSql(pending.id,APPROVED)]);
+  // The same plan the operations core builds from this review, apart from its new receipt ID.
+  const expected=planReconciliation(review,row,'prod',PROD_NOW);
+  assert.equal(pending.evidenceHash,expected.evidenceHash);assert.equal(pending.disposition,'retry_storage');
+  assert.equal(pending.sql.replace(pending.id,'RECEIPT'),expected.sql.replace(expected.id,'RECEIPT'));
+  assert.ok(pending.sql.includes(`'${APPROVAL}'`));
+  const applied=JSON.parse(readFileSync(reportPath,'utf8'));
+  assert.deepEqual(applied,{mode:'applied',id:pending.id,operationId:APPROVED,disposition:'retry_storage',evidenceHash:expected.evidenceHash});
+  assert.equal(statSync(reportPath).mode & 0o777,0o600);
+  // An unconfirmed receipt still fails, and the apply_pending report remains for lookup.
+  const lost=join(dir,'lost.json');
+  await assert.rejects(run({...args,report:lost},{now:()=>PROD_NOW,query:async(env,sql)=>sql.startsWith('SELECT c.id')?[row]:[]}),/receipt_unconfirmed/);
+  assert.equal(JSON.parse(readFileSync(lost,'utf8')).mode,'apply_pending');
+});
+test('on real SQLite the approved production release settles only that retention claim and leaves every other claim untouched',async t=>{
+  const f=setup(t),dir=privateDir(t);
+  f.db.exec(`INSERT INTO users(id,auth_id,email) VALUES(2,'other-owner','other@example.test');
+    INSERT INTO account_operation_claims(id,auth_id,kind,purpose,state,created_at,updated_at) VALUES
+    ('${APPROVED}','owner','maintenance','retention','active','2026-11-01 02:13:31','2026-11-01 02:13:31'),
+    ('other-retention','other-owner','maintenance','retention','active','2026-11-01 02:13:31','2026-11-01 02:13:31'),
+    ('other-uncertain','third-owner','maintenance','retention','uncertain','2026-11-02 03:00:00','2026-11-02 03:05:00'),
+    ('other-api','fourth-owner','account','api','active','2026-11-03 04:00:00','2026-11-03 04:00:00'),
+    ('other-finished','fourth-owner','account','api','finished','2026-11-03 04:00:00','2026-11-03 04:01:00');`);
+  const others=()=>f.db.prepare(`SELECT * FROM account_operation_claims WHERE id<>'${APPROVED}' ORDER BY id`).all().then(r=>r.results);
+  const before=await others(),users=await f.db.prepare('SELECT * FROM users ORDER BY id').all();
+  await assert.rejects(admitAccountOperation(f.env,'owner'),/account_operation_busy/);
+  const sent=[],query=async(env,sql)=>{assert.equal(env,'prod');sent.push(sql);return (await f.db.prepare(sql).all()).results;};
+  const path=name=>join(dir,name);
+  // Inspect, review, preview, apply, then look up the receipt.
+  await run(parseArgs(['--env=prod','--operation='+APPROVED,'--report='+path('inspection.json')]),{query,now:()=>PROD_NOW});
+  const review=JSON.parse(readFileSync(path('inspection.json'),'utf8'));
+  assert.equal(review.environment,'prod');assert.equal(review.snapshot.user_id,1);assert.equal(review.snapshot.state,'active');
+  review.disposition='retry_storage';review.evidence=evidence(APPROVED);writeFileSync(path('review.json'),JSON.stringify(review));
+  await run(parseArgs(['--env=prod','--operation='+APPROVED,'--review='+path('review.json'),'--report='+path('plan.json')]),{query,now:()=>PROD_NOW});
+  const plan=JSON.parse(readFileSync(path('plan.json'),'utf8'));assert.equal(plan.mode,'plan');
+  assert.equal((await f.read(APPROVED)).state,'active');assert.equal((await f.audits()).length,0);
+  const result=await run(parseArgs(['--env=prod','--operation='+APPROVED,'--review='+path('review.json'),'--report='+path('apply.json'),'--apply']),{query,now:()=>PROD_NOW});
+  assert.equal(result.mode,'applied');assert.equal(sent.filter(sql=>sql.startsWith('INSERT')).length,1);
+  const receipt=await run(parseArgs(['--env=prod','--operation='+APPROVED,'--receipt='+result.id,'--report='+path('receipt.json')]),{query});
+  assert.equal(receipt.found,true);
+  assert.equal((await f.read(APPROVED)).state,'finished');assert.deepEqual(await others(),before);
+  assert.deepEqual(await f.db.prepare('SELECT * FROM users ORDER BY id').all(),users);
+  assert.equal(await f.db.prepare('SELECT COUNT(*) n FROM account_maintenance_cursors').first('n'),0);
+  const audits=await f.audits();assert.equal(audits.length,1);
+  assert.deepEqual({operation:audits[0].operation_id,auth:audits[0].auth_id,kind:audits[0].kind,purpose:audits[0].purpose,
+    disposition:audits[0].disposition,before:audits[0].state_before,operator:audits[0].operator_ref,hash:audits[0].evidence_sha256},
+    {operation:APPROVED,auth:'owner',kind:'maintenance',purpose:'retention',disposition:'retry_storage',before:'active',operator:APPROVAL,
+      hash:JSON.parse(readFileSync(path('apply.json'),'utf8')).evidenceHash});
+  // The account's signed in calls are admitted again, and a replay cannot apply twice.
+  const ordinary=await admitAccountOperation(f.env,'owner');await settleAccountOperation(f.env,ordinary,'finished');
+  await assert.rejects(run(parseArgs(['--env=prod','--operation='+APPROVED,'--review='+path('review.json'),'--report='+path('replay.json'),'--apply']),{query,now:()=>PROD_NOW}),/snapshot_changed/);
+  assert.equal((await f.audits()).length,1);
+});
+test('nonproduction application is unchanged: any releasable operation and any operator reference',async t=>{
+  for(const [environment,id,operatorRef] of [['qa','other-retention','fixture-operator'],['dev',APPROVED,'fixture-operator'],['qa',APPROVED,APPROVAL]]) {
+    const f=setup(t),dir=privateDir(t);
+    f.db.exec(`INSERT INTO account_operation_claims(id,auth_id,kind,purpose,state,created_at,updated_at)
+      VALUES('${id}','owner','maintenance','retention','active','2026-11-01 02:13:31','2026-11-01 02:13:31')`);
+    const row=await f.read(id),review=inspectReport(environment,row,PROD_NOW);
+    review.disposition='retry_storage';review.evidence=evidence(id,{operatorRef});writeFileSync(join(dir,'review.json'),JSON.stringify(review));
+    const args=parseArgs(['--env='+environment,'--operation='+id,'--review='+join(dir,'review.json'),'--report='+join(dir,'apply.json'),'--apply']);
+    const result=await run(args,{now:()=>PROD_NOW,query:async(env,sql)=>{assert.equal(env,environment);return (await f.db.prepare(sql).all()).results;}});
+    assert.equal(result.mode,'applied');assert.equal((await f.read(id)).state,'finished');assert.equal((await f.audits())[0].operator_ref,operatorRef);
+  }
+  for(const target of ['--job=job','--voice-call=attempt','--voice-legacy=session','--operation=other'])
+    for(const environment of ['dev','qa'])
+      assert.equal(parseArgs(['--env='+environment,target,'--review=/tmp/review.json','--report=/tmp/report.json','--apply']).apply,true);
+});
+test('run() reads each argument once and accepts only plain strings, so the checked target is the sent target',async t=>{
+  // An argument object that answers differently on each read: another claim
+  // for target selection, the approved ID for the allowlist.
+  const other=approvedRow({id:'3f1d2c4b-2222-4222-8222-222222222222'}),dir=privateDir(t),reviewPath=join(dir,'review.json'),sent=[];
+  writeFileSync(reviewPath,JSON.stringify(productionReview(other)));
+  let reads=0;
+  const swapping={env:'prod',apply:true,review:reviewPath,report:join(dir,'swap.json'),get operation(){reads+=1;return reads===1?other.id:APPROVED;}};
+  await assert.rejects(run(swapping,{now:()=>PROD_NOW,query:async(env,sql)=>{sent.push(sql);return [other];}}),isHeld);
+  assert.equal(reads,1,'read once');
+  assert.deepEqual(sent,[inspectionSql(other.id)]);
+  assert.equal(readFileSync(join(dir,'swap.json'),'utf8'),'');
+  // Values that are not plain strings are refused before any query or file.
+  const row=approvedRow();
+  for(const [name,patch] of [['env object',{env:new String('prod'),operation:APPROVED}],['array id',{env:'prod',operation:[APPROVED]}],
+    ['object id',{env:'prod',operation:{toString:()=>APPROVED}}],['numeric receipt',{env:'qa',operation:APPROVED,receipt:7}]]) {
+    const report=join(dir,name.replace(' ','-')+'.json'),queries=[];
+    await assert.rejects(run({apply:true,review:reviewPath,report,...patch},{now:()=>PROD_NOW,query:async(env,sql)=>{queries.push(sql);return [row];}}),/^Error: reconciliation_argument_invalid$/,name);
+    assert.equal(queries.length,0,name);
+    assert.throws(()=>statSync(report),/ENOENT/,name);
+  }
 });

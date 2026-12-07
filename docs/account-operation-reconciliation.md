@@ -1,6 +1,6 @@
 # Reconcile a stopped account operation
 
-Use this procedure when an `active` or `uncertain` operation claim prevents account deletion or exclusive maintenance after the originating invocation has stopped. The operator tool shares the private inspect/plan/apply/receipt workflow described in [deletion-execution-reconciliation.md](deletion-execution-reconciliation.md). Use `--operation=OPERATION_ID` instead of `--job`. These target modes are mutually exclusive. Production application of this evidence procedure remains held; no recovery mode is enabled by this draft. The bulk release of stranded API claims below has its own production procedure.
+Use this procedure when an `active` or `uncertain` operation claim prevents account deletion or exclusive maintenance after the originating invocation has stopped. The operator tool shares the private inspect/plan/apply/receipt workflow described in [deletion-execution-reconciliation.md](deletion-execution-reconciliation.md). Use `--operation=OPERATION_ID` instead of `--job`. These target modes are mutually exclusive. Production application of this evidence procedure remains held, with one exception: the single retention claim the owner approved on 2026-12-07, described in [Approved production release of one retention claim](#approved-production-release-of-one-retention-claim) below. No recovery mode is enabled by this draft. The bulk release of stranded API claims below has its own production procedure.
 
 Every admitted operation now records its purpose and emits an opaque operation reference for correlation with the platform invocation. The receipt carries purpose/owner/event identifiers and evidence references; it contains no address, credential, transcript, campaign payload or provider response. A claim's age is never evidence that work stopped.
 
@@ -162,3 +162,54 @@ FROM account_operation_stale_releases r
 LEFT JOIN account_operation_claims c ON c.id = r.operation_id
 WHERE r.batch_ref = 'prod-YYYYMMDD-1';
 ```
+
+## Approved production release of one retention claim
+
+Approved by the owner on 2026-12-07. Production holds one stuck claim: operation `2ef87063-5a64-42e2-82a1-6655a06b988f`, kind `maintenance`, purpose `retention`, state `active`, created 2026-11-01 02:13:31 UTC. It refuses every signed in API call for its account with 503 `account_operation_busy` and blocks that account's deletion.
+
+The evidence procedure above correlates the claim with its invocation in the platform logs. Those logs have aged out, so that correlation is not available. The platform limits bound the invocation instead. Only the retention cleaner's scheduled handler admits a retention claim, and Cloudflare documents a maximum wall time of 15 minutes per Cron Trigger invocation and up to 20 minutes for existing work to finish during a runtime update ([Workers limits](https://developers.cloudflare.com/workers/platform/limits/)). An invocation that started 36 days earlier is therefore terminal. This bound stands in for the logs for this claim only. Everywhere else, a claim's age is still not evidence that its work stopped.
+
+The disposition is `retry_storage`. It releases the hold so that the normal retention worker re-evaluates ownership and eligibility and repeats its idempotent cleanup. It does not advance the retention cursor and is not a receipt of completed retention.
+
+The tool admits this operation, and only this one, through a frozen allowlist in `app/scripts/deletion-execution-reconcile.mjs`. A production apply passes only with `--operation` set to this ID, a review whose disposition is `retry_storage`, a current row whose kind is `maintenance` and purpose is `retention`, and `evidence.operatorRef` set to exactly `owner-approval-2026-12-07-retention-claim`. The tool checks the target when it parses the arguments, and checks all of it again against the plan and the current row right before dispatch. Every other production apply, including every `--job`, `--voice-call` and `--voice-legacy` target, still fails with `production_reconciliation_held`, so every other production claim stays held. Every other guard is unchanged: the snapshot check, the evidence validation with its 30 minute freshness bound, the one guarded INSERT and its trigger, the `apply_pending` report written before dispatch and the receipt confirmation.
+
+Fill the review's evidence as follows. Set `invocation.status` to `terminated`, `invocation.executionToken` to the operation ID, `invocation.observedAt` to the time you confirm the platform bound and `invocation.reference` to `developers.cloudflare.com/workers/platform/limits`. Set `providers.status` to `storage_only` and `pendingRequests` to `false`. Set `providers.reference` to the private record of the storage review, which covers the account's ownership and remaining references. Set `providers.observedAt` to when that review was made. It must not be earlier than `invocation.observedAt` or more than 30 minutes before the apply.
+
+The plan refuses evidence whose times do not fit: `invocation.observedAt` must be at or after the claim's `created_at`, `providers.observedAt` must be at or after `invocation.observedAt`, not in the future, and at most 30 minutes old when the apply runs. If the storage review cannot be completed, or any of it is unresolved, stop: the hold stays and nothing is applied.
+
+After the receipt is confirmed, remove the entry from `PRODUCTION_RELEASES` in a follow up change, so that production application is held for every target again. The entry cannot release anything twice (a finished claim is not releasable), but an empty allowlist is the resting state.
+
+Every step needs the owner's go ahead under rule 5 of AGENTS.md and CLAUDE.md. Follow them in this order:
+
+1. **Dev.** Insert one disposable active retention maintenance claim for a made up auth_id that matches no account, created two hours earlier. Run the commands below with `--env=dev` and the fixture's ID, using the same review shape and the same approval reference. Confirm that the fixture claim is `finished` and its receipt exists, then remove the fixture. On dev and QA the allowlist is not consulted, so these runs validate the exact commands and review rather than the production guard.
+2. **QA.** Repeat step 1 with `--env=qa` and a new disposable fixture claim.
+3. **Production.** Run inspect, review, preview, apply and then the receipt lookup below. Afterwards, inspect again to a new report file and confirm that `snapshot.state` is `finished`.
+
+```sh
+# Inspect, read only.
+node app/scripts/deletion-execution-reconcile.mjs \
+  --env=prod --operation=2ef87063-5a64-42e2-82a1-6655a06b988f \
+  --report=/private/path/inspection.json
+
+# Review: copy inspection.json to review.json, keep its snapshot, set
+# "disposition": "retry_storage" and fill "evidence" as described above.
+
+# Preview, read only: the guarded SQL plan.
+node app/scripts/deletion-execution-reconcile.mjs \
+  --env=prod --operation=2ef87063-5a64-42e2-82a1-6655a06b988f \
+  --review=/private/path/review.json --report=/private/path/plan.json
+
+# Apply, within 30 minutes of providers.observedAt.
+node app/scripts/deletion-execution-reconcile.mjs \
+  --env=prod --operation=2ef87063-5a64-42e2-82a1-6655a06b988f \
+  --review=/private/path/review.json --apply \
+  --report=/private/path/application.json
+
+# Receipt lookup with the ID from application.json. If the apply response was
+# lost, use the ID in its apply_pending report and do not apply again.
+node app/scripts/deletion-execution-reconcile.mjs \
+  --env=prod --operation=2ef87063-5a64-42e2-82a1-6655a06b988f \
+  --receipt=RECONCILIATION_ID --report=/private/path/receipt.json
+```
+
+Admitting any other production claim needs a new owner approval and a code change that goes through dev0, develop and main.
