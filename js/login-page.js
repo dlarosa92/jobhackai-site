@@ -6,10 +6,10 @@
 // Version stamp for deployment verification
 console.log('🔧 login-page.js VERSION: fix-auth-cache-loop-v1 - ' + new Date().toISOString());
 
-import authManager, { waitForAuthReady, AUTH_PENDING } from './firebase-auth.js';
+import authManager, { waitForAuthReady, AUTH_PENDING } from './firebase-auth.js?v=20261207-3';
 import { identifyUser } from './analytics.js';
 import { createAuthToolReturn } from './auth-tool-return.js';
-import { holdTermsAcceptance, releaseHeldTermsAcceptance, clearHeldTermsAcceptance, recordTermsAcceptance } from './terms-acceptance.js';
+import { holdTermsAcceptance, releaseHeldTermsAcceptance, clearHeldTermsAcceptance, recordTermsAcceptance } from './terms-acceptance.js?v=20261207-1';
 import { holdSignupReceipt, sendHeldSignup } from './signup-receipt.js';
 import { markNavigation, markSessionFound } from './auth-timing.js';
 

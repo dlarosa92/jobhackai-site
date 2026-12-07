@@ -15,7 +15,7 @@ import { apiFetchJSON } from './api-fetch.js';
 import { holdSignupReceipt, sendHeldSignup } from './signup-receipt.js';
 import { markSignInConfirmed } from './auth-timing.js';
 import { holdSignupFollowUp } from './signup-follow-up.js';
-import { retryPendingTermsAcceptance } from './terms-acceptance.js';
+import { retryPendingTermsAcceptance } from './terms-acceptance.js?v=20261207-1';
 // Import Firebase Auth functions
 import {
   getAuth,

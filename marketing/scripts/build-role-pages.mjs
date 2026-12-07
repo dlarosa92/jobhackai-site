@@ -221,7 +221,7 @@ ${JSON.stringify(breadcrumbLd, null, 2)}
   <link rel="stylesheet" href="../css/header.css?v=20260930-voice-nav-1">
   <link rel="stylesheet" href="../css/footer.css?v=20261031-footer-1">
   <link rel="stylesheet" href="../css/marketing.css">
-  <script src="/js/cookie-consent.js?v=20261031-footer-1" defer></script>
+  <script src="/js/cookie-consent.js?v=20261207-1" defer></script>
 ${pageStyles}
 </head>
 <body>
@@ -302,7 +302,7 @@ ${JSON.stringify(listLd, null, 2)}
   <link rel="stylesheet" href="../css/header.css?v=20260930-voice-nav-1">
   <link rel="stylesheet" href="../css/footer.css?v=20261031-footer-1">
   <link rel="stylesheet" href="../css/marketing.css">
-  <script src="/js/cookie-consent.js?v=20261031-footer-1" defer></script>
+  <script src="/js/cookie-consent.js?v=20261207-1" defer></script>
 ${pageStyles}
 </head>
 <body>
