@@ -148,13 +148,17 @@ export async function onRequest({ request, next, env }) {
     h.set('permissions-policy', 'camera=(), microphone=(self), geolocation=()');
   }
 
-  // QA-only: prevent indexing and disable caching
+  // No browser or shared cache keeps an API answer unless its handler says so.
+  if (pathname && (pathname === '/api' || pathname.startsWith('/api/')) && !h.has('cache-control')) {
+    h.set('cache-control', 'no-store');
+  }
+
+  // QA-only: prevent indexing. Caching is the same as in production, so QA
+  // shows what production does: a browser keeps scripts between visits and
+  // restores a page on Back. A QA-only "no-store" hid both.
   if (env.ENVIRONMENT === 'qa') {
     h.set('x-qa-mw', 'hit');
     h.set('x-robots-tag', 'noindex, nofollow');
-    h.set('cache-control', 'no-store, no-cache, must-revalidate');
-    h.set('pragma', 'no-cache');
-    h.set('expires', '0');
   }
 
   return new Response(body, { status: res.status, statusText: res.statusText, headers: h });
