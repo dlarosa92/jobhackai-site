@@ -32,9 +32,10 @@ export const WORKERS = Object.freeze([
 // Worker folders in git that no environment runs.
 export const WORKERS_NOT_DEPLOYED = Object.freeze(['workers/role-template-refresh', 'workers/voice-followup-email']);
 
-// Paths whose uncommitted changes would make the build differ from the commit
-// the report names.
-export const WORKER_SOURCE_PATHS = Object.freeze(['workers', 'app/functions/_lib']);
+// Every folder a Worker bundle takes source from. An uncommitted change to a
+// tracked file there would make the build differ from the commit the report
+// names. A test walks each Worker's imports and fails when one lies elsewhere.
+export const WORKER_SOURCE_PATHS = Object.freeze(['workers', 'app/functions/_lib', 'shared']);
 
 // Files a dry run writes next to the modules that are not part of the upload.
 const BUILD_EXTRAS = /(?:\.map|^README\.md)$/;
