@@ -458,6 +458,22 @@ function restoreLinkedInUserFromStoredTokens(context = 'fallback') {
 /**
  * Authentication Manager
  */
+// The logout intent lives in the tab from the click on Log out until the login
+// page sees Firebase report no session. One that never got there (the login
+// page did not load) lapses, so it cannot sign anyone out much later.
+const LOGOUT_INTENT_LIFETIME_MS = 5 * 60 * 1000;
+function pendingLogoutIntent() {
+  try {
+    if (sessionStorage.getItem('logout-intent') !== '1') return false;
+    const setAt = Number(sessionStorage.getItem('logout-intent-at'));
+    // No time recorded: set by an earlier copy of the navigation script.
+    if (!Number.isFinite(setAt) || setAt <= 0 || Date.now() - setAt <= LOGOUT_INTENT_LIFETIME_MS) return true;
+    sessionStorage.removeItem('logout-intent');
+    sessionStorage.removeItem('logout-intent-at');
+  } catch (_) {}
+  return false;
+}
+
 class AuthManager {
   constructor() {
     this.currentUser = null;
@@ -473,6 +489,15 @@ class AuthManager {
     this._explicitSignOutInProgress = false;
     this._linkedInSessionRestoreInFlight = false;
     this._linkedInSessionRestorePromise = null;
+    // Resolves once Firebase reports no session on this page.
+    this._finishingLogout = false;
+    this._signedOutPromise = new Promise(resolve => { this._signedOutResolver = resolve; });
+    // A logout on the previous page that the login page has not confirmed yet.
+    // The first state Firebase reports on a page is the session the browser
+    // kept, so with this set that session is signed out, even if the person
+    // has started a new sign in (which clears the intent) before the report.
+    this._logoutPendingAtLoad = pendingLogoutIntent();
+    this._firstAuthStateSeen = false;
     this._initializeAuthReady();
     this._redirectProcessing = this._isGoogleRedirectInProgress();
     this.setupAuthStateListener();
@@ -759,12 +784,20 @@ class AuthManager {
       // ✅ CRITICAL: Check for logout-intent FIRST before setting currentUser or dispatching event
       // This prevents race conditions where Firebase auth persistence restores user during logout
       let effectiveUser = user;
+      const keptFromLogout = this._logoutPendingAtLoad && !this._firstAuthStateSeen;
+      this._firstAuthStateSeen = true;
       if (user) {
         const logoutIntent = sessionStorage.getItem('logout-intent');
-        if (logoutIntent === '1') {
+        if (logoutIntent === '1' || keptFromLogout) {
           console.log('🚫 Logout in progress, ignoring auth state change and preventing user restoration');
           effectiveUser = null; // Treat as logged out for this callback
+          // The page that logged out left before its sign out took effect, or
+          // the sign out failed there. Finish it here; the null state that
+          // follows confirms it.
+          this._finishLogout();
         }
+      } else {
+        this._signedOutResolver();
       }
 
       // ✅ LinkedIn token restoration: If Firebase SDK sees no user but LinkedIn tokens exist, restore session
@@ -773,8 +806,9 @@ class AuthManager {
       // This fallback is only for cases where SDK sign-in wasn't used (legacy) or failed
       if (!effectiveUser && tokenManagerIsAuthenticated()) {
         const logoutIntent = sessionStorage.getItem('logout-intent');
-        if (logoutIntent === '1') {
+        if (logoutIntent === '1' || keptFromLogout) {
           console.log('🚫 Logout in progress, skipping LinkedIn token restoration');
+          clearTokens(); // Left behind by a sign out that did not finish.
         } else {
           // Try to restore SDK auth state using stored LinkedIn OIDC id_token if available
           const storedOidcToken = sessionStorage.getItem('linkedin_oidc_id_token');
@@ -1497,8 +1531,17 @@ class AuthManager {
     // reverts to visitor state even if Firebase sign-out throws a network error.
     clearAuthCookies();
     this._explicitSignOutInProgress = true;
+    let failure = null;
     try {
       await signOut(auth);
+    } catch (error) {
+      failure = error;
+      console.error('Sign out error:', error?.code || error?.message || '');
+    }
+    // What this browser keeps about the account is cleared whether or not the
+    // SDK call worked. A session the SDK still holds is signed out by the
+    // next page while the logout intent is set (see setupAuthStateListener).
+    try {
 
       // Clear cached client-side auth/profile state from both session and local storage.
       for (const storage of getStorageBackends()) {
@@ -1532,14 +1575,22 @@ class AuthManager {
       if (window.JobHackAINavigation && typeof window.JobHackAINavigation.setAuthState === 'function') {
         window.JobHackAINavigation.setAuthState(false, 'visitor');
       }
+    } catch (_) {}
+    setTimeout(() => { this._explicitSignOutInProgress = false; }, 0);
+    return failure ? { success: false, error: this.getErrorMessage(failure) } : { success: true };
+  }
 
-      return { success: true };
-    } catch (error) {
-      console.error('Sign out error:', error);
-      return { success: false, error: this.getErrorMessage(error) };
-    } finally {
-      setTimeout(() => { this._explicitSignOutInProgress = false; }, 0);
-    }
+  // Sign out a session that outlived the page that logged out.
+  _finishLogout() {
+    if (this._finishingLogout) return;
+    this._finishingLogout = true;
+    this.signOut().catch(() => {}).finally(() => { this._finishingLogout = false; });
+  }
+
+  // Resolves once Firebase has reported no session on this page. After a
+  // logout, the login page keeps the logout intent until then.
+  whenSignedOut() {
+    return this._signedOutPromise;
   }
 
   /**

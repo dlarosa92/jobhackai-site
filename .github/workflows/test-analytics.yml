@@ -54,6 +54,8 @@ on:
       - 'js/signup-receipt.js'
       - 'app/functions/_lib/__tests__/signup-receipt.test.mjs'
       - 'app/functions/_lib/__tests__/sign-in-firebase-auth.test.mjs'
+      - 'app/functions/_lib/__tests__/logout.test.mjs'
+      - 'js/navigation.js'
       - 'js/signup-follow-up.js'
       - 'app/functions/_lib/__tests__/signup-follow-up.test.mjs'
       - 'app/functions/_lib/__tests__/signup-firebase-auth.test.mjs'
@@ -121,6 +123,8 @@ on:
       - 'js/signup-receipt.js'
       - 'app/functions/_lib/__tests__/signup-receipt.test.mjs'
       - 'app/functions/_lib/__tests__/sign-in-firebase-auth.test.mjs'
+      - 'app/functions/_lib/__tests__/logout.test.mjs'
+      - 'js/navigation.js'
       - 'js/signup-follow-up.js'
       - 'app/functions/_lib/__tests__/signup-follow-up.test.mjs'
       - 'app/functions/_lib/__tests__/signup-firebase-auth.test.mjs'
@@ -142,7 +146,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '20'
-      - run: node --test app/functions/_lib/__tests__/signup-navigation.test.mjs app/functions/_lib/__tests__/signup-analytics.test.mjs app/functions/_lib/__tests__/auth-timing.test.mjs app/functions/_lib/__tests__/signup-receipt.test.mjs app/functions/_lib/__tests__/sign-in-firebase-auth.test.mjs app/functions/_lib/__tests__/signup-follow-up.test.mjs app/functions/_lib/__tests__/signup-firebase-auth.test.mjs app/functions/_lib/__tests__/verification-token-refresh.test.mjs app/functions/_lib/__tests__/checkout-attribution.test.mjs app/functions/_lib/__tests__/upgrade-checkout-attribution.test.mjs app/functions/_lib/__tests__/analytics-consent.test.mjs app/functions/_lib/__tests__/tool-campaign-tracking.test.mjs app/functions/_lib/__tests__/analytics-diagnostic.test.mjs app/functions/_lib/__tests__/consent-api.test.mjs
+      - run: node --test app/functions/_lib/__tests__/signup-navigation.test.mjs app/functions/_lib/__tests__/signup-analytics.test.mjs app/functions/_lib/__tests__/auth-timing.test.mjs app/functions/_lib/__tests__/signup-receipt.test.mjs app/functions/_lib/__tests__/sign-in-firebase-auth.test.mjs app/functions/_lib/__tests__/logout.test.mjs app/functions/_lib/__tests__/signup-follow-up.test.mjs app/functions/_lib/__tests__/signup-firebase-auth.test.mjs app/functions/_lib/__tests__/verification-token-refresh.test.mjs app/functions/_lib/__tests__/checkout-attribution.test.mjs app/functions/_lib/__tests__/upgrade-checkout-attribution.test.mjs app/functions/_lib/__tests__/analytics-consent.test.mjs app/functions/_lib/__tests__/tool-campaign-tracking.test.mjs app/functions/_lib/__tests__/analytics-diagnostic.test.mjs app/functions/_lib/__tests__/consent-api.test.mjs
 
   revenue-delivery:
     runs-on: ubuntu-latest
