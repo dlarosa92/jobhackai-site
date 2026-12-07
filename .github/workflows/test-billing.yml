@@ -127,6 +127,9 @@ jobs:
       - name: Billing status ownership and fresh snapshot
         run: node --test app/functions/_lib/__tests__/billing-status-owner.test.mjs
 
+      - name: Upgrade route logs carry no Firebase UID in clear
+        run: node --test app/functions/_lib/__tests__/upgrade-plan-log-redaction.test.mjs
+
       # dev0 voice integration: the one-time Interview Pack through the
       # hardened webhook (atomic grant + legacy stripe_event_log reconciliation),
       # weekly/monthly subscriptions, and the classifier's handling of pack rows.
