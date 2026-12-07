@@ -15,6 +15,7 @@ on:
       - 'app/functions/pricing.js'
       - 'app/functions/_lib/**'
       - 'app/functions/_middleware.js'
+      - 'app/public/_headers'
       - 'shared/firebase-deletion-client.js'
       - 'workers/voice-followup-email/**'
       - 'workers/voice-deadlines/**'
@@ -36,6 +37,7 @@ on:
       - 'app/functions/pricing.js'
       - 'app/functions/_lib/**'
       - 'app/functions/_middleware.js'
+      - 'app/public/_headers'
       - 'shared/firebase-deletion-client.js'
       - 'workers/voice-followup-email/**'
       - 'workers/voice-deadlines/**'
@@ -66,6 +68,8 @@ jobs:
         run: npm test
       - name: Build deadline Worker without deployment
         run: npx wrangler deploy --dry-run --env qa --outdir /tmp/jobhackai-voice-deadlines
+      - name: Validate disabled production deadline configuration without deployment
+        run: npx wrangler deploy --dry-run --env prod --outdir /tmp/jobhackai-voice-deadlines-prod
   billing-tests:
     runs-on: ubuntu-latest
     steps:
@@ -83,6 +87,12 @@ jobs:
 
       - name: Environment / mode-gate unit tests
         run: node app/functions/_lib/__tests__/stripe-environment.test.mjs
+
+      - name: KV diagnostics environment and storage access boundaries
+        run: node --conditions=workerd --test app/functions/_lib/__tests__/kv-test.test.mjs
+
+      - name: Runtime security headers and parity with static policy
+        run: node app/functions/_lib/__tests__/middleware-headers.test.mjs
 
       - name: Subscription period rule tests
         run: node app/functions/_lib/__tests__/subscription-period.test.mjs
