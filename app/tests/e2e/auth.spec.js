@@ -26,7 +26,16 @@ test.describe('Authentication', () => {
         sessionStorage.clear();
       });
       await page.goto('/login?mode=signup&utm_source=pinterest', { waitUntil: 'domcontentloaded' });
-      await expect(page.locator('#signupForm')).toBeVisible({ timeout: 20000 });
+      // login-page.js shows the signup form. On a fresh context the module
+      // fetch can be aborted on a cold CDN connection (see the login test
+      // above), leaving the form hidden; reload once, as that test does.
+      const signupForm = page.locator('#signupForm');
+      const shown = await signupForm.waitFor({ state: 'visible', timeout: 10000 }).then(() => true, () => false);
+      if (!shown) {
+        console.warn('[SIGNUP CTA TEST] signup form hidden after first load; reloading to recover from aborted module fetch');
+        await page.reload({ waitUntil: 'domcontentloaded' });
+      }
+      await expect(signupForm).toBeVisible({ timeout: 20000 });
       await expect(page.locator('#loginForm')).toBeHidden();
 
       await page.locator('#showLoginLink').click();
