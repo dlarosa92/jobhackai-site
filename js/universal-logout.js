@@ -99,6 +99,48 @@
     Promise.resolve(callRobustSignOut({ announce: false })).catch(goToLogin);
   }
 
+  // The inactivity tracker runs on some pages only, and logs every tab out
+  // when its own tab has seen nothing for half an hour. A signed in tab on a
+  // page without the tracker says here that the person is active, on the
+  // channel the tracker listens to, so an idle tab elsewhere does not end
+  // the session someone is using. A page can also say so itself (a voice
+  // interview has long stretches with no key or pointer).
+  var ACTIVITY_EVENTS = ['mousedown', 'mousemove', 'keydown', 'scroll', 'touchstart', 'click', 'wheel'];
+  var ACTIVITY_EVERY_MS = 15000;
+  var lastActivityNoted = 0;
+  var activityChannel = null;
+  function noteActivity(){
+    var now = Date.now();
+    if (now - lastActivityNoted < ACTIVITY_EVERY_MS) return;
+    lastActivityNoted = now;
+    if (thisTabIsLoggingOut() || !thisTabIsSignedIn()) return;
+    try {
+      activityChannel = activityChannel || new BroadcastChannel('inactivity-tracker');
+      activityChannel.postMessage({ type: 'activity', timestamp: now });
+    } catch (_) {}
+  }
+  // A page with the tracker reports its own activity. Its script tag can come
+  // after this one, so this is settled once the page has been parsed.
+  var trackerOnPage = null;
+  function trackerReports(){
+    if (trackerOnPage !== null) return trackerOnPage;
+    var found = !!document.querySelector('script[src*="inactivity-tracker"]');
+    if (found || document.readyState !== 'loading') trackerOnPage = found;
+    return found;
+  }
+  function onActivity(event){
+    // Only what the person did: not an event a script made up.
+    if (event && event.isTrusted === false) return;
+    if (Date.now() - lastActivityNoted < ACTIVITY_EVERY_MS || trackerReports()) return;
+    noteActivity();
+  }
+  try {
+    ACTIVITY_EVENTS.forEach(function (name) {
+      addEventListener(name, onActivity, { capture: true, passive: true });
+    });
+    window.JHASessionActivity = { note: noteActivity };
+  } catch (_) {}
+
   // Listen for cross-tab logout
   try {
     var ch = new BroadcastChannel('auth');
