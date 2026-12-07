@@ -7,12 +7,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { generateKeyPairSync, webcrypto } from 'node:crypto';
+import { createHash, generateKeyPairSync, webcrypto } from 'node:crypto';
 import { sqliteD1 } from './sqlite-d1-helper.mjs';
 import { assertDeletionOperationsFinished, beginDeletionAdmission } from '../account-deletion-admission.js';
 import { ensureUserIdentity } from '../db.js';
 import { sendEmail } from '../email.js';
-import { isWelcomeEmailEligible, welcomeEmailEnabled } from '../welcome-email.js';
+import { isWelcomeEmailEligible, sendWelcomeEmail, welcomeEmailEnabled } from '../welcome-email.js';
 if (!globalThis.crypto) globalThis.crypto = webcrypto;
 
 const dbFile = name => readFileSync(new URL('../../../db/' + name, import.meta.url), 'utf8');
@@ -23,16 +23,24 @@ const CUTOFF = '2026-12-01T00:00:00.000Z';
 const CREATED_NEW = String(Date.parse('2026-12-05T09:30:00Z'));
 const CREATED_BEFORE = String(Date.parse('2026-10-14T08:00:00Z'));
 const privateKey = generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({ type: 'pkcs8', format: 'pem' });
-const SERVICE_ACCOUNT = JSON.stringify({
-  project_id: 'fixture', client_email: 'fixture@fixture.iam.gserviceaccount.com', private_key: privateKey
+const serviceAccount = project => JSON.stringify({
+  project_id: project, client_email: `fixture@${project}.iam.gserviceaccount.com`, private_key: privateKey
 });
-const LOOKUP_URL = 'https://identitytoolkit.googleapis.com/v1/projects/fixture/accounts:lookup';
+const lookupUrl = project => `https://identitytoolkit.googleapis.com/v1/projects/${project}/accounts:lookup`;
+const FRONTENDS = { dev: 'https://dev.jobhackai.io', qa: 'https://qa.jobhackai.io', prod: 'https://app.jobhackai.io' };
+// The Idempotency-Key a welcome email for this Firebase account must carry,
+// computed independently of the module under test.
+const welcomeKey = (project, uid) => `welcome/${project}/${createHash('sha256').update(uid).digest('hex')}`;
+const realFetch = globalThis.fetch;
 const TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 const isClaim = text => text.startsWith('UPDATE users SET welcome_email_sent_at = ? WHERE auth_id = ?');
 
 // stage: how much of migration 037 has been applied ('none', 'column' for the
 // ALTER and the backfill, 'table' adds the empty cutoff table, 'all').
-function setup(t, { stage = 'all' } = {}) {
+// environment and project: one fixture is one environment's database, with
+// the Firebase project it verifies tokens against. The newest fixture owns
+// fetch; activate() hands it back to an earlier one.
+function setup(t, { stage = 'all', environment = 'qa', project = 'fixture' } = {}) {
   const raw = sqliteD1(); t.after(() => raw.close());
   raw.exec(dbFile('schema.sql'));
   raw.exec(dbFile('migrations/019_add_terms_acceptance.sql'));
@@ -66,18 +74,18 @@ function setup(t, { stage = 'all' } = {}) {
     return held(statement);
   } };
   f.env = {
-    JOBHACKAI_DB: database, FIREBASE_PROJECT_ID: 'fixture', FIREBASE_SERVICE_ACCOUNT_JSON: SERVICE_ACCOUNT,
-    ENVIRONMENT: 'qa', FRONTEND_URL: 'https://qa.jobhackai.io', RESEND_API_KEY: 're_fixture', WELCOME_EMAIL_ENABLED: 'true'
+    JOBHACKAI_DB: database, FIREBASE_PROJECT_ID: project, FIREBASE_SERVICE_ACCOUNT_JSON: serviceAccount(project),
+    ENVIRONMENT: environment, FRONTEND_URL: FRONTENDS[environment], RESEND_API_KEY: 're_fixture', WELCOME_EMAIL_ENABLED: 'true'
   };
-  const original = globalThis.fetch;
-  t.after(() => { globalThis.fetch = original; });
-  globalThis.fetch = async (input, init = {}) => {
+  t.after(() => { globalThis.fetch = realFetch; });
+  f.activate = () => { globalThis.fetch = f.fetch; };
+  f.fetch = async (input, init = {}) => {
     const url = String(input instanceof Request ? input.url : input);
     if (url === 'https://oauth2.googleapis.com/token') {
       f.calls.push('oauth');
       return Response.json({ access_token: 'fixture-access-token', token_type: 'Bearer', expires_in: 3600 });
     }
-    if (url === LOOKUP_URL) {
+    if (url === lookupUrl(project)) {
       f.calls.push('lookup');
       if (new Headers(init.headers).get('Authorization') !== 'Bearer fixture-access-token') return new Response('', { status: 401 });
       return f.lookup(JSON.parse(init.body).localId[0]);
@@ -91,6 +99,7 @@ function setup(t, { stage = 'all' } = {}) {
     if (reply) return reply;
     throw Error('unexpected request');
   };
+  f.activate();
   return f;
 }
 
@@ -260,10 +269,9 @@ test('an email signup is welcomed once, at its first verified request, and never
 
   const response = await call(onRequest, f.env, 'verified');
   assert.equal(response.status, 200);
-  const { id } = await f.user('email-signup-uid');
   assert.deepEqual(f.calls, ['oauth', 'lookup', 'resend']);
   const [email] = f.emails;
-  assert.equal(email.headers.get('Idempotency-Key'), `welcome/qa/${id}`);
+  assert.equal(email.headers.get('Idempotency-Key'), welcomeKey('fixture', 'email-signup-uid'));
   assert.equal(email.headers.get('Authorization'), 'Bearer re_fixture');
   assert.deepEqual(email.body.to, ['registrant@example.test']);
   assert.equal(email.body.from, 'JobHackAI <noreply@jobhackai.io>');
@@ -582,6 +590,110 @@ test('an environment that is not fully configured claims and sends nothing', asy
   assertNoIdentity(logs.all());
 });
 
+// Resend remembers an Idempotency-Key for 24 hours. Dev and QA payloads differ
+// (each links its own frontend), so a repeated key is refused with 409.
+function resendWithMemory() {
+  const accepted = new Map();
+  const reply = email => {
+    const key = email.headers.get('Idempotency-Key');
+    if (accepted.has(key)) {
+      return Response.json({ name: 'invalid_idempotent_request', message: 'Same idempotency key used with a different request payload' }, { status: 409 });
+    }
+    accepted.set(key, email.body.to);
+    return Response.json({ id: 'email-fixture' });
+  };
+  return { accepted, reply };
+}
+
+test('dev and QA send one Idempotency-Key for one Firebase account, though their records differ', async t => {
+  const logs = captureLogs(t);
+  globalThis.__welcomeTokens = { shared: verified('shared-uid', 'shared@example.test') };
+  const dev = setup(t, { environment: 'dev' });
+  // Another account came first in dev, so the two records get different ids.
+  dev.db.exec("INSERT INTO users (auth_id, email, welcome_email_sent_at) VALUES ('earlier-uid', 'earlier@example.test', 'backfill-037')");
+  await call(await middleware(), dev.env, 'shared');
+  const qa = setup(t, { environment: 'qa' });
+  await call(await middleware(), qa.env, 'shared');
+  assert.notEqual((await dev.user('shared-uid')).id, (await qa.user('shared-uid')).id);
+  const keys = [dev, qa].map(f => f.emails.map(email => email.headers.get('Idempotency-Key')));
+  assert.deepEqual(keys, [[welcomeKey('fixture', 'shared-uid')], [welcomeKey('fixture', 'shared-uid')]]);
+  // Each environment still links only its own frontend.
+  assert.match(dev.emails[0].body.html, /href="https:\/\/dev\.jobhackai\.io\/login"/);
+  assert.match(qa.emails[0].body.html, /href="https:\/\/qa\.jobhackai\.io\/login"/);
+  assertNoIdentity(logs.all());
+});
+
+test('another Firebase project gives another key', async t => {
+  const logs = captureLogs(t);
+  globalThis.__welcomeTokens = { account: verified('same-uid', 'same@example.test') };
+  const keys = [];
+  // Same environment, same UID, same users.id: only the project differs.
+  for (const project of ['fixture', 'fixture-other']) {
+    const f = setup(t, { project });
+    await call(await middleware(), f.env, 'account');
+    assert.equal((await f.user('same-uid')).id, 1, project);
+    keys.push(f.emails[0]?.headers.get('Idempotency-Key'));
+  }
+  assert.notEqual(keys[0], keys[1]);
+  assert.deepEqual(keys, [welcomeKey('fixture', 'same-uid'), welcomeKey('fixture-other', 'same-uid')]);
+  assertNoIdentity(logs.all());
+});
+
+test('the key carries neither the UID, the address nor users.id', async t => {
+  const f = setup(t); const logs = captureLogs(t);
+  globalThis.__welcomeTokens = { google: verified('private-uid-7f3a', 'private.person@example.test') };
+  await call(await middleware(), f.env, 'google');
+  const key = f.emails[0].headers.get('Idempotency-Key');
+  const { id } = await f.user('private-uid-7f3a');
+  assert.match(key, /^welcome\/fixture\/[0-9a-f]{64}$/);
+  assert.equal(key, welcomeKey('fixture', 'private-uid-7f3a'));
+  for (const value of ['private-uid-7f3a', 'private.person@example.test', 'private.person']) assert.ok(!key.includes(value), value);
+  assert.ok(!key.split('/').includes(String(id)), 'users.id is not part of the key');
+  assertNoIdentity(logs.all());
+});
+
+test('within 24 hours the second environment gets a 409: its claim is kept and nothing more is sent', async t => {
+  const logs = captureLogs(t);
+  globalThis.__welcomeTokens = { shared: verified('both-environments-uid', 'both@example.test') };
+  const resend = resendWithMemory();
+  const dev = setup(t, { environment: 'dev' }); dev.resend = resend.reply;
+  await call(await middleware(), dev.env, 'shared');
+  const qa = setup(t, { environment: 'qa' }); qa.resend = resend.reply;
+  const onRequest = await middleware();
+  await call(onRequest, qa.env, 'shared');
+  await call(onRequest, qa.env, 'shared');
+  assert.equal(resend.accepted.size, 1, 'one welcome email across dev and QA');
+  assert.equal(qa.emails.length, 1, 'QA tried once and never again');
+  assert.equal(qa.emails[0].headers.get('Idempotency-Key'), dev.emails[0].headers.get('Idempotency-Key'));
+  assert.match(await qa.marker('both-environments-uid'), TIMESTAMP, 'the 409 keeps the claim');
+  assert.equal(await qa.claim('both-environments-uid'), 'finished');
+  assert.deepEqual(logs.welcome(), [
+    '[WELCOME-EMAIL] {"outcome":"sent","status":200}',
+    '[WELCOME-EMAIL] {"outcome":"ambiguous","status":409}'
+  ]);
+  assertNoIdentity(logs.all());
+});
+
+test('a missing Firebase project id sends nothing and leaves the account due', async t => {
+  const f = setup(t); const logs = captureLogs(t);
+  globalThis.__welcomeTokens = { google: verified('no-project-uid', 'no.project@example.test') };
+  const missing = [undefined, '', '  '];
+  for (const value of missing) {
+    const onRequest = await middleware();
+    const env = { ...f.env, FIREBASE_PROJECT_ID: value };
+    await call(onRequest, env, 'google');
+    await call(onRequest, env, 'google');
+    assert.equal(await f.marker('no-project-uid'), null, String(value));
+    assert.equal(await f.claim('no-project-uid'), 'finished', String(value));
+  }
+  // The sender itself refuses too, before it claims anything.
+  assert.equal(await sendWelcomeEmail({ ...f.env, FIREBASE_PROJECT_ID: '' }, { uid: 'no-project-uid', email: 'no.project@example.test' }), 'config_invalid');
+  assert.equal(await f.marker('no-project-uid'), null);
+  assert.deepEqual(f.calls, []);
+  assert.deepEqual(logs.welcome(), Array(missing.length + 1).fill('[WELCOME-EMAIL] {"outcome":"config_invalid","reason":"project_id_missing"}'));
+  assertNoIdentity(logs.all());
+});
+
 test('checkout sends no welcome email of its own', async t => {
   const f = setup(t); const logs = captureLogs(t);
   const onRequest = await middleware();
@@ -611,7 +723,7 @@ test('checkout sends no welcome email of its own', async t => {
   await buy(env, 'buyer');
   await buy(env, 'buyer');
   assert.deepEqual(f.emails.map(email => email.body.to), [['Buyer@Example.test']]);
-  assert.equal(f.emails[0].headers.get('Idempotency-Key'), `welcome/qa/${(await f.user('buyer-uid')).id}`);
+  assert.equal(f.emails[0].headers.get('Idempotency-Key'), welcomeKey('fixture', 'buyer-uid'));
   assert.deepEqual(logs.welcome(), ['[WELCOME-EMAIL] {"outcome":"sent","status":200}']);
   // Only the lines this path owns: the billing helpers keep their own logging.
   assertNoIdentity(logs.all().filter(line => /^\[(WELCOME-EMAIL|EMAIL|USER-SYNC)\]/.test(line)));
