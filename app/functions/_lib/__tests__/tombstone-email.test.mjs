@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createHash, webcrypto } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { sqliteD1 } from './sqlite-d1-helper.mjs';
-import { tombstoneEmailHash, isTombstoneEmailHash, convertTombstoneEmails, TOMBSTONE_CONVERSION_BATCH } from '../tombstone-email.js';
+import { tombstoneEmailHash, isTombstoneEmailHash, tombstoneEmailHashSql, convertTombstoneEmails, TOMBSTONE_CONVERSION_BATCH } from '../tombstone-email.js';
 import { writeDeletedTombstone, isTrialEligible } from '../db.js';
 if(!globalThis.crypto)globalThis.crypto=webcrypto;
 
@@ -39,6 +39,29 @@ test('the tombstone hash is sha256 of the trimmed lowercase address and null wit
   for(const missing of [null,undefined,'','   ',42,{}])assert.equal(await tombstoneEmailHash(missing),null);
   for(const value of ['owner@example.test',hash.toUpperCase(),hash.slice(0,-1),hash+'0','sha256:'+'g'.repeat(64),null,undefined])
     assert.equal(isTombstoneEmailHash(value),false);
+});
+
+test('the stored hash check runs within D1 pattern limits and agrees with isTombstoneEmailHash',async t=>{
+  // D1 rejects LIKE and GLOB patterns over 50 characters; the helper applies
+  // the same limit, so a pattern D1 would refuse fails this query too.
+  const sql=tombstoneEmailHashSql('value');
+  for(const [pattern] of sql.matchAll(/'[^']*'/g))assert.ok(pattern.length-2<=50,pattern);
+  const hash=expected('person@example.test');
+  const samples=[hash,hash.toUpperCase(),'sha256:'+hash.slice(7).toUpperCase(),hash.slice(0,-1),hash+'a',hash.slice(0,-1)+'g',
+    hash.replace('sha256:','sha512:'),' '+hash,hash+' ','person@example.test','',null];
+  const db=sqliteD1();t.after(()=>db.close());
+  db.exec('CREATE TABLE samples(id INTEGER PRIMARY KEY,value TEXT)');
+  for(const [id,value] of samples.entries())await db.prepare('INSERT INTO samples(id,value) VALUES(?,?)').bind(id,value).run();
+  const rows=(await db.prepare(`SELECT id,${sql} AS is_hash FROM samples ORDER BY id`).all()).results;
+  assert.equal(rows.length,samples.length);
+  for(const row of rows) {
+    const value=samples[row.id];
+    assert.equal(row.is_hash===1,isTombstoneEmailHash(value),JSON.stringify(value));
+    if(value===null)assert.equal(row.is_hash,null);
+  }
+  assert.deepEqual(rows.filter(row=>row.is_hash===1).map(row=>row.id),[0]);
+  assert.match(tombstoneEmailHashSql('deleted_auth_ids.email'),/^\(deleted_auth_ids\.email GLOB /);
+  for(const column of ['email OR 1=1',"email'",'','1email','a.b.c'])assert.throws(()=>tombstoneEmailHashSql(column),/tombstone_column_invalid/);
 });
 
 test('writeDeletedTombstone stores the hash and never the address or anything personal in logs',async t=>{
