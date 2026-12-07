@@ -9,6 +9,10 @@ import { getDb } from '../_lib/db.js';
 // * terms_accepted_at and privacy_accepted_at are this server's receive time.
 //   A repeat with the same versions keeps the first time, so a repeated
 //   confirmation never rewrites consent history; a new version records anew.
+// * Versions are the ones this site has published (the lists below), nothing
+//   else. A request can arrive late or out of order, so one for a version
+//   older than the one on record leaves that document's version and time as
+//   they are. Each document is judged on its own.
 // * Like getOrCreateUserByAuthId did here before, a verified request also
 //   refreshes last_login_at, clears a pending deletion warning and takes the
 //   token email when it differs.
@@ -22,17 +26,33 @@ import { getDb } from '../_lib/db.js';
 //   where the outcome is uncertain or the server is misconfigured. Either way
 //   the client keeps the acceptance on the device and retries it on the next
 //   signed in page.
+// Every version ever published, oldest first. A new one goes at the end,
+// together with TERMS_VERSION and PRIVACY_VERSION in js/terms-acceptance.js.
+const TERMS_VERSIONS = ['1.0'];
+const PRIVACY_VERSIONS = ['2025-12-16'];
+
+// Each document binds, in order: the published versions newer than the one
+// accepted (a JSON array), the accepted version, the receive time twice, then
+// the newer versions and the accepted version again.
 const RECORD_ACCEPTANCE_SQL = `UPDATE users
   SET terms_accepted_at = CASE
+        WHEN terms_version IN (SELECT value FROM json_each(?)) THEN terms_accepted_at
         WHEN terms_version IS NULL OR terms_version != ? THEN ?
         ELSE COALESCE(terms_accepted_at, ?)
       END,
-      terms_version = ?,
+      terms_version = CASE
+        WHEN terms_version IN (SELECT value FROM json_each(?)) THEN terms_version
+        ELSE ?
+      END,
       privacy_accepted_at = CASE
+        WHEN privacy_version IN (SELECT value FROM json_each(?)) THEN privacy_accepted_at
         WHEN privacy_version IS NULL OR privacy_version != ? THEN ?
         ELSE COALESCE(privacy_accepted_at, ?)
       END,
-      privacy_version = ?,
+      privacy_version = CASE
+        WHEN privacy_version IN (SELECT value FROM json_each(?)) THEN privacy_version
+        ELSE ?
+      END,
       email = CASE WHEN ? != '' THEN ? ELSE email END,
       last_login_at = datetime('now'),
       deletion_warning_sent_at = NULL,
@@ -43,6 +63,15 @@ const RECORD_ACCEPTANCE_SQL = `UPDATE users
   RETURNING terms_accepted_at`;
 
 const NOT_RECORDED = { ok: false, error: 'Terms acceptance could not be recorded' };
+
+// The accepted version of one document and the published versions newer than
+// it. Left out or empty means the current version, as before; anything else
+// must be a published version, or the result is null.
+function acceptedVersion(value, published) {
+  if (value === undefined || value === null || value === '') return { version: published.at(-1), newer: '[]' };
+  const index = typeof value === 'string' ? published.indexOf(value) : -1;
+  return index < 0 ? null : { version: value, newer: JSON.stringify(published.slice(index + 1)) };
+}
 
 export async function onRequest(context) {
   const { request, env } = context;
@@ -72,8 +101,13 @@ export async function onRequest(context) {
     if (!body || typeof body !== 'object' || Array.isArray(body)) {
       return json({ ok: false, error: 'invalid_request' }, 400, origin, env);
     }
-    const termsVersion = body.termsVersion || '1.0';
-    const privacyVersion = body.privacyVersion || '2025-12-16';
+    const terms = acceptedVersion(body.termsVersion, TERMS_VERSIONS);
+    const privacy = acceptedVersion(body.privacyVersion, PRIVACY_VERSIONS);
+    if (!terms || !privacy) {
+      return json({ ok: false, error: 'invalid_request' }, 400, origin, env);
+    }
+    const termsVersion = terms.version;
+    const privacyVersion = privacy.version;
     const email = typeof payload?.email === 'string' ? payload.email : '';
 
     const db = getDb(env);
@@ -86,8 +120,8 @@ export async function onRequest(context) {
     let row;
     try {
       row = await db.prepare(RECORD_ACCEPTANCE_SQL).bind(
-        termsVersion, now, now, termsVersion,
-        privacyVersion, now, now, privacyVersion,
+        terms.newer, termsVersion, now, now, terms.newer, termsVersion,
+        privacy.newer, privacyVersion, now, now, privacy.newer, privacyVersion,
         email, email,
         uid, uid, uid
       ).first();

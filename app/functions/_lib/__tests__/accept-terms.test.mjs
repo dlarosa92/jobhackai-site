@@ -30,16 +30,22 @@ function setup(t, { terms = true } = {}) {
 
 // The real module with only token verification stubbed: the identity for a
 // bearer token comes from globalThis.__acceptTermsTokens.
-async function loadEndpoint(relativePath) {
+async function loadEndpoint(relativePath, rewrite = source => source) {
   const url = new URL(relativePath, import.meta.url);
   const stub = 'export const getBearer=r=>(r.headers.get("Authorization")||"").replace(/^Bearer /,"")||null;' +
     'export const verifyFirebaseIdToken=async t=>{const f=globalThis.__acceptTermsTokens?.[t];if(!f)throw Error("invalid token");return f;};';
-  const source = readFileSync(url, 'utf8').replace(/from '([^']+)'/g, (_, path) => path.endsWith('/firebase-auth.js')
+  const source = rewrite(readFileSync(url, 'utf8')).replace(/from '([^']+)'/g, (_, path) => path.endsWith('/firebase-auth.js')
     ? `from 'data:text/javascript,${encodeURIComponent(stub).replace(/'/g, '%27')}'`
     : `from '${new URL(path, url).href}'`);
   return (await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'))).onRequest;
 }
 const acceptTerms = () => loadEndpoint('../../api/accept-terms.js');
+// The endpoint as it will be once later versions have been published.
+const KNOWN_LISTS = /const TERMS_VERSIONS = \[[^\]]*\];\nconst PRIVACY_VERSIONS = \[[^\]]*\];/;
+const acceptTermsKnowing = (terms, privacy) => loadEndpoint('../../api/accept-terms.js', source => {
+  assert.match(source, KNOWN_LISTS);
+  return source.replace(KNOWN_LISTS, `const TERMS_VERSIONS = ${JSON.stringify(terms)};\nconst PRIVACY_VERSIONS = ${JSON.stringify(privacy)};`);
+});
 
 function termsRequest({ token = 'valid', body = VERSIONS } = {}) {
   return new Request('https://qa.jobhackai.io/api/accept-terms', {
@@ -86,7 +92,7 @@ test('one UPDATE records the acceptance at the server receive time with every co
 });
 
 test('a repeated acceptance keeps the first time; a new version is recorded anew', async t => {
-  const f = setup(t); const accept = await acceptTerms();
+  const f = setup(t); const accept = await acceptTermsKnowing(['1.0', '2.0'], ['2025-12-16']);
   await ensureUserIdentity(f.env, 'owner', 'owner@example.test');
   signIn('owner');
   const first = (await (await accept({ request: termsRequest(), env: f.env })).json()).acceptedAt;
@@ -127,7 +133,7 @@ test('a thrown database error or a missing binding is a 503', async t => {
   await ensureUserIdentity(f.env, 'owner', 'owner@example.test');
   const failing = { prepare: sql => {
     const statement = f.db.prepare(sql);
-    if (!/terms_version = \?/.test(sql)) return statement;
+    if (!/SET terms_accepted_at\b/.test(sql)) return statement;
     const fail = async () => { throw new Error('D1_ERROR: storage unavailable'); };
     return { ...statement, bind: () => ({ first: fail, run: fail, all: fail }) };
   } };
@@ -228,7 +234,7 @@ test('nothing recorded for certain is a 409 and settles the account operation cl
 
   // A thrown database error keeps the 503: its outcome is not known.
   const updateFails = { prepare: sql => {
-    if (/terms_version = \?/.test(sql)) throw new Error('D1_ERROR: storage unavailable');
+    if (/SET terms_accepted_at\b/.test(sql)) throw new Error('D1_ERROR: storage unavailable');
     return f.db.prepare(sql);
   }, batch: statements => f.db.batch(statements) };
   const thrown = await through({ JOBHACKAI_DB: updateFails, FIREBASE_PROJECT_ID: 'fixture' }, 'thrown');
@@ -255,4 +261,76 @@ test('a body that is not a JSON object is a 400 and writes nothing', async t => 
   const response = await accept({ request: termsRequest({ body: {} }), env: f.env });
   assert.equal(response.status, 200);
   assert.equal((await f.user('owner')).terms_version, '1.0');
+});
+
+// Requests can arrive late or out of order (a retry from another page or tab).
+// One for versions older than those on record changes nothing about consent.
+test('an older version never replaces a newer one on record', async t => {
+  const f = setup(t); const accept = await acceptTermsKnowing(['1.0', '2.0'], ['2025-12-16', '2026-06-01']);
+  await ensureUserIdentity(f.env, 'owner', 'owner@example.test');
+  signIn('owner');
+  const newest = { termsVersion: '2.0', privacyVersion: '2026-06-01' };
+  const recordedAt = (await (await accept({ request: termsRequest({ body: newest }), env: f.env })).json()).acceptedAt;
+  await pause(5);
+  f.db.exec("UPDATE users SET last_login_at = NULL WHERE auth_id = 'owner'");
+  f.statements.length = 0;
+  const late = await accept({ request: termsRequest(), env: f.env });
+  assert.equal(late.status, 200);
+  assert.deepEqual(await late.json(), { ok: true, message: 'Terms acceptance recorded', acceptedAt: recordedAt });
+  assert.equal(f.statements.length, 1, 'still one statement');
+  let row = await f.user('owner');
+  assert.deepEqual([row.terms_version, row.terms_accepted_at, row.privacy_version, row.privacy_accepted_at], ['2.0', recordedAt, '2026-06-01', recordedAt]);
+  assert.notEqual(row.last_login_at, null, 'the request is still activity');
+
+  // Each document on its own: older Terms with the newest Privacy version.
+  await pause(5);
+  await accept({ request: termsRequest({ body: { termsVersion: '1.0', privacyVersion: '2026-06-01' } }), env: f.env });
+  row = await f.user('owner');
+  assert.deepEqual([row.terms_version, row.terms_accepted_at, row.privacy_version, row.privacy_accepted_at], ['2.0', recordedAt, '2026-06-01', recordedAt]);
+
+  // A newer version than the one on record is recorded anew, as before.
+  f.db.exec("UPDATE users SET terms_version = '1.0', privacy_version = '2025-12-16' WHERE auth_id = 'owner'");
+  const anew = (await (await accept({ request: termsRequest({ body: newest }), env: f.env })).json()).acceptedAt;
+  assert.ok(anew > recordedAt);
+  row = await f.user('owner');
+  assert.deepEqual([row.terms_version, row.terms_accepted_at, row.privacy_version, row.privacy_accepted_at], ['2.0', anew, '2026-06-01', anew]);
+});
+
+// Versions are the documents this site has published, not free text. Refusing
+// anything else is certain, so it must not leave an uncertain claim behind.
+test('a version that is not text, or that was never published, is a 400, writes nothing and settles its claim', async t => {
+  const f = setup(t);
+  const [middleware, accept] = await Promise.all([loadEndpoint('../../api/_middleware.js'), acceptTerms()]);
+  await ensureUserIdentity(f.env, 'owner', 'owner@example.test');
+  signIn('owner');
+  for (const body of [{ termsVersion: {} }, { termsVersion: 7 }, { termsVersion: ['1.0'] }, { termsVersion: '9.9' }, { termsVersion: '1.0 ' },
+    { privacyVersion: { $gt: '' } }, { privacyVersion: true }, { termsVersion: '1.0', privacyVersion: '1999-01-01' }, { termsVersion: 'x'.repeat(5000) }]) {
+    const request = termsRequest({ body });
+    f.statements.length = 0;
+    const response = await middleware({ env: f.env, data: {}, waitUntil() {}, request, next: () => accept({ request, env: f.env }) });
+    assert.equal(response.status, 400, JSON.stringify(body).slice(0, 60));
+    assert.deepEqual(await response.json(), { ok: false, error: 'invalid_request' });
+    assert.deepEqual(f.statements.filter(sql => /^\s*UPDATE users\b/.test(sql)), [], 'the record is not touched');
+    assert.equal(await f.claim('owner'), 'finished');
+  }
+  assert.equal((await f.user('owner')).terms_accepted_at, null);
+  // A version left out, or empty, still means the current one, as before.
+  for (const body of [{ termsVersion: '' }, { privacyVersion: null }, { termsVersion: '1.0' }]) {
+    assert.equal((await accept({ request: termsRequest({ body }), env: f.env })).status, 200, JSON.stringify(body));
+  }
+  const row = await f.user('owner');
+  assert.deepEqual([row.terms_version, row.privacy_version], ['1.0', '2025-12-16']);
+});
+
+// A new version has to be added in both places at once, or every acceptance
+// of it would be refused.
+test('the versions the pages send are the newest ones this endpoint knows', () => {
+  const read = name => readFileSync(new URL('../../../../' + name, import.meta.url), 'utf8');
+  const page = read('js/terms-acceptance.js');
+  const endpoint = read('app/functions/api/accept-terms.js');
+  const list = name => JSON.parse(endpoint.match(new RegExp(`const ${name} = (\\[[^\\]]*\\]);`))[1].replace(/'/g, '"'));
+  const constant = name => page.match(new RegExp(`export const ${name} = '([^']+)';`))[1];
+  assert.equal(list('TERMS_VERSIONS').at(-1), constant('TERMS_VERSION'));
+  assert.equal(list('PRIVACY_VERSIONS').at(-1), constant('PRIVACY_VERSION'));
+  for (const name of ['TERMS_VERSIONS', 'PRIVACY_VERSIONS']) assert.equal(new Set(list(name)).size, list(name).length, 'no version listed twice');
 });

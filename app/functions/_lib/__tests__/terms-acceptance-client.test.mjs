@@ -12,7 +12,9 @@ function storage() {
   return {
     getItem: key => (values.has(key) ? values.get(key) : null),
     setItem: (key, value) => { values.set(key, String(value)); },
-    removeItem: key => { values.delete(key); }
+    removeItem: key => { values.delete(key); },
+    key: index => [...values.keys()][index] ?? null,
+    get length() { return values.size; }
   };
 }
 
@@ -66,6 +68,12 @@ function user(uid = 'owner', provider = 'password', { createdAt = Date.now(), si
     metadata: { creationTime: new Date(createdAt).toUTCString(), lastSignInTime: new Date(signedInAt).toUTCString() },
     getIdToken: async (...args) => { calls.push(args); return 'token-' + uid; },
     getIdTokenResult: async () => ({ claims: { user_id: uid, auth_time: Math.floor(signedInAt / 1000), firebase: { sign_in_provider: signInProvider } } }) };
+}
+
+// The session record the Firebase SDK keeps in this tab (browserSessionPersistence).
+function sdkSession(uid, provider, signedInAt) {
+  sessionStorage.setItem('firebase:authUser:fixture-key:[DEFAULT]', JSON.stringify({ uid,
+    stsTokenManager: { accessToken: sessionToken({ user_id: uid, auth_time: Math.floor(signedInAt / 1000), firebase: { sign_in_provider: provider } }) } }));
 }
 
 function sessionToken(claims) {
@@ -440,4 +448,178 @@ test('a stored session token that does not match the hold does not stop the SDK 
   sessionStorage.setItem('firebase_id_token', sessionToken({ user_id: 'returning', auth_time: Math.floor((Date.now() - DAY) / 1000), firebase: { sign_in_provider: 'google.com' } }));
   assert.equal(await again.retryPendingTermsAcceptance({ uid: 'returning' }), null);
   assert.equal(held().provider, 'google.com');
+});
+
+// The tab can already hold a session when a flow starts (the login page had
+// not sent it on yet). If that flow is abandoned or fails, the next page load
+// restores the same session: it did not go through the flow, so it must not
+// take the acceptance. Both sign in times are Firebase's, so no device clock
+// is involved.
+test('a held acceptance never binds to a session the tab already had, unless that account signed in again', async () => {
+  const MIN = 60 * 1000;
+  reset();
+  let terms = await loadPage();
+  sdkSession('already-here', 'google.com', Date.now() - 20 * MIN);
+  terms.holdTermsAcceptance('google.com');
+  const restored = user('already-here', 'google.com', { createdAt: Date.now() - DAY, signedInAt: Date.now() - 20 * MIN });
+  terms = await loadPage();
+  assert.equal(await terms.retryPendingTermsAcceptance(restored), null);
+  assert.equal(requests.length, 0);
+  assert.equal(bound(), null);
+  assert.equal(held().provider, 'google.com', 'the hold waits for its own sign in');
+  // The flow completes for that same account: a later sign in, by Firebase's time.
+  terms = await loadPage();
+  assert.equal(await terms.retryPendingTermsAcceptance(user('already-here', 'google.com', { createdAt: Date.now() - DAY, signedInAt: Date.now() + 1000 })), true);
+  assert.equal(held(), null);
+
+  // A device clock two hours behind Firebase's does not widen this.
+  reset();
+  const realNow = Date.now;
+  Date.now = () => realNow() - 120 * MIN;
+  try {
+    terms = await loadPage();
+    sdkSession('clock-behind', 'google.com', realNow() - 140 * MIN);
+    terms.holdTermsAcceptance('google.com');
+    const session = user('clock-behind', 'google.com', { createdAt: realNow() - DAY, signedInAt: realNow() - 140 * MIN });
+    assert.equal(await (await loadPage()).retryPendingTermsAcceptance(session), null);
+    assert.equal(bound(), null);
+  } finally {
+    Date.now = realNow;
+  }
+
+  // A session whose sign in time cannot be read never takes the hold.
+  reset();
+  terms = await loadPage();
+  sessionStorage.setItem('firebase:authUser:fixture-key:[DEFAULT]', JSON.stringify({ uid: 'unreadable', stsTokenManager: { accessToken: 'not-a-token' } }));
+  terms.holdTermsAcceptance('google.com');
+  assert.equal(await (await loadPage()).retryPendingTermsAcceptance(user('unreadable', 'google.com', { createdAt: Date.now() - DAY })), null);
+  assert.equal(bound(), null);
+
+  // Another account that signs in through the flow is unaffected.
+  reset();
+  terms = await loadPage();
+  sdkSession('already-here', 'google.com', Date.now() - 20 * MIN);
+  terms.holdTermsAcceptance('google.com');
+  assert.equal(await (await loadPage()).retryPendingTermsAcceptance(user('newcomer', 'google.com')), true);
+});
+
+// A LinkedIn session kept only as tokens is signed into the SDK again on a
+// page load, with a sign in time of that moment. Only the session token its
+// completed flow stores shows that the account really signed in again.
+test('a LinkedIn session restored on a page load never takes a hold it did not sign in for', async () => {
+  const MIN = 60 * 1000;
+  const linkedInToken = signedInAt => sessionToken({ user_id: 'member', auth_time: Math.floor(signedInAt / 1000), firebase: { sign_in_provider: 'oidc.linkedin.com' } });
+  reset();
+  let terms = await loadPage();
+  sessionStorage.setItem('firebase_id_token', linkedInToken(Date.now() - 120 * MIN));
+  terms.holdTermsAcceptance('oidc.linkedin.com');
+  // The flow is abandoned; the next page restores the session in the SDK, "now".
+  terms = await loadPage();
+  const restored = user('member', 'oidc.linkedin.com', { createdAt: Date.now() - DAY, signedInAt: Date.now() + 1000 });
+  assert.equal(await terms.retryPendingTermsAcceptance(restored), null);
+  assert.equal(requests.length, 0);
+  assert.equal(held().provider, 'oidc.linkedin.com');
+  // The flow completes: its callback stores the new session token.
+  sessionStorage.setItem('firebase_id_token', linkedInToken(Date.now() + 1000));
+  terms = await loadPage();
+  assert.equal(await terms.retryPendingTermsAcceptance({ uid: 'member', email: 'member@example.test' }), true);
+  assert.equal(held(), null);
+});
+
+// An acceptance of other versions given while an earlier one is on its way
+// is a different acceptance: the earlier request neither stands in for it nor
+// removes it when it is confirmed.
+test('a newer acceptance given while an older one is being sent is sent too, and never cleared by the older one', async () => {
+  reset();
+  let terms = await loadPage();
+  localStorage.setItem(BOUND_KEY, JSON.stringify({ owner: { at: Date.now() - DAY, termsVersion: '0.9', privacyVersion: '2024-01-01' } }));
+  const answers = [];
+  respond = () => new Promise(resolve => { answers.push(() => resolve(Response.json({ ok: true }))); });
+  const first = terms.retryPendingTermsAcceptance(user('owner', 'google.com'));
+  await settle();
+  const second = terms.recordTermsAcceptance(user('owner', 'google.com'), terms.holdTermsAcceptance('google.com'));
+  await settle();
+  assert.equal(requests.length, 1, 'the newer one waits for the older one, so they arrive in order');
+  answers[0]();
+  assert.equal(await first, true);
+  await settle();
+  assert.deepEqual([bound().owner.termsVersion, bound().owner.privacyVersion], [terms.TERMS_VERSION, terms.PRIVACY_VERSION], 'still on the device');
+  assert.equal(requests.length, 2);
+  answers[1]();
+  assert.equal(await second, true);
+  assert.deepEqual(requests.map(request => JSON.parse(request.init.body).termsVersion), ['0.9', terms.TERMS_VERSION]);
+  assert.equal(bound(), null);
+
+  // Another tab accepts newer versions while this tab's request is on its way.
+  reset();
+  terms = await loadPage();
+  localStorage.setItem(BOUND_KEY, JSON.stringify({ owner: { at: Date.now() - DAY, termsVersion: '0.9', privacyVersion: '2024-01-01' } }));
+  answers.length = 0;
+  respond = () => new Promise(resolve => { answers.push(() => resolve(Response.json({ ok: true }))); });
+  const older = terms.retryPendingTermsAcceptance(user('owner'));
+  await settle();
+  localStorage.setItem(BOUND_KEY, JSON.stringify({ owner: { at: Date.now(), termsVersion: '1.1', privacyVersion: '2026-01-01' } }));
+  answers[0]();
+  assert.equal(await older, true);
+  assert.equal(bound().owner.termsVersion, '1.1', 'the other tab\'s acceptance stays for its own request');
+});
+
+// localStorage can refuse writes (full, or blocked). The acceptance is then
+// sent from the page that has it, and its hold stays in the tab until the
+// server confirms it, so a later page can still send it.
+test('an acceptance the device cannot store is still sent, and its hold stays until the server confirms it', async () => {
+  const realSetItem = localStorage.setItem;
+  const blockStorage = () => { localStorage.setItem = () => { throw new Error('QuotaExceededError'); }; };
+  try {
+    // A redirect completion.
+    reset();
+    let terms = await loadPage();
+    terms.holdTermsAcceptance('google.com');
+    sessionStorage.setItem(HELD_KEY, JSON.stringify({ ...held(), termsVersion: '0.9', privacyVersion: '2024-01-01' }));
+    blockStorage();
+    respond = () => Response.json({ ok: false }, { status: 503 });
+    terms = await loadPage();
+    assert.equal(await terms.retryPendingTermsAcceptance(user('redirected', 'google.com')), false);
+    assert.equal(requests.length, 1);
+    assert.deepEqual(JSON.parse(requests[0].init.body), { termsVersion: '0.9', privacyVersion: '2024-01-01' });
+    assert.equal(held().provider, 'google.com', 'not confirmed: the hold stays');
+    respond = () => Response.json({ ok: true });
+    terms = await loadPage();
+    assert.equal(await terms.retryPendingTermsAcceptance(user('redirected', 'google.com')), true);
+    assert.equal(requests.length, 2);
+    assert.equal(held(), null, 'confirmed: the hold is used up');
+
+    // The flow that signs the account in on the same page.
+    localStorage.setItem = realSetItem;
+    reset();
+    terms = await loadPage();
+    const flow = terms.holdTermsAcceptance('password');
+    blockStorage();
+    respond = () => Response.json({ ok: false }, { status: 503 });
+    assert.equal(await terms.recordTermsAcceptance(user('signed-up'), flow), false);
+    assert.equal(requests.length, 1);
+    assert.equal(held().provider, 'password');
+    respond = () => Response.json({ ok: true });
+    terms = await loadPage();
+    assert.equal(await terms.retryPendingTermsAcceptance(user('signed-up')), true);
+    assert.equal(held(), null);
+  } finally {
+    localStorage.setItem = realSetItem;
+  }
+});
+
+test('the flow that signs the account in sends the versions its own hold was given under', async () => {
+  reset();
+  const terms = await loadPage();
+  const flow = terms.holdTermsAcceptance('google.com');
+  sessionStorage.setItem(HELD_KEY, JSON.stringify({ ...held(), termsVersion: '0.9', privacyVersion: '2024-01-01' }));
+  assert.equal(await terms.recordTermsAcceptance(user('popup', 'google.com'), flow), true);
+  assert.deepEqual(JSON.parse(requests[0].init.body), { termsVersion: '0.9', privacyVersion: '2024-01-01' });
+  // Without its own hold, the page's versions.
+  reset();
+  const other = await loadPage();
+  other.holdTermsAcceptance('google.com');
+  sessionStorage.setItem(HELD_KEY, JSON.stringify({ ...held(), termsVersion: '0.9', privacyVersion: '2024-01-01' }));
+  assert.equal(await other.recordTermsAcceptance(user('popup', 'google.com'), 'another-flow'), true);
+  assert.deepEqual(JSON.parse(requests[0].init.body), { termsVersion: other.TERMS_VERSION, privacyVersion: other.PRIVACY_VERSION });
 });
