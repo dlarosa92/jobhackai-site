@@ -7,7 +7,7 @@ import {isLocalPage} from '../scripts/agent-discovery.mjs';
 const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8');
 const core='questions-to-ask-the-interviewer', local='dumpster-rental-or-junk-removal-cincinnati-nky';
 function rendered(){
- const nodes=Object.fromEntries(['blogGrid','blogFeatured','blogFilters'].map(k=>[k,{innerHTML:'',addEventListener(n,fn){this[n]=fn;}}]));
+ const nodes=Object.fromEntries(['blogGrid','blogFeatured','blogFilters','localServicesIntro'].map(k=>[k,{innerHTML:'',addEventListener(n,fn){this[n]=fn;}}]));
  const context={window:{},document:{getElementById:id=>nodes[id],querySelectorAll:()=>[],createTextNode:s=>s,createElement:()=>({innerHTML:'',appendChild(s){this.innerHTML=String(s).replaceAll('&','&amp;').replaceAll('<','&lt;');}})}};
  vm.runInNewContext(read('js/blog-data.js'),context);
  const $=load(read('blog.html'));const script=$('script').toArray().map(e=>$(e).html()).find(s=>s.includes('var posts = window.BLOG_POSTS'));
