@@ -458,6 +458,32 @@ function restoreLinkedInUserFromStoredTokens(context = 'fallback') {
 /**
  * Authentication Manager
  */
+// The logout intent lives in the tab from the click on Log out until the login
+// page sees Firebase report no session. One that never got there (the login
+// page did not load) lapses, so it cannot sign anyone out much later.
+const LOGOUT_INTENT_LIFETIME_MS = 5 * 60 * 1000;
+function pendingLogoutIntent() {
+  try {
+    if (sessionStorage.getItem('logout-intent') !== '1') return false;
+    const setAt = Number(sessionStorage.getItem('logout-intent-at'));
+    // No time recorded: set by an earlier copy of the navigation script.
+    if (!Number.isFinite(setAt) || setAt <= 0 || Date.now() - setAt <= LOGOUT_INTENT_LIFETIME_MS) return true;
+    sessionStorage.removeItem('logout-intent');
+    sessionStorage.removeItem('logout-intent-at');
+  } catch (_) {}
+  return false;
+}
+
+// Runs while this script loads, before Firebase has read what the tab kept.
+// After a logout that the login page has not confirmed yet, anything left of
+// the session is removed here, so Firebase starts signed out: nothing is
+// signed out afterwards and no other tab is told a second time.
+function dropKeptSession() {
+  for (const storage of getStorageBackends()) clearFirebaseAuthShards(storage);
+  clearTokens();
+  try { sessionStorage.removeItem('linkedin_oidc_id_token'); } catch (_) {}
+}
+
 class AuthManager {
   constructor() {
     this.currentUser = null;
@@ -473,8 +499,25 @@ class AuthManager {
     this._explicitSignOutInProgress = false;
     this._linkedInSessionRestoreInFlight = false;
     this._linkedInSessionRestorePromise = null;
+    // Resolves once Firebase reports no session on this page.
+    this._finishingLogout = false;
+    this._signedOutPromise = new Promise(resolve => { this._signedOutResolver = resolve; });
     this._initializeAuthReady();
     this._redirectProcessing = this._isGoogleRedirectInProgress();
+    // A logout on the previous page that the login page has not confirmed yet.
+    // What the tab kept of that session is dropped before Firebase reads it.
+    // Returning from a Google sign in is newer than any logout: the first
+    // state Firebase reports there is the new account, so the rule is off.
+    this._logoutPendingAtLoad = !this._redirectProcessing && pendingLogoutIntent();
+    this._firstAuthStateSeen = false;
+    // Settles when the first report was no session, or when a session Firebase
+    // kept somewhere else has been signed out. An email sign in waits for it,
+    // so that sign out can never land after the new account.
+    this._keptSessionSettled = Promise.resolve();
+    if (this._logoutPendingAtLoad) {
+      dropKeptSession();
+      this._keptSessionSettled = new Promise(resolve => { this._keptSessionSettledResolver = resolve; });
+    }
     this.setupAuthStateListener();
     this._redirectResultHandled = false;
     this._handleRedirectResult();
@@ -759,12 +802,21 @@ class AuthManager {
       // ✅ CRITICAL: Check for logout-intent FIRST before setting currentUser or dispatching event
       // This prevents race conditions where Firebase auth persistence restores user during logout
       let effectiveUser = user;
+      const keptFromLogout = this._logoutPendingAtLoad && !this._firstAuthStateSeen;
+      this._firstAuthStateSeen = true;
       if (user) {
         const logoutIntent = sessionStorage.getItem('logout-intent');
-        if (logoutIntent === '1') {
+        if (logoutIntent === '1' || keptFromLogout) {
           console.log('🚫 Logout in progress, ignoring auth state change and preventing user restoration');
           effectiveUser = null; // Treat as logged out for this callback
+          // Firebase kept the session somewhere this script could not clear
+          // while loading. Sign it out here; the null state that follows
+          // confirms it.
+          this._finishLogout();
         }
+      } else {
+        this._keptSessionSettledResolver?.();
+        this._signedOutResolver();
       }
 
       // ✅ LinkedIn token restoration: If Firebase SDK sees no user but LinkedIn tokens exist, restore session
@@ -1108,6 +1160,8 @@ class AuthManager {
    */
   async signUp(email, password, firstName, lastName) {
     try {
+      // Only after a logout this page has not confirmed yet (see constructor).
+      if (this._logoutPendingAtLoad) await this._keptSessionSettled;
       // Create user account
       const userCredential = await createUserWithEmailAndPassword(auth, email, password);
       const user = userCredential.user;
@@ -1162,6 +1216,8 @@ class AuthManager {
    */
   async signIn(email, password) {
     try {
+      // Only after a logout this page has not confirmed yet (see constructor).
+      if (this._logoutPendingAtLoad) await this._keptSessionSettled;
       const userCredential = await signInWithEmailAndPassword(auth, email, password);
       const user = userCredential.user;
       markSignInConfirmed('email-login');
@@ -1492,13 +1548,24 @@ class AuthManager {
   /**
    * Sign out
    */
-  async signOut() {
+  async signOut(options) {
+    // Other tabs are told once, by the page where the person logged out.
+    const announce = options?.announce !== false;
     // Clear cross-domain cookies immediately (before async signOut) so marketing nav
     // reverts to visitor state even if Firebase sign-out throws a network error.
     clearAuthCookies();
     this._explicitSignOutInProgress = true;
+    let failure = null;
     try {
       await signOut(auth);
+    } catch (error) {
+      failure = error;
+      console.error('Sign out error:', error?.code || error?.message || '');
+    }
+    // What this browser keeps about the account is cleared whether or not the
+    // SDK call worked. A session the SDK still holds is signed out by the
+    // next page while the logout intent is set (see setupAuthStateListener).
+    try {
 
       // Clear cached client-side auth/profile state from both session and local storage.
       for (const storage of getStorageBackends()) {
@@ -1508,7 +1575,9 @@ class AuthManager {
         try { storage.removeItem('user-name'); } catch (_) {}
       }
       setStoredAuthFlag(false);
-      try { new BroadcastChannel('auth').postMessage({ type: 'logout' }); } catch (_) {}
+      if (announce) {
+        try { new BroadcastChannel('auth').postMessage({ type: 'logout' }); } catch (_) {}
+      }
       // Clear any pending plan selections from both storages
       try { sessionStorage.removeItem('selectedPlan'); } catch (_) {}
       try { localStorage.removeItem('selectedPlan'); } catch (_) {}
@@ -1527,19 +1596,32 @@ class AuthManager {
 
       // Clear LinkedIn tokens from sessionStorage
       clearTokens();
+      try { sessionStorage.removeItem('linkedin_oidc_id_token'); } catch (_) {}
 
       // Sync navigation if available
       if (window.JobHackAINavigation && typeof window.JobHackAINavigation.setAuthState === 'function') {
         window.JobHackAINavigation.setAuthState(false, 'visitor');
       }
+    } catch (_) {}
+    setTimeout(() => { this._explicitSignOutInProgress = false; }, 0);
+    return failure ? { success: false, error: this.getErrorMessage(failure) } : { success: true };
+  }
 
-      return { success: true };
-    } catch (error) {
-      console.error('Sign out error:', error);
-      return { success: false, error: this.getErrorMessage(error) };
-    } finally {
-      setTimeout(() => { this._explicitSignOutInProgress = false; }, 0);
-    }
+  // Sign out a session that outlived the page that logged out. Quietly: the
+  // other tabs heard about the logout from that page.
+  _finishLogout() {
+    if (this._finishingLogout) return;
+    this._finishingLogout = true;
+    this.signOut({ announce: false }).catch(() => {}).finally(() => {
+      this._finishingLogout = false;
+      this._keptSessionSettledResolver?.();
+    });
+  }
+
+  // Resolves once Firebase has reported no session on this page. After a
+  // logout, the login page keeps the logout intent until then.
+  whenSignedOut() {
+    return this._signedOutPromise;
   }
 
   /**

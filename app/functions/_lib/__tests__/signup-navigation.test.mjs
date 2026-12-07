@@ -29,8 +29,14 @@ const deferred = () => {
 // subscribes, so it calls back before onAuthStateChange returns.
 // `receiptHeld`: false stands for a receipt module that neither held nor sent
 // the sign_up event (an earlier copy kept by the browser).
-function harness({ fail = false, search = '', plan = null, syncUser = false, emailSent = null, receiptHeld = true } = {}) {
-  const signup = deferred(), authReady = deferred(), login = deferred(), oauth = deferred(), checkout = deferred();
+// `afterLogout`: this page was opened by a logout, which left its intent in
+// the tab. The page's own load check then runs as in the browser.
+// `confirmsSignOut`: false stands for an earlier copy of the auth script,
+// which cannot say when Firebase reports no session.
+// `ownLinkedIn`: only `linkedin` answers a LinkedIn sign in, not `oauth`.
+function harness({ fail = false, search = '', plan = null, syncUser = false, emailSent = null, receiptHeld = true, afterLogout = false, confirmsSignOut = true, ownLinkedIn = false } = {}) {
+  const signedOut = deferred();
+  const signup = deferred(), authReady = deferred(), login = deferred(), oauth = deferred(), checkout = deferred(), linkedin = deferred();
   const events = [], redirects = [], clicks = {}, marks = [], heldSignups = [], tokenRefreshes = [], pageListeners = {};
   let unsubscribed = 0;
   let timers = [], nextTimer = 1;
@@ -50,6 +56,7 @@ function harness({ fail = false, search = '', plan = null, syncUser = false, ema
   const user = { uid: 'staff-fixture', email: 'staff@example.test', getIdToken: async refresh => { tokenRefreshes.push(refresh); return 'token'; } };
   let currentUser = user;
   if (plan) values.set('selectedPlan', JSON.stringify({ planId: plan, timestamp: Date.now() }));
+  if (afterLogout) values.set('logout-intent', '1');
   const location = { search, replace: v => redirects.push(v) };
   Object.defineProperty(location, 'href', { get: () => 'https://app.jobhackai.io/login' + search, set: v => redirects.push(v) });
   const ctx = {
@@ -71,6 +78,7 @@ function harness({ fail = false, search = '', plan = null, syncUser = false, ema
         return () => { unsubscribed++; };
       },
       getCurrentUser: () => currentUser,
+      ...(confirmsSignOut ? { whenSignedOut: () => signedOut.promise } : {}),
       isEmailPasswordUser: () => true,
       signUp: async () => {
         signups++;
@@ -88,12 +96,13 @@ function harness({ fail = false, search = '', plan = null, syncUser = false, ema
         return { success: true, user };
       },
       signInWithGoogle: async () => { events.push(['oauth-call', 'Google']); authListener(user); return oauth.promise; },
-      signInWithLinkedIn: async () => { events.push(['oauth-call', 'LinkedIn']); authListener(user); return oauth.promise; }
+      // `linkedin` answers this one alone, for a test that runs both providers at once.
+      signInWithLinkedIn: async () => { events.push(['oauth-call', 'LinkedIn']); authListener(user); return ownLinkedIn ? linkedin.promise : Promise.race([oauth.promise, linkedin.promise]); }
     },
     signupForm: { addEventListener: (_event, callback) => { submit = callback; } },
     loginForm: { addEventListener: (_event, callback) => { loginSubmit = callback; } },
     googleSignInBtn: providerButton('Google'), linkedinSignInBtn: providerButton('LinkedIn'),
-    selectedPlan: plan, signupError: {}, loginError: {},
+    selectedPlan: plan, signupError: {}, loginError: {}, hasLogoutIntent: afterLogout,
     fetch: (url, init) => { events.push(['fetch', url, JSON.parse(init.body).plan]); return checkout.promise; },
     // js/auth-timing.js and js/signup-receipt.js: browser storage only.
     markNavigation: url => marks.push(['navigate', url]),
@@ -122,8 +131,9 @@ function harness({ fail = false, search = '', plan = null, syncUser = false, ema
     section('  googleSignInBtn?.addEventListener', '  // ===== EMAIL/PASSWORD LOGIN') +
     section('  loginForm?.addEventListener', '  // ===== EMAIL/PASSWORD SIGNUP') +
     section('  signupForm?.addEventListener', '  // ===== FORGOT PASSWORD') +
-    '\nthis.backgroundCheck = checkAuth;', ctx);
-  return { signup, authReady, login, oauth, checkout, events, redirects, fields, marks, heldSignups, tokenRefreshes,
+    '\nthis.backgroundCheck = checkAuth;' +
+    (afterLogout ? section('  // UX FIX: Run auth check', "  // Don't return early") : ''), ctx);
+  return { signup, authReady, login, oauth, linkedin, checkout, events, redirects, fields, marks, heldSignups, tokenRefreshes,
     get pendingTimers() { return timers.length; },
     get unsubscribed() { return unsubscribed; },
     // The browser restored this page from its back/forward cache.
@@ -139,6 +149,11 @@ function harness({ fail = false, search = '', plan = null, syncUser = false, ema
     // js/navigation.js logout(): intent first, then sign out, then clear the
     // intent just before it navigates to /login.html.
     startLogout: () => storage.setItem('logout-intent', '1'),
+    get logoutIntent() { return storage.getItem('logout-intent'); },
+    get logoutIntentAt() { return storage.getItem('logout-intent-at'); },
+    rememberLogoutTime: () => storage.setItem('logout-intent-at', String(Date.now())),
+    // Firebase reported no session on this page.
+    confirmSignedOut: () => signedOut.resolve(),
     finishLogout: () => { currentUser = null; storage.removeItem('logout-intent'); },
     // Another tab signed in a different account: Firebase shares the session.
     switchAccount: () => { currentUser = { uid: 'other-fixture', email: 'other@example.test' }; },
@@ -502,6 +517,126 @@ function initialFormFor(search) {
   vm.runInNewContext(toolReturnSource + '\n' + section('const toolReturn =', 'function getResolvedStoredAuthFlagValue') + '\n' + section('  // === PLAN DETECTION', '  // === AUTH CHECK'), ctx);
   return shown;
 }
+
+test('after a logout the login page keeps the intent until Firebase reports no session, and navigates nowhere meanwhile', async () => {
+  const h = harness({ afterLogout: true });
+  await settle();
+  assert.equal(h.logoutIntent, '1', 'the sign out is not confirmed yet');
+  // A session that survived the logout is still reported to the page.
+  h.publishAuth();
+  h.authReady.resolve(h.user);
+  assert.equal(await h.backgroundCheck(), false);
+  h.runTimers();
+  await settle();
+  assert.deepEqual(h.redirects, [], 'the account that logged out is not brought back');
+  assert.equal(h.logoutIntent, '1');
+  h.confirmSignedOut();
+  await settle();
+  assert.equal(h.logoutIntent, null);
+  assert.deepEqual(h.redirects, []);
+});
+
+test('a sign in started while a logout is still being confirmed replaces it', async () => {
+  const h = harness({ afterLogout: true });
+  await settle();
+  const attempt = h.loginSubmit();
+  assert.equal(h.logoutIntent, null, 'cleared at the click, before Firebase is asked');
+  h.login.resolve();
+  await attempt;
+  assert.deepEqual(h.redirects, ['/dashboard.html']);
+  h.confirmSignedOut(); // The earlier sign out is confirmed late: nothing to undo.
+  await settle();
+  assert.deepEqual(h.redirects, ['/dashboard.html']);
+});
+
+test('with an earlier copy of the auth script the intent is cleared after the load check, as before', async () => {
+  const h = harness({ afterLogout: true, confirmsSignOut: false });
+  await settle();
+  assert.equal(h.logoutIntent, null);
+  assert.deepEqual(h.redirects, []);
+});
+
+test('starting a sign in clears the logout intent and the time it was set', async () => {
+  const h = harness({ afterLogout: true });
+  h.rememberLogoutTime();
+  await settle();
+  h.signInWith('Google');
+  assert.equal(h.logoutIntent, null);
+  assert.equal(h.logoutIntentAt, null);
+});
+
+// The page found a session while its buttons were already usable; the click
+// took over from the session check, then ended without a sign in.
+for (const [provider, outcome] of [['Google', { success: false }], ['Google', { success: false, error: 'Popup was blocked.' }],
+  ['LinkedIn', { success: false, error: null }], ['LinkedIn', { success: false, error: 'Popup was closed. Please try again.' }]]) {
+  test(`a ${provider} sign in that ends without one (${outcome.error || 'closed silently'}) acts on the session the browser already had`, async () => {
+    const h = harness();
+    const check = h.backgroundCheck();
+    const attempt = h.signInWith(provider);
+    h.authReady.resolve(h.user);
+    assert.equal(await check, false, 'the click owns navigation while it runs');
+    assert.deepEqual(h.redirects, []);
+    h.oauth.resolve(outcome);
+    await attempt;
+    await settle();
+    assert.deepEqual(h.redirects, ['/dashboard.html']);
+    assert.deepEqual(h.marks.filter(mark => mark[0] === 'found'), [['found', 'already-signed-in']]);
+  });
+
+  test(`a ${provider} sign in that ends without one (${outcome.error || 'closed silently'}) stays on the form when there is no session`, async () => {
+    const h = harness();
+    h.finishLogout(); // No signed in account.
+    h.authReady.resolve(null);
+    const attempt = h.signInWith(provider);
+    h.oauth.resolve(outcome);
+    await attempt;
+    await settle();
+    assert.deepEqual(h.redirects, []);
+    assert.equal(h.pendingTimers, 0);
+  });
+}
+
+test('a LinkedIn same window sign in that is leaving the page does not act on an earlier session', async () => {
+  const h = harness();
+  h.authReady.resolve(h.user);
+  const attempt = h.signInWith('LinkedIn');
+  h.oauth.resolve({ success: false, error: 'Redirecting to authentication...', redirecting: true });
+  await attempt;
+  await settle();
+  assert.deepEqual(h.redirects, []);
+});
+
+test('a sign in that ends while a newer one owns the page neither rechecks the session nor frees the page', async () => {
+  const h = harness({ plan: 'pro' });
+  h.authReady.resolve(h.user);
+  const google = h.signInWith('Google'); // Its popup is open.
+  h.signInWith('LinkedIn');              // A second sign in, started before the first ended.
+  h.linkedin.resolve({ success: true, user: h.user }); // It completes and asks for its checkout.
+  await settle();
+  h.oauth.resolve({ success: false });   // Then the Google popup is closed.
+  await google; await settle();
+  assert.equal(h.events.filter(event => event[0] === 'fetch').length, 1, 'one checkout, not a second from a recheck');
+  h.publishAuth(); // Firebase reports the account again: the LinkedIn sign in still owns navigation.
+  await settle();
+  assert.equal(h.events.filter(event => event[0] === 'fetch').length, 1);
+  assert.deepEqual(h.redirects, []);
+});
+
+test('a newer sign in that ends without one joins the checkout an older one already asked for', async () => {
+  const h = harness({ plan: 'pro', ownLinkedIn: true });
+  h.authReady.resolve(h.user);
+  h.signInWith('Google');                 // Its popup is open.
+  const linkedIn = h.signInWith('LinkedIn'); // A second one, the newest on the page.
+  h.oauth.resolve({ success: true, user: h.user }); // Google completes and asks for its checkout.
+  await settle();
+  assert.equal(h.events.filter(event => event[0] === 'fetch').length, 1);
+  h.linkedin.resolve({ success: false }); // The LinkedIn popup is closed: it rechecks the session.
+  await linkedIn; await settle();
+  assert.equal(h.events.filter(event => event[0] === 'fetch').length, 1, 'still one checkout request');
+  h.checkout.resolve({ ok: true, json: async () => ({ ok: true, url: 'https://checkout.stripe.test/session' }) });
+  await settle();
+  assert.deepEqual(h.redirects, ['https://checkout.stripe.test/session'], 'and one navigation');
+});
 
 test('signup CTA mode opens signup without a plan, preserving plan precedence', () => {
   assert.deepEqual(initialFormFor('?mode=signup&utm_source=pinterest'), [['signup']]);

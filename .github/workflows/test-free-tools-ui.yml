@@ -24,6 +24,11 @@ on:
       - 'js/cookie-consent.js'
       - 'marketing/js/cookie-consent.js'
       - 'js/firebase-auth.js'
+      - 'js/navigation.js'
+      - 'js/universal-logout.js'
+      - 'js/static-auth-guard.js'
+      - 'login.html'
+      - 'account-setting.html'
       - 'js/allowance-reset.js'
       - 'js/voice-interview.js'
       - 'css/header.css'
@@ -53,9 +58,9 @@ jobs:
       # Candidate fixtures only: no deployed auth, billing, or email requests.
       - run: npx playwright install --with-deps chromium webkit
         working-directory: app
-      - run: node --test tests/ui/linkedin-preview.test.cjs tests/ui/auth-tool-return.test.cjs tests/ui/tool-preview.test.cjs tests/ui/tool-preview-telemetry.test.cjs tests/ui/dashboard-usage-token.test.cjs
+      - run: node --test tests/ui/linkedin-preview.test.cjs tests/ui/auth-tool-return.test.cjs tests/ui/logout-pages.test.cjs tests/ui/tool-preview.test.cjs tests/ui/tool-preview-telemetry.test.cjs tests/ui/dashboard-usage-token.test.cjs
         working-directory: app
-      - run: node --test tests/ui/linkedin-preview.test.cjs tests/ui/auth-tool-return.test.cjs tests/ui/tool-preview.test.cjs tests/ui/tool-preview-telemetry.test.cjs tests/ui/dashboard-usage-token.test.cjs
+      - run: node --test tests/ui/linkedin-preview.test.cjs tests/ui/auth-tool-return.test.cjs tests/ui/logout-pages.test.cjs tests/ui/tool-preview.test.cjs tests/ui/tool-preview-telemetry.test.cjs tests/ui/dashboard-usage-token.test.cjs
         working-directory: app
         env:
           LINKEDIN_TEST_BROWSER: webkit

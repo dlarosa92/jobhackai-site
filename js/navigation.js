@@ -1272,6 +1272,9 @@ async function logout(e) {
     // CRITICAL SECURITY FIX: Set logout intent IMMEDIATELY (before any async operations)
     // This prevents race conditions where UI updates before state is cleared
     sessionStorage.setItem('logout-intent', '1');
+    // When it was set: the auth script ignores an intent that never reached
+    // the login page and is older than a few minutes.
+    try { sessionStorage.setItem('logout-intent-at', String(Date.now())); } catch (_) {}
     console.log('[LOGOUT] Logout intent flag set');
 
     // CRITICAL: Update navigation state IMMEDIATELY (synchronously, before Firebase signOut)
@@ -1347,19 +1350,10 @@ async function logout(e) {
       console.warn('[LOGOUT] signOut error (ignored):', signOutError.message);
     }
 
-    // Small delay to ensure all cleanup completes before redirect
-    // This prevents race conditions with auth state listeners
-    await new Promise(resolve => setTimeout(resolve, 100));
-
-    // Redirect to login
-    // Clear logout-intent to avoid stale state on back/cached navigation
-    try {
-      sessionStorage.removeItem('logout-intent');
-      console.log('[LOGOUT] Logout intent flag cleared');
-    } catch (sessionError) {
-      console.warn('[LOGOUT] Failed to clear logout-intent:', sessionError.message);
-    }
-
+    // Redirect to login at once. The logout intent stays set: the login page
+    // clears it once Firebase reports no session there. If the sign out above
+    // failed or had not taken effect yet, the auth script on the next page
+    // finishes it instead of restoring the session.
     console.log('[LOGOUT] Redirecting to /login.html');
     location.replace('/login.html');
   } finally {

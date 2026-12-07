@@ -125,31 +125,40 @@ function planRequiresPayment(plan) {
 // at once.
 // `restoredSession`: the session was already here when the page loaded, so its
 // token may predate an email verification and is refreshed first.
+// One checkout round trip at a time: whoever asks while one is under way (a
+// session check, a second sign in) joins it instead of starting another.
+let checkoutUnderWay = null;
 async function handlePostAuthRedirect(plan, { restoredSession = false } = {}) {
   if (planRequiresPayment(plan)) {
-    // This page stays open for the round trip, so it sends the signup event
-    // of an account it has just created itself.
-    sendHeldSignup(authManager.getCurrentUser(), { fromThisPage: true });
-    try {
-      // A sign in on this page has just been issued its token: no refresh.
-      const idToken = await authManager.getCurrentUser()?.getIdToken?.(restoredSession);
-      const analytics = await window.JHA?.cookieConsent?.getCheckoutAnalyticsContext?.();
-      const res = await fetch('/api/stripe-checkout', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}) },
-        body: JSON.stringify({ plan, startTrial: plan === 'trial', forceNew: plan === 'trial', ...(analytics ? { analytics } : {}) })
-      });
-      const data = await res.json();
-      if (data && data.ok && data.url) { navigate(data.url); return; }
-    } catch (error) {
-      console.error('Checkout error:', error);
+    if (!checkoutUnderWay) {
+      checkoutUnderWay = goToCheckout(plan, restoredSession).finally(() => { checkoutUnderWay = null; });
     }
-    navigate('pricing.html');
-  } else {
-    sessionStorage.removeItem('selectedPlan');
-    try { localStorage.removeItem('selectedPlan'); } catch (_) {}
-    navigate(authenticatedDestination());
+    return checkoutUnderWay;
   }
+  sessionStorage.removeItem('selectedPlan');
+  try { localStorage.removeItem('selectedPlan'); } catch (_) {}
+  navigate(authenticatedDestination());
+}
+
+async function goToCheckout(plan, restoredSession) {
+  // This page stays open for the round trip, so it sends the signup event
+  // of an account it has just created itself.
+  sendHeldSignup(authManager.getCurrentUser(), { fromThisPage: true });
+  try {
+    // A sign in on this page has just been issued its token: no refresh.
+    const idToken = await authManager.getCurrentUser()?.getIdToken?.(restoredSession);
+    const analytics = await window.JHA?.cookieConsent?.getCheckoutAnalyticsContext?.();
+    const res = await fetch('/api/stripe-checkout', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}) },
+      body: JSON.stringify({ plan, startTrial: plan === 'trial', forceNew: plan === 'trial', ...(analytics ? { analytics } : {}) })
+    });
+    const data = await res.json();
+    if (data && data.ok && data.url) { navigate(data.url); return; }
+  } catch (error) {
+    console.error('Checkout error:', error);
+  }
+  navigate('pricing.html');
 }
 
 // The plan chosen on the pricing page counts only while that choice is fresh.
@@ -225,7 +234,18 @@ document.addEventListener('DOMContentLoaded', async function() {
     // signed in account, with those from before its wait. Any change means a
     // login, signup or logout owns navigation now.
     let authFlowStarts = 0;
-    const startAuthFlow = () => { loginInProgress = true; authFlowStarts += 1; };
+    const clearLogoutIntent = () => {
+      try { sessionStorage.removeItem('logout-intent'); sessionStorage.removeItem('logout-intent-at'); } catch (_) {}
+    };
+    const startAuthFlow = () => {
+      loginInProgress = true;
+      authFlowStarts += 1;
+      // A sign in the person starts replaces a logout that is still being
+      // confirmed. What that logout left in the tab was dropped when the auth
+      // script loaded.
+      clearLogoutIntent();
+      return authFlowStarts;
+    };
     // Returning with Back can restore this page exactly as it was left: in
     // the middle of a sign in, its buttons disabled. Start over instead.
     const restoreOnReturn = [];
@@ -463,26 +483,19 @@ document.addEventListener('DOMContentLoaded', async function() {
   // The checkAuth function will redirect if user is authenticated
   (async () => {
     try {
-      const authCheckResult = await checkAuth();
-      // Only clear logout-intent flag after auth check completes
-      // If checkAuth returned true, user was redirected, so flag clearing doesn't matter
-      // If checkAuth returned false, user is not authenticated, safe to clear flag
-      if (hasLogoutIntent) {
-        sessionStorage.removeItem('logout-intent');
-        console.log('✅ Cleared logout-intent flag after auth check completed');
-      }
+      await checkAuth();
     } catch (error) {
-      // EDGE CASE FIX: Log errors but don't block UI
+      // The form is already showing, so the person can proceed.
       console.error('[LOGIN] Background auth check failed:', error.message);
-      // Form is already showing, so user can proceed
-      // Still clear logout-intent flag after error to prevent permanent blocking
-      if (hasLogoutIntent) {
-        // Wait a bit longer on error to ensure any pending auth operations complete
-        setTimeout(() => {
-          sessionStorage.removeItem('logout-intent');
-          console.log('✅ Cleared logout-intent flag after auth check error');
-        }, 1000);
-      }
+    }
+    // The page that logged out left at once and kept its intent. It is cleared
+    // here only once Firebase reports no session on this page: a session that
+    // survived is signed out by the auth script first, so it can never bring
+    // the account back after the intent is gone.
+    if (hasLogoutIntent) {
+      if (typeof authManager.whenSignedOut === 'function') await authManager.whenSignedOut();
+      clearLogoutIntent();
+      console.log('✅ Cleared logout-intent flag after sign out was confirmed');
     }
   })();
   
@@ -546,7 +559,8 @@ document.addEventListener('DOMContentLoaded', async function() {
   // ===== GOOGLE SIGN-IN =====
   googleSignInBtn?.addEventListener('click', async function(e) {
     e.preventDefault();
-    startAuthFlow();
+    const thisFlow = startAuthFlow();
+    let recheckSession = false;
     // Show loading state
     const originalText = this.textContent;
     this.textContent = 'Signing in...';
@@ -587,6 +601,7 @@ document.addEventListener('DOMContentLoaded', async function() {
       } else if (result.error) {
         clearTimeout(fallbackRedirectTimeout);
         releaseHeldTermsAcceptance(termsHold);
+        recheckSession = !googleRedirectStarted();
         // Show error (but not if user just closed popup)
         showError(loginError, result.error);
         this.textContent = originalText;
@@ -594,7 +609,10 @@ document.addEventListener('DOMContentLoaded', async function() {
       } else {
         clearTimeout(fallbackRedirectTimeout);
         // Silent failure (user closed popup), unless a redirect sign in started
-        if (!googleRedirectStarted()) releaseHeldTermsAcceptance(termsHold);
+        if (!googleRedirectStarted()) {
+          releaseHeldTermsAcceptance(termsHold);
+          recheckSession = true;
+        }
         this.textContent = originalText;
         this.disabled = false;
       }
@@ -605,13 +623,23 @@ document.addEventListener('DOMContentLoaded', async function() {
       showError(loginError, 'An unexpected error occurred. Please try again.');
       this.textContent = originalText;
       this.disabled = false;
-    } finally { loginInProgress = false; }
+    } finally {
+      // A newer sign in on this page owns the page now: leave it alone.
+      if (authFlowStarts === thisFlow) {
+        loginInProgress = false;
+        // A sign in that ended without one (a closed popup, an error) leaves
+        // the page as it was. If the browser already had a session, whose
+        // check gave way to this click, act on it now.
+        if (recheckSession) checkAuth();
+      }
+    }
   });
   
   // ===== LinkedIn SIGN-IN =====
   linkedinSignInBtn?.addEventListener('click', async function(e) {
     e.preventDefault();
-    startAuthFlow();
+    const thisFlow = startAuthFlow();
+    let recheckSession = false;
     
     // Show loading state
     const originalText = this.textContent;
@@ -656,6 +684,7 @@ document.addEventListener('DOMContentLoaded', async function() {
         // A same window sign in keeps the held acceptance for the page load
         // that completes it.
         if (!result.redirecting) releaseHeldTermsAcceptance(termsHold);
+        recheckSession = !result.redirecting;
         // Show error (but not if user just closed popup)
         showError(loginError, result.error);
         this.textContent = originalText;
@@ -664,6 +693,7 @@ document.addEventListener('DOMContentLoaded', async function() {
         clearTimeout(fallbackRedirectTimeout);
         releaseHeldTermsAcceptance(termsHold);
         // Silent failure (user closed popup)
+        recheckSession = true;
         this.textContent = originalText;
         this.disabled = false;
       }
@@ -674,7 +704,16 @@ document.addEventListener('DOMContentLoaded', async function() {
       showError(loginError, 'An unexpected error occurred. Please try again.');
       this.textContent = originalText;
       this.disabled = false;
-    } finally { loginInProgress = false; }
+    } finally {
+      // A newer sign in on this page owns the page now: leave it alone.
+      if (authFlowStarts === thisFlow) {
+        loginInProgress = false;
+        // A sign in that ended without one (a closed popup, an error) leaves
+        // the page as it was. If the browser already had a session, whose
+        // check gave way to this click, act on it now.
+        if (recheckSession) checkAuth();
+      }
+    }
   });
   
   // ===== EMAIL/PASSWORD LOGIN =====
@@ -700,7 +739,7 @@ document.addEventListener('DOMContentLoaded', async function() {
     
     // Show loading state
     const originalText = submitBtn.textContent;
-    startAuthFlow();
+    const thisFlow = startAuthFlow();
     // An email login accepts nothing: drop any acceptance an earlier sign in
     // attempt in this tab still holds, so it can never bind to this account.
     clearHeldTermsAcceptance();
@@ -730,7 +769,7 @@ document.addEventListener('DOMContentLoaded', async function() {
       showError(loginError, 'An unexpected error occurred. Please try again.');
       submitBtn.textContent = originalText;
       submitBtn.disabled = false;
-    } finally { loginInProgress = false; }
+    } finally { if (authFlowStarts === thisFlow) loginInProgress = false; }
   });
   
   // ===== EMAIL/PASSWORD SIGNUP =====
@@ -797,7 +836,7 @@ document.addEventListener('DOMContentLoaded', async function() {
     
     // Show loading state
     const originalText = submitBtn.textContent;
-    startAuthFlow();
+    const thisFlow = startAuthFlow();
     submitBtn.textContent = 'Creating account...';
     submitBtn.disabled = true;
     restoreButtonOnReturn(submitBtn, originalText);
@@ -861,7 +900,7 @@ document.addEventListener('DOMContentLoaded', async function() {
       showError(signupError, 'An unexpected error occurred. Please try again.');
       submitBtn.textContent = originalText;
       submitBtn.disabled = false;
-    } finally { loginInProgress = false; }
+    } finally { if (authFlowStarts === thisFlow) loginInProgress = false; }
   });
   
   // ===== FORGOT PASSWORD (MODAL) =====
