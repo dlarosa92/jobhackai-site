@@ -2,6 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createVoiceClientHarness, PLAN_PAYLOAD, scoredSessionPayload } from './helpers/voice-client-harness.mjs';
 const deferred=()=>{let resolve,reject;const promise=new Promise((r,j)=>{resolve=r;reject=j;});return {promise,resolve,reject};};
+// The page re-asks about a closure reported as in flight after these delays.
+const RECHECKS=[2000,4000,7000];
+const instantRechecks=ms=>RECHECKS.includes(ms)?0:ms;
+const rechecksDone=async h=>{for(let i=0;i<8;i++){await new Promise(resolve=>setTimeout(resolve,5));await h.settle();}};
 const mic=()=>{const track={enabled:true,stop(){this.enabled=false;}};return {track,getTracks:()=>[track],getAudioTracks:()=>[track]};};
 function fixture(t,options={}) {
   let opened=0;
@@ -86,13 +90,14 @@ test('End while microphone permission is pending records closure and never attac
 
 test('End aborts a pending managed SDP exchange and ignores a successful late answer',async t=>{
   const answer=deferred();let body;
-  const f=fixture(t,{routes:{'/api/voice/connection':(url,init)=>{
+  const f=fixture(t,{timerDelay:instantRechecks,routes:{'/api/voice/connection':(url,init)=>{
     const data=JSON.parse(init.body);if(data.action==='close')return {connectionClosed:false};body=data;return answer.promise;
   },'/api/voice/session/':()=>({__status:202,status:'ending',saved:false,connectionClosed:false})}});
   await f.h.ready();f.h.el('vi-role').value='Engineer';const starting=f.h.click('vi-start-btn');await f.h.settle();
   const pc=f.h.peerConnection();await f.h.endInterview();answer.resolve(f.answer(body));await starting;
   assert.equal(f.opens()[0].signal.aborted,true);assert.equal(pc.remoteDescription,undefined);
   assert.equal(pc.connectionState,'closed');assert.ok(pc.tracks.every(track=>!track.enabled));
+  await rechecksDone(f.h);assert.equal(f.h.completeBodies().length,1+RECHECKS.length);
   assert.match(f.h.el('vi-save-status').textContent,/still pending/);assert.equal(f.h.el('vi-save-retry').style.display,'');
   assert.equal(f.h.logs.filter(l=>l[0]==='alert').length,0);
 });
@@ -258,16 +263,43 @@ test('an active call records End before transcript flush and keeps its peer unti
   assert.equal(f.h.peerConnection().connectionState,'closed');assert.ok(f.h.completeBodies()[0].transcript.some(turn=>turn.text.includes('support tickets')));
 });
 
-test('saved transcript with in-flight closure keeps an exact retry payload and does not claim completion',async t=>{
+test('saved transcript with in-flight closure re-asks by itself with the exact payload and does not claim completion early',async t=>{
+  // The time limit case: the deadline alarm is still closing the call when
+  // this page finishes, and has closed it a few seconds later.
   let attempts=0;
-  const f=fixture(t,{routes:{'/api/voice/session/':url=>url.includes('/complete')
+  const f=fixture(t,{timerDelay:ms=>ms===RECHECKS[0]?40:ms,routes:{'/api/voice/session/':url=>url.includes('/complete')
     ? (++attempts===1?{__status:202,status:'completed',saved:true,connectionClosed:false}:{status:'completed',saved:true,connectionClosed:true})
     : {scorecardReady:false}}});
   await live(f);await f.h.endInterview();
-  assert.match(f.h.el('vi-save-status').textContent,/Interview saved.*needs confirmation/);
+  assert.equal(f.h.el('vi-save-status').textContent,'Interview saved. Confirming the connection has closed...');
+  assert.equal(f.h.el('vi-save-retry').style.display,'none');assert.equal(f.h.completeBodies().length,1);
   assert.equal(f.h.requests.filter(r=>r.method==='GET' && r.url.includes('/api/voice/session/')).length,0);
-  await f.h.click('vi-save-retry');assert.deepEqual(f.h.completeBodies()[0],f.h.completeBodies()[1]);
+  await new Promise(resolve=>setTimeout(resolve,80));await f.h.settle();
+  assert.equal(f.h.completeBodies().length,2);assert.deepEqual(f.h.completeBodies()[0],f.h.completeBodies()[1]);
   assert.equal(f.h.el('vi-save-status').textContent,'');assert.match(f.h.el('vi-done-status').textContent,/Interview saved/);
+  assert.equal(f.h.el('vi-save-retry').style.display,'none');
+});
+
+test('a closure that stays in flight is re-asked a bounded number of times, then the button is offered',async t=>{
+  const f=fixture(t,{timerDelay:instantRechecks,routes:{'/api/voice/session/':url=>url.includes('/complete')
+    ? {__status:202,status:'completed',saved:true,connectionClosed:false}:{scorecardReady:false}}});
+  await live(f);await f.h.endInterview();await rechecksDone(f.h);
+  const bodies=f.h.completeBodies();assert.equal(bodies.length,1+RECHECKS.length);
+  for (const body of bodies) assert.deepEqual(body,bodies[0]);
+  assert.match(f.h.el('vi-save-status').textContent,/Interview saved.*needs confirmation/);
+  assert.equal(f.h.el('vi-save-retry').style.display,'');assert.equal(f.h.el('vi-save-retry').disabled,false);
+  await rechecksDone(f.h);assert.equal(f.h.completeBodies().length,1+RECHECKS.length);
+});
+
+test('pressing retry replaces a waiting automatic re-ask instead of adding a request',async t=>{
+  const f=fixture(t,{timerDelay:ms=>RECHECKS.includes(ms)?40:ms,routes:{'/api/voice/session/':url=>url.includes('/complete')
+    ? {__status:202,status:'completed',saved:true,connectionClosed:false}:{scorecardReady:false}}});
+  await live(f);await f.h.endInterview();assert.equal(f.h.completeBodies().length,1);
+  await f.h.click('vi-save-retry');assert.equal(f.h.completeBodies().length,2);
+  await new Promise(resolve=>setTimeout(resolve,200));await f.h.settle();
+  // One first answer, the press, then the two re-asks that remained.
+  assert.equal(f.h.completeBodies().length,1+RECHECKS.length);
+  assert.equal(f.h.el('vi-save-retry').style.display,'');
 });
 
 test('a later network failure cannot relabel an acknowledged transcript as unsaved',async t=>{
@@ -286,9 +318,9 @@ test('starting a managed connection warns before tab close, even before WebRTC b
 });
 
 test('an acknowledged report remains available while call closure is separately pending',async t=>{
-  const f=fixture(t,{timerDelay:ms=>ms===2500?0:ms,routes:{'/api/voice/session/':url=>url.includes('/complete')
+  const f=fixture(t,{timerDelay:ms=>ms===2500?0:instantRechecks(ms),routes:{'/api/voice/session/':url=>url.includes('/complete')
     ? {__status:202,status:'completed',saved:true,connectionClosed:false}:scoredSessionPayload()}});
-  await live(f);await f.h.endInterview();await new Promise(resolve=>setTimeout(resolve,10));await f.h.settle();
+  await live(f);await f.h.endInterview();await rechecksDone(f.h);
   assert.ok(f.h.requests.some(r=>r.method==='GET' && r.url.includes('/api/voice/session/')));
   assert.match(f.h.el('vi-scorecard').innerHTML,/Your practice feedback/);
   assert.match(f.h.el('vi-save-status').textContent,/Connection closure still needs confirmation/);
