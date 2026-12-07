@@ -439,7 +439,11 @@ test('the allowlist is explicit: every entry has a reason and nothing else is im
   // and form still differ between develop and main; B10 back ports main's.
   assert.deepEqual([parsed.content, parsed.schema], [[], []]);
   assert.deepEqual(parsed.served.map(entry => `${entry.glob} ${entry.envs ? entry.envs.join(',') : 'all'}`),
-    ['pricing-a.html all', 'voice-connection-check.html prod', 'voice-coaching-check.html prod', 'text-model-check.html prod']);
+    ['pricing-a.html all', 'js/dashboard-trial.html all', 'voice-connection-check.html prod', 'voice-coaching-check.html prod', 'text-model-check.html prod']);
+  // The legacy alias is excused only while _redirects still sends it away.
+  const redirects = readFileSync(new URL('../../../public/_redirects', import.meta.url), 'utf8');
+  assert.match(redirects, /^\/js\/dashboard-trial\.html +\/dashboard-trial +301$/m);
+  assert.match(redirects, /^\/js\/dashboard-trial +\/dashboard-trial +301$/m);
   const compared = ['app/functions/api/directory-requests.js', 'app/functions/_lib/directory-requests.js',
     'app/functions/api/admin/directory-notifications.js', 'app/db/migrations/030_directory_requests.sql',
     'app/db/migrations/031_directory_request_categories.sql', 'docs/directory-request-development.md',

@@ -5,6 +5,7 @@
   "schema": [],
   "served": [
     { "glob": "pricing-a.html", "reason": "app/functions/pricing-a.js answers /pricing-a with a redirect to /pricing, so this file is never served as itself." },
+    { "glob": "js/dashboard-trial.html", "reason": "app/public/_redirects sends /js/dashboard-trial and /js/dashboard-trial.html to /dashboard-trial with a 301, as production does, so this legacy alias is never served as itself. page-tracking-coverage.test.mjs pins both rules." },
     { "glob": "voice-connection-check.html", "envs": ["prod"], "reason": "app/functions/_middleware.js NON_PRODUCTION_ONLY_DEBUG_PATHS answers 404 for this page in production." },
     { "glob": "voice-coaching-check.html", "envs": ["prod"], "reason": "app/functions/_middleware.js NON_PRODUCTION_ONLY_DEBUG_PATHS answers 404 for this page in production." },
     { "glob": "text-model-check.html", "envs": ["prod"], "reason": "app/functions/_middleware.js NON_PRODUCTION_ONLY_DEBUG_PATHS answers 404 for this page in production." }

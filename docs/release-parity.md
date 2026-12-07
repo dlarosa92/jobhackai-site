@@ -140,6 +140,7 @@ The default is `app/scripts/release-parity-allowlist.json`. `--allow=FILE` repla
 The checked in entries:
 
 * `pricing-a.html`: `app/functions/pricing-a.js` redirects `/pricing-a` to `/pricing`.
+* `js/dashboard-trial.html`: `app/public/_redirects` sends `/js/dashboard-trial` and `/js/dashboard-trial.html` to `/dashboard-trial` with a 301, in every environment including production. The allowlist test fails if either rule is removed.
 * `voice-connection-check.html`, `voice-coaching-check.html` and `text-model-check.html`, production only: `app/functions/_middleware.js` answers 404 for them there.
 
 No `content` or `schema` entry is declared. The directory listing request intake is not an exception, although docs/directory-request-development.md says "Do not migrate QA or production". On 2026-12-06 its code (the API, the admin notifications endpoint, their tests and migrations 030 and 031) was identical on origin/dev0, origin/develop and origin/main. Its table and three indexes were identical in the dev, QA and production databases, and every database held rows. Its remaining differences between branches are compared like any other path.
