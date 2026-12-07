@@ -14,6 +14,7 @@ import { storeTokens, clearTokens, isAuthenticated as tokenManagerIsAuthenticate
 import { apiFetchJSON } from './api-fetch.js';
 import { holdSignupReceipt, sendHeldSignup } from './signup-receipt.js';
 import { markSignInConfirmed } from './auth-timing.js';
+import { holdSignupFollowUp } from './signup-follow-up.js';
 import { retryPendingTermsAcceptance } from './terms-acceptance.js';
 // Import Firebase Auth functions
 import {
@@ -1108,20 +1109,16 @@ class AuthManager {
       // Create user account
       const userCredential = await createUserWithEmailAndPassword(auth, email, password);
       const user = userCredential.user;
+      markSignInConfirmed('email-signup');
 
-      // Update profile with name
-      if (firstName || lastName) {
-        await runNonCriticalTask('Display name update', () => updateProfile(user, {
-          displayName: `${firstName} ${lastName}`.trim()
-        }), 6000);
-      }
-
-      // Send email verification for password-based signups
-      const verificationEmailSent = await runNonCriticalTask('Verification email send', async () => {
-        await this._sendVerificationEmail(user, 'signup');
-      }, 10000);
-      if (!verificationEmailSent) {
-        console.warn('[AUTH] Verification email did not send automatically during signup.');
+      // The account exists. Its display name and its verification email are
+      // left to the verify email page, which opens next: this page only notes
+      // them on the device and leaves. A device that cannot keep the note
+      // gets both done here, as before.
+      const followUp = { displayName: `${firstName || ''} ${lastName || ''}`.trim() };
+      let verificationEmailSent = null;
+      if (!holdSignupFollowUp(user, followUp)) {
+        verificationEmailSent = await this.completeSignupFollowUp(user, followUp);
       }
 
       // Create user record in local database
@@ -1553,6 +1550,22 @@ class AuthManager {
       console.error('Password reset error:', error);
       return { success: false, error: this.getErrorMessage(error) };
     }
+  }
+
+  // The rest of an email signup: the display name first (the verification
+  // email greets the user by it), then the verification email. Resolves to
+  // whether the email was sent. Never throws.
+  async completeSignupFollowUp(user, { displayName = '' } = {}) {
+    if (displayName) {
+      const named = await runNonCriticalTask('Display name update', () => updateProfile(user, { displayName }), 6000);
+      if (named) setStoredUserName(displayName);
+    }
+    if (user?.emailVerified === true) return true;
+    const sent = await runNonCriticalTask('Verification email send', async () => {
+      await this._sendVerificationEmail(user, 'signup');
+    }, 10000);
+    if (!sent) console.warn('[AUTH] Verification email did not send automatically during signup.');
+    return sent;
   }
 
   async _sendVerificationEmail(user, source = 'manual') {

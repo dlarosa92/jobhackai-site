@@ -20,12 +20,15 @@ const deferred = () => {
 // Run the actual page handlers together. Firebase publishes the signed-in user
 // before verification mail/profile work resolves, as it did in production.
 // Timers fire only when a test runs them, and the Terms request, the plan
-// lookup and (unless a test answers it) the checkout request never answer.
+// lookup, the analytics flush and (unless a test answers it) the checkout
+// request never answer.
+// `emailSent`: what signUp reports about the verification email. null (the
+// default) is the usual case: it left the email to the verify email page.
 // `plan`: a plan chosen before sign in; any plan but free needs a checkout.
 // `syncUser`: the auth manager already knows the session when the page
 // subscribes, so it calls back before onAuthStateChange returns.
-function harness({ fail = false, search = '', plan = null, syncUser = false } = {}) {
-  const signup = deferred(), flush = deferred(), authReady = deferred(), login = deferred(), oauth = deferred(), checkout = deferred();
+function harness({ fail = false, search = '', plan = null, syncUser = false, emailSent = null } = {}) {
+  const signup = deferred(), authReady = deferred(), login = deferred(), oauth = deferred(), checkout = deferred();
   const events = [], redirects = [], clicks = {}, marks = [], heldSignups = [], tokenRefreshes = [], pageListeners = {};
   let unsubscribed = 0;
   let timers = [], nextTimer = 1;
@@ -53,7 +56,7 @@ function harness({ fail = false, search = '', plan = null, syncUser = false } = 
     window: { location, sessionStorage: storage, FirebaseAuthManager: { isAuthReady: () => true },
       addEventListener: (type, callback) => { pageListeners[type] = callback; }, JHA: {
       trackEventSafe: (...args) => events.push(args),
-      cookieConsent: { flushAnalyticsBeforeNavigate: () => flush.promise }
+      cookieConsent: { flushAnalyticsBeforeNavigate: () => { events.push(['flush-call']); return new Promise(() => {}); } }
     } },
     location, sessionStorage: storage, localStorage: storage,
     setTimeout: callback => { timers.push({ id: nextTimer, callback }); return nextTimer++; },
@@ -73,7 +76,7 @@ function harness({ fail = false, search = '', plan = null, syncUser = false } = 
         authListener(user);
         await signup.promise;
         if (fail) throw new Error('signup failed');
-        return { success: true, user, verificationEmailSent: true };
+        return { success: true, user, verificationEmailSent: emailSent };
       },
       // Firebase also notifies listeners before a sign in call resolves.
       signIn: async () => {
@@ -93,6 +96,7 @@ function harness({ fail = false, search = '', plan = null, syncUser = false } = 
     // js/auth-timing.js and js/signup-receipt.js: browser storage only.
     markNavigation: url => marks.push(['navigate', url]),
     markSessionFound: path => marks.push(['found', path]),
+    holdSignupReceipt: (heldUser, isNew, method, details) => { events.push(['signup-receipt', heldUser?.uid, isNew, method, details?.plan]); return true; },
     sendHeldSignup: (heldUser, options) => { heldSignups.push([heldUser?.uid, options?.fromThisPage === true]); return false; },
     // The Terms request never answers: no navigation may wait for it.
     // Each flow's hold has its own nonce; a flow releases and records only its own.
@@ -117,7 +121,7 @@ function harness({ fail = false, search = '', plan = null, syncUser = false } = 
     section('  loginForm?.addEventListener', '  // ===== EMAIL/PASSWORD SIGNUP') +
     section('  signupForm?.addEventListener', '  // ===== FORGOT PASSWORD') +
     '\nthis.backgroundCheck = checkAuth;', ctx);
-  return { signup, flush, authReady, login, oauth, checkout, events, redirects, fields, marks, heldSignups, tokenRefreshes,
+  return { signup, authReady, login, oauth, checkout, events, redirects, fields, marks, heldSignups, tokenRefreshes,
     get pendingTimers() { return timers.length; },
     get unsubscribed() { return unsubscribed; },
     // The browser restored this page from its back/forward cache.
@@ -142,7 +146,7 @@ function harness({ fail = false, search = '', plan = null, syncUser = false } = 
 
 const settle = () => new Promise(resolve => setImmediate(resolve));
 
-for (const search of ['', '?redirect=%2Flinkedin-optimizer.html']) test('signup owns navigation until account setup and analytics flush finish: ' + (search || 'default route'), async () => {
+for (const search of ['', '?redirect=%2Flinkedin-optimizer.html']) test('signup leaves as soon as the account exists, with its sign_up event held for the verify page: ' + (search || 'default route'), async () => {
   const h = harness({ search });
   const check = h.backgroundCheck(); // A restore check already waiting on Firebase.
   const attempt = h.submit();
@@ -153,17 +157,37 @@ for (const search of ['', '?redirect=%2Flinkedin-optimizer.html']) test('signup 
   assert.deepEqual(h.redirects, []);
   assert.equal(h.signups, 1);
   h.signup.resolve();
-  await new Promise(resolve => setImmediate(resolve));
-  assert.equal(h.events.filter(x => x[0] === 'sign_up').length, 1);
-  assert.deepEqual(h.redirects, []); // Even after signup, wait for consented flush.
-  h.flush.resolve();
-  await Promise.all([attempt, duplicate]);
+  await Promise.all([attempt, duplicate]); // Nothing else is answered: no flush, no Terms reply, no timer.
   assert.equal(h.redirects.length, 1);
+  assert.equal(h.pendingTimers, 0);
+  assert.deepEqual(h.events.filter(x => x[0] === 'flush-call'), []);
+  // This page is leaving, so it sends no event itself: one receipt, for this account.
+  assert.equal(h.events.filter(x => x[0] === 'sign_up').length, 0);
+  assert.deepEqual(h.events.filter(x => x[0] === 'signup-receipt'), [['signup-receipt', 'staff-fixture', true, 'email', 'free']]);
+  assert.deepEqual(h.events.filter(x => x[0] === 'identity'), [['identity', 'staff-fixture']]);
   const destination = new URL(h.redirects[0], 'https://app.jobhackai.io');
   assert.equal(destination.pathname, '/verify-email.html');
   assert.equal(destination.searchParams.get('email'), 'staff@example.test');
-  assert.equal(destination.searchParams.get('sent'), '1');
+  // The verification email is the verify page's job now: no claim that it was sent.
+  assert.equal(destination.searchParams.get('sent'), null);
   assert.equal(destination.searchParams.get('redirect'), search ? '/linkedin-optimizer.html' : null);
+});
+
+for (const [emailSent, sent] of [[true, '1'], [false, '0']]) test(`a device that could not keep the follow up note tells the verify page what signUp did itself: sent=${sent}`, async () => {
+  const h = harness({ emailSent });
+  const attempt = h.submit();
+  h.signup.resolve();
+  await attempt;
+  assert.equal(new URL(h.redirects[0], 'https://app.jobhackai.io').searchParams.get('sent'), sent);
+});
+
+test('a signup with a plan chosen reports that plan on its receipt', async () => {
+  const h = harness({ plan: 'monthly' });
+  const attempt = h.submit();
+  h.signup.resolve();
+  await attempt;
+  assert.deepEqual(h.events.filter(x => x[0] === 'signup-receipt'), [['signup-receipt', 'staff-fixture', true, 'email', 'monthly']]);
+  assert.equal(new URL(h.redirects[0], 'https://app.jobhackai.io').pathname, '/verify-email.html');
 });
 
 test('failed signup unlocks retry, produces no signup conversion and releases its held Terms acceptance', async () => {
@@ -174,7 +198,7 @@ test('failed signup unlocks retry, produces no signup conversion and releases it
   h.runTimers();
   await settle();
   assert.deepEqual(h.redirects, []);
-  assert.equal(h.events.filter(x => x[0] === 'sign_up').length, 0);
+  assert.equal(h.events.filter(x => x[0] === 'sign_up' || x[0] === 'signup-receipt').length, 0);
   assert.deepEqual(h.events.filter(x => x[0].startsWith('terms')), [['terms-hold', 'password'], ['terms-release', 'flow-password']]);
   assert.equal(h.fields.signupContinueBtn.disabled, false);
   await h.submit();
@@ -202,7 +226,6 @@ test('signup stores the Terms acceptance before the account is created and navig
   const attempt = h.submit();
   assert.deepEqual(h.events.slice(0, 2), [['terms-hold', 'password'], ['signup-call']], 'on the device before any network call');
   h.signup.resolve();
-  h.flush.resolve();
   await attempt;
   assert.deepEqual(h.events.filter(x => x[0] === 'terms'), [['terms', 'staff-fixture', 'flow-password']]);
   assert.equal(h.redirects.length, 1);
@@ -271,7 +294,6 @@ test('a signup started as Firebase reports the restored user keeps navigation', 
   assert.equal(await check, false);
   assert.deepEqual(h.redirects, []);
   h.signup.resolve();
-  h.flush.resolve();
   await attempt;
   assert.equal(h.redirects.length, 1);
   assert.equal(new URL(h.redirects[0], 'https://app.jobhackai.io').pathname, '/verify-email.html');
@@ -298,7 +320,6 @@ test('a signup started before Firebase is ready keeps its own navigation', async
   h.authReady.resolve(h.user);
   await settle();
   h.signup.resolve();
-  h.flush.resolve();
   await attempt;
   assert.equal(await check, false);
   assert.equal(h.redirects.length, 1);
@@ -351,7 +372,6 @@ test('an already signed in visit navigates first: a signup submitted afterwards 
   assert.deepEqual(h.redirects, ['/dashboard.html']);
   const attempt = h.submit();
   h.signup.resolve();
-  h.flush.resolve();
   await attempt;
   assert.deepEqual(h.redirects, ['/dashboard.html']);
 });
