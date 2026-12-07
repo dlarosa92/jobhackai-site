@@ -89,6 +89,8 @@ node app/scripts/stale-api-claim-release.mjs --env=qa --apply --batch=qa-YYYYMMD
 
 Every run of this tool, a preview included, needs the owner's go ahead under rule 5 of AGENTS.md and CLAUDE.md: dev, then QA, then production, each with the owner's approval. Previews and dev and QA applies take no `--production-approval` argument; only a production apply also records the owner's approval on its receipts. See [Production](#production) below.
 
+A read that fails is tried once more after 10 seconds, because D1 has failed a read right after an apply statement and then answered it normally; a second failure stops the run with `reconciliation_database_request_failed`. An apply statement is never retried: if it fails, the run stops at once, and the receipts check shows what it wrote.
+
 Use a new `--batch` for every run, so that a batch's receipts belong to one run. Before any read, the tool refuses an apply whose `--batch` or `--operator` is not a reference of letters, digits and `:/._-` that starts with a letter or digit (`stale_release_reference_invalid`). To review an apply:
 
 - Every receipt in the batch points to a claim that is now `finished`, with the same owner, receipted at least 24 hours after the claim was created, unless a completed deletion has removed the claim since: the query below returns `0` for `not_finished`, `under_24_hours`, `owner_mismatch` and `removed_without_deletion`.
