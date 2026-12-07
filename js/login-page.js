@@ -9,7 +9,7 @@ console.log('🔧 login-page.js VERSION: fix-auth-cache-loop-v1 - ' + new Date()
 import authManager, { waitForAuthReady, AUTH_PENDING } from './firebase-auth.js';
 import { identifyUser } from './analytics.js';
 import { createAuthToolReturn } from './auth-tool-return.js';
-import { holdTermsAcceptance, releaseHeldTermsAcceptance, recordTermsAcceptance } from './terms-acceptance.js';
+import { holdTermsAcceptance, releaseHeldTermsAcceptance, clearHeldTermsAcceptance, recordTermsAcceptance } from './terms-acceptance.js';
 
 const toolReturn = createAuthToolReturn(window.location);
 function authenticatedDestination() {
@@ -512,9 +512,10 @@ document.addEventListener('DOMContentLoaded', async function() {
     const originalText = this.textContent;
     this.textContent = 'Signing in...';
     this.disabled = true;
-    // Continuing past the notice accepts the Terms. Hold that acceptance until
-    // the account is known: a redirect sign in completes on a later page load.
-    holdTermsAcceptance('google.com');
+    // Continuing past the notice accepts the Terms. Hold that acceptance in
+    // this tab until the account is known: a redirect sign in completes on a
+    // later page load in this tab.
+    const termsHold = holdTermsAcceptance('google.com');
     
     // Fallback redirect timeout - ensures user always gets redirected even if something fails
     let redirected = false;
@@ -536,7 +537,7 @@ document.addEventListener('DOMContentLoaded', async function() {
 
         // Continuing past the notice accepted the Terms: bind the held
         // acceptance to this account and send it. Navigation never waits.
-        recordTermsAcceptance(result.user || authManager.getCurrentUser());
+        recordTermsAcceptance(result.user || authManager.getCurrentUser(), termsHold);
 
         // Route based on selected plan (only if freshly selected from pricing page)
         let storedPlan = null;
@@ -591,7 +592,7 @@ document.addEventListener('DOMContentLoaded', async function() {
         }
       } else if (result.error) {
         clearTimeout(fallbackRedirectTimeout);
-        releaseHeldTermsAcceptance();
+        releaseHeldTermsAcceptance(termsHold);
         // Show error (but not if user just closed popup)
         showError(loginError, result.error);
         this.textContent = originalText;
@@ -599,13 +600,13 @@ document.addEventListener('DOMContentLoaded', async function() {
       } else {
         clearTimeout(fallbackRedirectTimeout);
         // Silent failure (user closed popup), unless a redirect sign in started
-        if (!googleRedirectStarted()) releaseHeldTermsAcceptance();
+        if (!googleRedirectStarted()) releaseHeldTermsAcceptance(termsHold);
         this.textContent = originalText;
         this.disabled = false;
       }
     } catch (error) {
       clearTimeout(fallbackRedirectTimeout);
-      releaseHeldTermsAcceptance();
+      releaseHeldTermsAcceptance(termsHold);
       console.error('Google sign-in error:', error);
       showError(loginError, 'An unexpected error occurred. Please try again.');
       this.textContent = originalText;
@@ -622,9 +623,10 @@ document.addEventListener('DOMContentLoaded', async function() {
     const originalText = this.textContent;
     this.textContent = 'Signing in...';
     this.disabled = true;
-    // Continuing past the notice accepts the Terms. Hold that acceptance until
-    // the account is known: a same window sign in completes on a later page load.
-    holdTermsAcceptance('oidc.linkedin.com');
+    // Continuing past the notice accepts the Terms. Hold that acceptance in
+    // this tab until the account is known: a same window sign in completes on
+    // a later page load in this tab.
+    const termsHold = holdTermsAcceptance('oidc.linkedin.com');
     
     // Fallback redirect timeout - ensures user always gets redirected even if something fails
     let redirected = false;
@@ -647,7 +649,7 @@ document.addEventListener('DOMContentLoaded', async function() {
 
         // Continuing past the notice accepted the Terms: bind the held
         // acceptance to this account and send it. Navigation never waits.
-        recordTermsAcceptance(authManager.getCurrentUser() || result.user);
+        recordTermsAcceptance(authManager.getCurrentUser() || result.user, termsHold);
 
         // Route based on selected plan (only if freshly selected from pricing page)
         let storedPlan = null;
@@ -704,21 +706,21 @@ document.addEventListener('DOMContentLoaded', async function() {
         clearTimeout(fallbackRedirectTimeout);
         // A same window sign in keeps the held acceptance for the page load
         // that completes it.
-        if (!result.redirecting) releaseHeldTermsAcceptance();
+        if (!result.redirecting) releaseHeldTermsAcceptance(termsHold);
         // Show error (but not if user just closed popup)
         showError(loginError, result.error);
         this.textContent = originalText;
         this.disabled = false;
       } else {
         clearTimeout(fallbackRedirectTimeout);
-        releaseHeldTermsAcceptance();
+        releaseHeldTermsAcceptance(termsHold);
         // Silent failure (user closed popup)
         this.textContent = originalText;
         this.disabled = false;
       }
     } catch (error) {
       clearTimeout(fallbackRedirectTimeout);
-      releaseHeldTermsAcceptance();
+      releaseHeldTermsAcceptance(termsHold);
       console.error('LinkedIn sign-in error:', error);
       showError(loginError, 'An unexpected error occurred. Please try again.');
       this.textContent = originalText;
@@ -750,6 +752,9 @@ document.addEventListener('DOMContentLoaded', async function() {
     // Show loading state
     const originalText = submitBtn.textContent;
     startAuthFlow();
+    // An email login accepts nothing: drop any acceptance an earlier sign in
+    // attempt in this tab still holds, so it can never bind to this account.
+    clearHeldTermsAcceptance();
     submitBtn.textContent = 'Signing in...';
     submitBtn.disabled = true;
     
@@ -845,9 +850,9 @@ document.addEventListener('DOMContentLoaded', async function() {
     startAuthFlow();
     submitBtn.textContent = 'Creating account...';
     submitBtn.disabled = true;
-    // The checkbox accepted the Terms. Keep that on this device before the
+    // The checkbox accepted the Terms. Hold that in this tab before the
     // account is created, so it survives whatever happens to this page.
-    holdTermsAcceptance('password');
+    const termsHold = holdTermsAcceptance('password');
     
     try {
       const result = await authManager.signUp(email, password, firstName, lastName);
@@ -856,7 +861,7 @@ document.addEventListener('DOMContentLoaded', async function() {
         const newUser = result.user || authManager.getCurrentUser();
         // Bind the acceptance to the new account and send it. Navigation never
         // waits; the next signed in page retries one that is not confirmed.
-        recordTermsAcceptance(newUser);
+        recordTermsAcceptance(newUser, termsHold);
 
         // Fire GA4 sign_up event + tie GA session to Firebase UID. This is
         // the single most important conversion event for the funnel; gating
@@ -908,14 +913,14 @@ document.addEventListener('DOMContentLoaded', async function() {
         window.location.href = toolReturn.carryTo(verifyUrl.href);
         return;
       } else {
-        releaseHeldTermsAcceptance();
+        releaseHeldTermsAcceptance(termsHold);
         // Show error
         showError(signupError, result.error);
         submitBtn.textContent = originalText;
         submitBtn.disabled = false;
       }
     } catch (error) {
-      releaseHeldTermsAcceptance();
+      releaseHeldTermsAcceptance(termsHold);
       console.error('Signup error:', error);
       showError(signupError, 'An unexpected error occurred. Please try again.');
       submitBtn.textContent = originalText;

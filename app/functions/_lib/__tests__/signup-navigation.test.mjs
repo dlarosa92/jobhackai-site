@@ -65,6 +65,7 @@ function harness({ fail = false, search = '' } = {}) {
       },
       // Firebase also notifies listeners before a sign in call resolves.
       signIn: async () => {
+        events.push(['login-call']);
         authListener(user);
         await login.promise;
         return { success: true, user };
@@ -77,12 +78,14 @@ function harness({ fail = false, search = '' } = {}) {
     googleSignInBtn: providerButton('Google'), linkedinSignInBtn: providerButton('LinkedIn'),
     selectedPlan: null, signupError: {}, loginError: {},
     // The Terms request never answers: no navigation may wait for it.
-    holdTermsAcceptance: provider => events.push(['terms-hold', provider]),
-    releaseHeldTermsAcceptance: () => events.push(['terms-release']),
+    // Each flow's hold has its own nonce; a flow releases and records only its own.
+    holdTermsAcceptance: provider => { events.push(['terms-hold', provider]); return 'flow-' + provider; },
+    releaseHeldTermsAcceptance: nonce => events.push(['terms-release', nonce]),
+    clearHeldTermsAcceptance: () => events.push(['terms-clear']),
     hideError() {}, showError: (_target, message) => events.push(['error', message]),
     isValidEmail: () => true, isStrongPassword: () => true,
     planRequiresPayment: () => false,
-    recordTermsAcceptance: recordUser => { events.push(['terms', recordUser?.uid]); return new Promise(() => {}); },
+    recordTermsAcceptance: (recordUser, nonce) => { events.push(['terms', recordUser?.uid, nonce]); return new Promise(() => {}); },
     // js/firebase-auth.js owns the retry now; the login page must not call it.
     retryPendingTermsAcceptance: retryUser => { events.push(['terms-retry', retryUser?.uid]); return new Promise(() => {}); },
     identifyUser: uid => events.push(['identity', uid])
@@ -150,7 +153,7 @@ test('failed signup unlocks retry, produces no signup conversion and releases it
   await settle();
   assert.deepEqual(h.redirects, []);
   assert.equal(h.events.filter(x => x[0] === 'sign_up').length, 0);
-  assert.deepEqual(h.events.filter(x => x[0].startsWith('terms')), [['terms-hold', 'password'], ['terms-release']]);
+  assert.deepEqual(h.events.filter(x => x[0].startsWith('terms')), [['terms-hold', 'password'], ['terms-release', 'flow-password']]);
   assert.equal(h.fields.signupContinueBtn.disabled, false);
   await h.submit();
   assert.equal(h.signups, 2);
@@ -177,7 +180,7 @@ test('signup stores the Terms acceptance before the account is created and navig
   h.signup.resolve();
   h.flush.resolve();
   await attempt;
-  assert.deepEqual(h.events.filter(x => x[0] === 'terms'), [['terms', 'staff-fixture']]);
+  assert.deepEqual(h.events.filter(x => x[0] === 'terms'), [['terms', 'staff-fixture', 'flow-password']]);
   assert.equal(h.redirects.length, 1);
   assert.equal(new URL(h.redirects[0], 'https://app.jobhackai.io').pathname, '/verify-email.html');
   assert.deepEqual(h.events.filter(x => x[0] === 'terms-retry' || x[0] === 'terms-release'), []);
@@ -192,7 +195,7 @@ for (const [provider, providerId] of [['Google', 'google.com'], ['LinkedIn', 'oi
   h.runTimers(); // Its own 500 ms wait; the Terms request is still unanswered.
   await attempt;
   assert.deepEqual(h.redirects, ['/dashboard.html']);
-  assert.deepEqual(h.events.filter(x => x[0] === 'terms'), [['terms', 'staff-fixture']]);
+  assert.deepEqual(h.events.filter(x => x[0] === 'terms'), [['terms', 'staff-fixture', 'flow-' + providerId]]);
 });
 
 test('a LinkedIn same window sign in keeps its held Terms acceptance for the page that completes it', async () => {
@@ -206,8 +209,17 @@ test('a LinkedIn same window sign in keeps its held Terms acceptance for the pag
     const closed = other.signInWith('LinkedIn');
     other.oauth.resolve(outcome);
     await closed;
-    assert.deepEqual(other.events.filter(x => x[0].startsWith('terms')), [['terms-hold', 'oidc.linkedin.com'], ['terms-release']]);
+    assert.deepEqual(other.events.filter(x => x[0].startsWith('terms')), [['terms-hold', 'oidc.linkedin.com'], ['terms-release', 'flow-oidc.linkedin.com']]);
   }
+});
+
+test('an email login drops any Terms acceptance an earlier attempt in this tab still holds, before signing in', async () => {
+  const h = harness();
+  const attempt = h.loginSubmit();
+  h.login.resolve();
+  await attempt;
+  assert.deepEqual(h.events.filter(x => x[0].startsWith('terms') || x[0] === 'login-call'), [['terms-clear'], ['login-call']]);
+  assert.deepEqual(h.redirects, ['/dashboard.html']);
 });
 
 test('a restored sign in redirects at once and leaves the Terms retry to js/firebase-auth.js', async () => {

@@ -164,9 +164,14 @@ async function fixture(t, { query = '?redirect=%2Flinkedin-optimizer.html', exis
     let user = null;
     const listeners = new Set();
     function signIn(provider = 'password', emailVerified = verified) {
+      // The ID token says how and when this session signed in.
+      const signInProvider = { google: 'google.com', linkedin: 'oidc.linkedin.com' }[provider] || provider;
+      const authTime = Math.floor(Date.now() / 1000);
       user = { uid: 'synthetic-auth-user', email: 'synthetic@example.test', emailVerified, provider,
         providerData: [{ providerId: provider === 'google' ? 'google.com' : provider }],
-        getIdToken: async () => 'synthetic-auth-token', reload: async () => { user.emailVerified = true; } };
+        getIdToken: async () => 'synthetic-auth-token',
+        getIdTokenResult: async () => ({ claims: { auth_time: authTime, firebase: { sign_in_provider: signInProvider } } }),
+        reload: async () => { user.emailVerified = true; } };
       sessionStorage.setItem('__fixture_auth', JSON.stringify({ provider, emailVerified }));
       for (const listener of listeners) listener(user);
       return { success: true, user, verificationEmailSent: true };
@@ -360,7 +365,8 @@ test('a restored unverified user verifies before the explicit paid checkout', as
 
 const HELD_TERMS_KEY = 'jobhackai:terms-acceptance-held';
 const BOUND_TERMS_KEY = 'jobhackai:terms-acceptance-bound';
-const storedTerms = page => page.evaluate(keys => keys.map(key => JSON.parse(localStorage.getItem(key))), [HELD_TERMS_KEY, BOUND_TERMS_KEY]);
+// Held acceptances stay in the tab (sessionStorage); bound ones are shared (localStorage).
+const storedTerms = page => page.evaluate(([held, bound]) => [JSON.parse(sessionStorage.getItem(held)), JSON.parse(localStorage.getItem(bound))], [HELD_TERMS_KEY, BOUND_TERMS_KEY]);
 
 test('an unconfirmed signup terms acceptance is retried on the verification page', async t => {
   const { page, requests, errors } = await fixture(t, { query: '?mode=signup&redirect=%2Flinkedin-optimizer.html', termsStatuses: [503] });
@@ -370,7 +376,7 @@ test('an unconfirmed signup terms acceptance is retried on the verification page
   await page.locator('#acceptTerms').check();
   await page.locator('#signupContinueBtn').click();
   await page.waitForURL('**/verify-email.html?*');
-  await page.waitForFunction(keys => keys.every(key => !localStorage.getItem(key)), [HELD_TERMS_KEY, BOUND_TERMS_KEY]);
+  await page.waitForFunction(([held, bound]) => !sessionStorage.getItem(held) && !localStorage.getItem(bound), [HELD_TERMS_KEY, BOUND_TERMS_KEY]);
   const terms = requests.filter(r => r.path === '/api/accept-terms');
   assert.equal(terms.length, 2, 'the failed confirmation is retried once, then cleared');
   assert.ok(terms.every(r => r.authorization === 'Bearer synthetic-auth-token'));
@@ -380,7 +386,7 @@ test('an unconfirmed signup terms acceptance is retried on the verification page
 test('a Google redirect sign in records the held terms acceptance when it completes', async t => {
   const { page, requests, errors } = await fixture(t, { googleOutcome: 'redirect' });
   await page.locator('#googleSignIn').click();
-  await page.waitForFunction(key => !!localStorage.getItem(key), HELD_TERMS_KEY);
+  await page.waitForFunction(key => !!sessionStorage.getItem(key), HELD_TERMS_KEY);
   const [held, bound] = await storedTerms(page);
   assert.equal(held.provider, 'google.com', 'held until the account is known');
   assert.equal(bound, null);

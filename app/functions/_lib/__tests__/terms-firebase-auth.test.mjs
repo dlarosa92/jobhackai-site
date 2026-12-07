@@ -1,7 +1,8 @@
 // js/firebase-auth.js, which every signed in page loads, sends the Terms
 // acceptance this browser still holds for the signed in account: at most one
-// request per page load, never awaited, never for another account, and also
-// on the page a LinkedIn same window sign in completes on. The real
+// request per page load, never awaited, never for another account, never with
+// another tab's hold, and also on the page a LinkedIn same window sign in
+// completes on. The real
 // firebase-auth.js and terms-acceptance.js run in a vm context; only the
 // Firebase SDK, sibling modules and browser globals are stubbed. Requests
 // never answer and timers never fire.
@@ -40,15 +41,24 @@ function sessionToken(claims) {
   return [encode({ alg: 'RS256' }), encode({ exp: Math.floor(Date.now() / 1000) + 600, ...claims }), 'signature'].join('.');
 }
 
-function sdkUser(uid, provider, token = 'token-' + uid) {
+// A Firebase SDK user whose ID token says it signed in with its provider at
+// signedInAt (now by default).
+function sdkUser(uid, provider, token = 'token-' + uid, { signedInAt = Date.now(), createdAt = Date.now() } = {}) {
   return { uid, email: uid + '@example.test', emailVerified: true, displayName: null,
-    providerData: [{ providerId: provider }], metadata: { creationTime: new Date().toUTCString() },
-    getIdToken: async () => token, reload: async () => {} };
+    providerData: [{ providerId: provider }],
+    metadata: { creationTime: new Date(createdAt).toUTCString(), lastSignInTime: new Date(signedInAt).toUTCString() },
+    getIdToken: async () => token,
+    getIdTokenResult: async () => ({ claims: { user_id: uid, auth_time: Math.floor(signedInAt / 1000), firebase: { sign_in_provider: provider } } }),
+    reload: async () => {} };
 }
+
+// A storage area to share between page loads (one tab's sessionStorage, or the
+// localStorage every tab shares), or the initial values of a new one.
+const area = value => (typeof value?.getItem === 'function' ? value : storage(value));
 
 // One page load: a fresh context runs firebase-auth.js with its real Terms module.
 function page({ local = {}, session = {}, tokenSession = false, credential = null } = {}) {
-  const localStorage = storage(local), sessionStorage = storage(session);
+  const localStorage = area(local), sessionStorage = area(session);
   const requests = [], notified = [];
   let authListener;
   const window = {
@@ -90,15 +100,17 @@ function page({ local = {}, session = {}, tokenSession = false, credential = nul
   ctx.globalThis = ctx;
   vm.createContext(ctx);
   // terms-acceptance.js keeps its own module scope, as in the browser.
-  vm.runInContext(`const { retryPendingTermsAcceptance } = (() => {\n${termsSource}\nreturn { retryPendingTermsAcceptance };\n})();`, ctx);
+  vm.runInContext(`const { retryPendingTermsAcceptance, holdTermsAcceptance } = (() => {\n${termsSource}\nreturn { retryPendingTermsAcceptance, holdTermsAcceptance };\n})();`, ctx);
   vm.runInContext(authSource + '\nthis.authManager = authManager;', ctx);
   ctx.authManager.onAuthStateChange(user => notified.push(user?.uid ?? null));
   return {
     requests, notified, localStorage, sessionStorage, authManager: ctx.authManager,
     terms: () => requests.filter(r => r.url === '/api/accept-terms'),
     signedIn: user => authListener(user),
+    // The login page in this tab holds an acceptance for its sign in flow.
+    hold: provider => vm.runInContext(`holdTermsAcceptance(${JSON.stringify(provider)})`, ctx),
     bound: () => JSON.parse(localStorage.getItem(BOUND_KEY) || 'null'),
-    held: () => JSON.parse(localStorage.getItem(HELD_KEY) || 'null')
+    held: () => JSON.parse(sessionStorage.getItem(HELD_KEY) || 'null')
   };
 }
 
@@ -151,12 +163,15 @@ test('a pending acceptance survives logout and is sent only once its own account
 
 for (const restore of ['sdk', 'plain']) {
   test(`a LinkedIn same window sign in records the held acceptance on the page it completes on (${restore} session)`, async () => {
+    // The login page in this tab held the acceptance, then left for LinkedIn.
+    const tab = storage();
+    page({ session: tab }).hold('oidc.linkedin.com');
     // The callback page stored these tokens, then navigated here.
     const token = sessionToken({ user_id: 'linkedin-user', sub: 'linkedin-user', email: 'member@example.test',
-      firebase: { sign_in_provider: 'oidc.linkedin.com' } });
+      auth_time: Math.floor(Date.now() / 1000), firebase: { sign_in_provider: 'oidc.linkedin.com' } });
+    for (const [key, value] of Object.entries({ firebase_id_token: token, linkedin_oidc_id_token: 'oidc-fixture', linkedin_pending_init: '1' })) tab.setItem(key, value);
     const p = page({
-      local: { [HELD_KEY]: JSON.stringify({ provider: 'oidc.linkedin.com', at: Date.now() - 60000 }) },
-      session: { firebase_id_token: token, linkedin_oidc_id_token: 'oidc-fixture', linkedin_pending_init: '1' },
+      session: tab,
       tokenSession: true,
       credential: restore === 'sdk' ? sdkUser('linkedin-user', 'oidc.linkedin.com', 'sdk-token') : null
     });
@@ -171,3 +186,24 @@ for (const restore of ['sdk', 'plain']) {
     assert.deepEqual(p.notified, ['linkedin-user']);
   });
 }
+
+test('a held acceptance in one tab never binds to the account another tab is signed in to', async () => {
+  // localStorage is shared; each tab has its own sessionStorage and Firebase session.
+  const shared = storage(), tab1 = storage(), tab2 = storage();
+  // Tab 1, login page: account A continues past the Google notice; a redirect starts.
+  page({ local: shared, session: tab1 }).hold('google.com');
+  // Tab 2: account B, created a year ago and signed in yesterday, opens a page.
+  const other = page({ local: shared, session: tab2 });
+  const b = sdkUser('account-b', 'google.com', 'token-account-b', { createdAt: Date.now() - 365 * 864e5, signedInAt: Date.now() - 864e5 });
+  await other.signedIn(b);
+  await settle();
+  assert.equal(other.terms().length, 0, 'B never accepted in this flow');
+  assert.equal(other.bound(), null);
+  // Tab 1: A's redirect completes on the login page.
+  const completed = page({ local: shared, session: tab1 });
+  await completed.signedIn(sdkUser('account-a', 'google.com'));
+  await settle();
+  assert.equal(completed.terms().length, 1);
+  assert.equal(completed.terms()[0].init.headers.Authorization, 'Bearer token-account-a');
+  assert.equal(completed.held(), null);
+});
