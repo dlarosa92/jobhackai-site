@@ -30,9 +30,12 @@ function directAddress(target) {
   try {
     const here = new URL(window.location.href);
     const url = new URL(target, here);
-    if (url.origin !== here.origin || /^(localhost|127\.0\.0\.1)$|\.local$/.test(here.hostname)) return target;
+    if (url.origin !== here.origin || /^(localhost|\[[0-9a-f:.]+\]|\d+\.\d+\.\d+\.\d+)$|\.(local|localhost)$/.test(here.hostname)) return target;
     if (!url.pathname.endsWith('.html') || /(^|\/)index\.html$/.test(url.pathname)) return target;
-    return url.pathname.slice(0, -'.html'.length) + url.search + url.hash;
+    const path = url.pathname.slice(0, -'.html'.length);
+    // A path that begins with two slashes would name another host.
+    if (path.startsWith('//')) return target;
+    return path + url.search + url.hash;
   } catch (_) {
     return target;
   }

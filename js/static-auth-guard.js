@@ -8,7 +8,7 @@
 
     // The host answers "/login.html" with a redirect to "/login": ask for
     // that directly. A local static server only knows the file name.
-    var LOGIN_ADDRESS = /^(localhost|127\.0\.0\.1)$|\.local$/.test(location.hostname || '') ? '/login.html' : '/login';
+    var LOGIN_ADDRESS = /^(localhost|\[[0-9a-f:.]+\]|\d+\.\d+\.\d+\.\d+)$|\.(local|localhost)$/.test(location.hostname || '') ? '/login.html' : '/login';
 
     // Respect forced logout cooldown (60s)
     var ts = parseInt(localStorage.getItem('force-logged-out') || '0', 10);

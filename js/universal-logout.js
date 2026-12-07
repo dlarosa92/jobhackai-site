@@ -4,7 +4,7 @@
   // (production, QA, dev) each have one, so the address stays on this host.
   // The host answers "/login.html" with a redirect to "/login": ask for that
   // directly. A local static server only knows the file name.
-  var LOGIN_ADDRESS = /^(localhost|127\.0\.0\.1)$|\.local$/.test(location.hostname || '') ? '/login.html' : '/login';
+  var LOGIN_ADDRESS = /^(localhost|\[[0-9a-f:.]+\]|\d+\.\d+\.\d+\.\d+)$|\.(local|localhost)$/.test(location.hostname || '') ? '/login.html' : '/login';
   function goToLogin(){
     try { location.replace(LOGIN_ADDRESS); } catch (_) {}
   }

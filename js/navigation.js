@@ -1360,7 +1360,7 @@ async function logout(e) {
     // finishes it instead of restoring the session.
     // The host answers "/login.html" with a redirect to "/login": ask for
     // that directly. A local static server only knows the file name.
-    const loginAddress = /^(localhost|127\.0\.0\.1)$|\.local$/.test(location.hostname || '') ? '/login.html' : '/login';
+    const loginAddress = /^(localhost|\[[0-9a-f:.]+\]|\d+\.\d+\.\d+\.\d+)$|\.(local|localhost)$/.test(location.hostname || '') ? '/login.html' : '/login';
     console.log('[LOGOUT] Redirecting to ' + loginAddress);
     location.replace(loginAddress);
   } finally {
