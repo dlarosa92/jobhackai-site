@@ -164,9 +164,14 @@ async function fixture(t, { query = '?redirect=%2Flinkedin-optimizer.html', exis
     let user = null;
     const listeners = new Set();
     function signIn(provider = 'password', emailVerified = verified) {
+      // The ID token says how and when this session signed in.
+      const signInProvider = { google: 'google.com', linkedin: 'oidc.linkedin.com' }[provider] || provider;
+      const authTime = Math.floor(Date.now() / 1000);
       user = { uid: 'synthetic-auth-user', email: 'synthetic@example.test', emailVerified, provider,
         providerData: [{ providerId: provider === 'google' ? 'google.com' : provider }],
-        getIdToken: async () => 'synthetic-auth-token', reload: async () => { user.emailVerified = true; } };
+        getIdToken: async () => 'synthetic-auth-token',
+        getIdTokenResult: async () => ({ claims: { auth_time: authTime, firebase: { sign_in_provider: signInProvider } } }),
+        reload: async () => { user.emailVerified = true; } };
       sessionStorage.setItem('__fixture_auth', JSON.stringify({ provider, emailVerified }));
       for (const listener of listeners) listener(user);
       return { success: true, user, verificationEmailSent: true };
@@ -234,7 +239,12 @@ async function fixture(t, { query = '?redirect=%2Flinkedin-optimizer.html', exis
     }
     if (url.pathname === '/js/firebase-auth.js') {
       const sender = captureEmail ? verificationSenderFixture() : '';
-      return route.fulfill({ contentType: 'application/javascript', body: sender + 'export default window.__authFixture; export const waitForAuthReady=window.__authFixture.waitForAuthReady; export const AUTH_PENDING={_authPending:true};' });
+      // Like js/firebase-auth.js, every signed in page sends the Terms
+      // acceptance this browser still holds for its account.
+      const terms = "import { retryPendingTermsAcceptance } from '/js/terms-acceptance.js';" +
+        'const retryTerms = user => { if (user) retryPendingTermsAcceptance(user); };' +
+        'retryTerms(window.__authFixture.getCurrentUser()); window.__authFixture.onAuthStateChange(retryTerms);';
+      return route.fulfill({ contentType: 'application/javascript', body: terms + sender + 'export default window.__authFixture; export const waitForAuthReady=window.__authFixture.waitForAuthReady; export const AUTH_PENDING={_authPending:true};' });
     }
     if (url.pathname === '/js/firebase-config.js') return route.fulfill({contentType:'application/javascript',body:'export const firebaseConfig={};'});
     if (url.pathname === '/js/analytics.js') return route.fulfill({ contentType: 'application/javascript', body: 'export function identifyUser(){}' });
@@ -353,8 +363,10 @@ test('a restored unverified user verifies before the explicit paid checkout', as
   assert.deepEqual(errors, []);
 });
 
-const PENDING_TERMS_KEY = 'jobhackai:terms-acceptance-pending';
-const pendingTerms = page => page.evaluate(key => localStorage.getItem(key), PENDING_TERMS_KEY);
+const HELD_TERMS_KEY = 'jobhackai:terms-acceptance-held';
+const BOUND_TERMS_KEY = 'jobhackai:terms-acceptance-bound';
+// Held acceptances stay in the tab (sessionStorage); bound ones are shared (localStorage).
+const storedTerms = page => page.evaluate(([held, bound]) => [JSON.parse(sessionStorage.getItem(held)), JSON.parse(localStorage.getItem(bound))], [HELD_TERMS_KEY, BOUND_TERMS_KEY]);
 
 test('an unconfirmed signup terms acceptance is retried on the verification page', async t => {
   const { page, requests, errors } = await fixture(t, { query: '?mode=signup&redirect=%2Flinkedin-optimizer.html', termsStatuses: [503] });
@@ -364,7 +376,7 @@ test('an unconfirmed signup terms acceptance is retried on the verification page
   await page.locator('#acceptTerms').check();
   await page.locator('#signupContinueBtn').click();
   await page.waitForURL('**/verify-email.html?*');
-  await page.waitForFunction(key => !localStorage.getItem(key), PENDING_TERMS_KEY);
+  await page.waitForFunction(([held, bound]) => !sessionStorage.getItem(held) && !localStorage.getItem(bound), [HELD_TERMS_KEY, BOUND_TERMS_KEY]);
   const terms = requests.filter(r => r.path === '/api/accept-terms');
   assert.equal(terms.length, 2, 'the failed confirmation is retried once, then cleared');
   assert.ok(terms.every(r => r.authorization === 'Bearer synthetic-auth-token'));
@@ -374,15 +386,21 @@ test('an unconfirmed signup terms acceptance is retried on the verification page
 test('a Google redirect sign in records the held terms acceptance when it completes', async t => {
   const { page, requests, errors } = await fixture(t, { googleOutcome: 'redirect' });
   await page.locator('#googleSignIn').click();
-  await page.waitForFunction(key => !!localStorage.getItem(key), PENDING_TERMS_KEY);
-  assert.equal(JSON.parse(await pendingTerms(page)).uid, null, 'held until the account is known');
+  await page.waitForFunction(key => !!sessionStorage.getItem(key), HELD_TERMS_KEY);
+  const [held, bound] = await storedTerms(page);
+  assert.equal(held.provider, 'google.com', 'held until the account is known');
+  assert.equal(bound, null);
   assert.equal(requests.length, 0);
   // The provider returns to the login page with the session established.
   await page.evaluate(() => sessionStorage.setItem('__fixture_auth', JSON.stringify({ provider: 'google', emailVerified: true })));
   await page.reload();
   await page.waitForURL(origin + target);
   assert.deepEqual(requests.map(r => [r.path, r.authorization]), [['/api/accept-terms', 'Bearer synthetic-auth-token']]);
-  assert.equal(await pendingTerms(page), null);
+  // Navigation did not wait for the reply: the acceptance is bound to the
+  // account until a signed in page sees it confirmed.
+  const [heldAfter, boundAfter] = await storedTerms(page);
+  assert.equal(heldAfter, null);
+  assert.ok(boundAfter === null || Object.keys(boundAfter).join() === 'synthetic-auth-user');
   assert.deepEqual(errors, []);
 });
 
@@ -390,7 +408,7 @@ test('a closed Google popup leaves no terms acceptance behind', async t => {
   const { page, requests, errors } = await fixture(t, { googleOutcome: 'closed' });
   await page.locator('#googleSignIn').click();
   await page.waitForFunction(() => !document.getElementById('googleSignIn').disabled);
-  assert.equal(await pendingTerms(page), null);
+  assert.deepEqual(await storedTerms(page), [null, null]);
   assert.deepEqual(requests, []);
   assert.deepEqual(errors, []);
 });

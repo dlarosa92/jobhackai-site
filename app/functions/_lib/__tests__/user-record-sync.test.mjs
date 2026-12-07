@@ -227,10 +227,18 @@ function termsRequest(body = { termsVersion: '1.0', privacyVersion: '2025-12-16'
   });
 }
 
+// /api/accept-terms only updates the record; the middleware creates it first
+// (app/functions/_lib/__tests__/accept-terms.test.mjs covers the handler alone).
+async function acceptThroughMiddleware(env) {
+  const [onRequest, accept] = await Promise.all([middleware(), loadEndpoint('../../api/accept-terms.js')]);
+  const request = termsRequest();
+  return onRequest({ env, data: {}, waitUntil() {}, request, next: () => accept({ request, env }) });
+}
+
 test('terms acceptance stores the Firebase email and keeps the first acceptance time', async t => {
-  const f = setup(t); const accept = await loadEndpoint('../../api/accept-terms.js');
+  const f = setup(t);
   globalThis.__recordSyncTokens = { valid: { uid: 'email-uid', payload: { email: 'registrant@example.test', email_verified: false } } };
-  const first = await accept({ request: termsRequest(), env: f.env });
+  const first = await acceptThroughMiddleware(f.env);
   assert.equal(first.status, 200);
   const { ok, acceptedAt } = await first.json();
   assert.equal(ok, true);
@@ -239,7 +247,7 @@ test('terms acceptance stores the Firebase email and keeps the first acceptance 
   assert.equal(row.terms_accepted_at, acceptedAt);
   assert.equal(row.terms_version, '1.0');
   assert.equal(row.privacy_version, '2025-12-16');
-  const repeated = await accept({ request: termsRequest(), env: f.env });
+  const repeated = await acceptThroughMiddleware(f.env);
   assert.equal((await repeated.json()).acceptedAt, acceptedAt, 'a repeated confirmation never rewrites consent history');
 });
 
@@ -250,12 +258,13 @@ test('terms acceptance reports failure when nothing could be stored', async t =>
   assert.equal(noDatabase.status, 503);
   assert.equal((await noDatabase.json()).ok, false);
 
-  // QA and dev lack migration 019: the row is still created, but the terms
-  // acceptance is not stored, so the client must keep it pending.
+  // A database without migration 019 (every environment has it now): the
+  // middleware still creates the row, but the terms acceptance is not stored,
+  // so the client must keep it pending.
   const db = sqliteD1(); t.after(() => db.close());
   db.exec(dbFile('schema.sql'));
   db.exec(dbFile('migrations/028_account_deletion_recovery.sql'));
-  const noTermsColumns = await accept({ request: termsRequest(), env: { JOBHACKAI_DB: db, FIREBASE_PROJECT_ID: 'fixture' } });
+  const noTermsColumns = await acceptThroughMiddleware({ JOBHACKAI_DB: db, FIREBASE_PROJECT_ID: 'fixture' });
   assert.equal(noTermsColumns.status, 503);
   assert.equal((await noTermsColumns.json()).ok, false);
   assert.equal(await db.prepare("SELECT email FROM users WHERE auth_id = 'email-uid'").first('email'), 'registrant@example.test');

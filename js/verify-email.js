@@ -1,6 +1,5 @@
 import authManager from './firebase-auth.js';
 import { createAuthToolReturn } from './auth-tool-return.js';
-import { retryPendingTermsAcceptance } from './terms-acceptance.js';
 const toolReturn = createAuthToolReturn(window.location);
 
 document.addEventListener('DOMContentLoaded', async () => {
@@ -12,13 +11,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     return;
   }
 
-  // Record a signup terms acceptance the login page could not confirm before
-  // navigating. No request when none is pending; keepalive outlives routing.
-  const pendingTerms = retryPendingTermsAcceptance(user);
-
   // Social (non-password) users skip verification
   if (!authManager.isEmailPasswordUser(user)) {
-    await pendingTerms;
     await routeAfterVerification();
     return;
   }
