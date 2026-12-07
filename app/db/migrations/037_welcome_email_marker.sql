@@ -36,6 +36,14 @@
 -- and does not replace it. Production has its own Firebase project and is
 -- independent.
 --
+-- A deployment that still has the old checkout welcome sender (develop and
+-- main until they carry this release) counts as switch on for that rule,
+-- whatever its WELCOME_EMAIL_ENABLED says: it welcomes at checkout without
+-- reading this marker. So turn the switch on in dev only once QA is live on
+-- this release with the switch unset (and run step 2 in dev after that), or,
+-- while QA still has the old sender, test dev only with accounts that are
+-- never used on QA.
+--
 -- Applying it, each step with the owner's approval: apply to dev, then QA,
 -- before the code that reads these is deployed there; apply to production
 -- right before the release merge into main. Run the statements one at a time,
@@ -60,6 +68,14 @@
 --   3. Only then, once the environment has been checked, set
 --      WELCOME_EMAIL_ENABLED to true and redeploy: Pages variables apply at
 --      the next deployment.
+--
+-- Rollback rule: never roll an environment back past this release while
+-- WELCOME_EMAIL_ENABLED is true there. An older deployment still has the
+-- checkout welcome sender, which neither reads nor sets this marker, so an
+-- account it welcomes stays NULL here and the next deployment with the switch
+-- on welcomes it a second time. If it happened, roll forward only to a
+-- deployment with the switch unset, rerun step 2 once that deployment is live,
+-- and only then turn the switch on (step 3).
 --
 -- Verify:
 --   npx wrangler d1 execute <db> --remote --command="SELECT COUNT(*) FROM users WHERE welcome_email_sent_at IS NULL;"

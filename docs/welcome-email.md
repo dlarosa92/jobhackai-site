@@ -4,7 +4,7 @@ One welcome email per account in each environment's database, once its address i
 
 * Email and password signups: after the verification link is applied. The action page (`js/auth-action.js`) refreshes the Firebase ID token before it leaves, as `js/verify-email.js` already did, so the next API request carries the verified address.
 * Google and LinkedIn signups: at the first authenticated API request.
-* Never to an account that existed before migration 037, and at most once per account in each environment's database. Dev and QA share one Firebase project, so an account used on both could get one from each; the operator rule below prevents that.
+* Never to an account that existed before migration 037, and at most once per account in each environment's database. Dev and QA share one Firebase project, so an account used on both could get one from each; the operator rule below prevents that. A deployment that still has the old checkout welcome sender can also cause a second one, in its own environment after a rollback or in the other of dev and QA; the rollback rule and the operator rule below prevent that.
 * Never to an account being deleted, including a deletion requested while the send is being prepared.
 
 Checkout no longer sends a welcome email of its own.
@@ -61,11 +61,15 @@ Every time the switch is turned on, in each environment, with the owner's approv
 2. Once that deployment is live in that environment, run the backfill and cutoff statements of migration 037 again (the second and the fourth). Every account created until then counts as existing, including any the old checkout email already welcomed; running them before the old checkout code is gone would leave a gap in which it could still welcome a new account that then gets a second email. In dev or QA, also wait until the switch is off in the other one and that deployment is live (see below) before running them.
 3. Then set `WELCOME_EMAIL_ENABLED=true` and redeploy, a separate deployment after the release. The switch is on only once this deployment is live.
 
+Rollback rule: never roll an environment back past this release while `WELCOME_EMAIL_ENABLED` is `true` there. An older deployment still has the checkout welcome sender, which neither reads nor sets the marker, so an account it welcomes stays due, and the next deployment with the switch on welcomes it a second time from the same database. If it happened, roll forward only to a deployment with the switch unset, rerun step 2 (the backfill and the cutoff) once that deployment is live, and only then turn the switch on (step 3).
+
 ## Dev and QA share a Firebase project
 
 `js/firebase-config.js` serves the dev Firebase project (`jobhackai-90558`) on both `dev.jobhackai.io` and `qa.jobhackai.io`, so one Firebase account, with one UID, can sign in to both. Dev and QA still have separate D1 databases (`jobhackai-dev-db` and `jobhackai-qa-db`), and the `users.welcome_email_sent_at` marker and the cutoff live in them. So the guarantee is once per account in each environment's database, and an account used on both dev and QA would get one welcome email from each while the switch is on in both.
 
 Operator rule: while dev and QA share a Firebase project, `WELCOME_EMAIL_ENABLED` may be `true` in at most one of the dev and QA Pages projects at a time. Turn it off in one, and wait until that deployment is live, before turning it on in the other. Step 2 above then moves the other environment's cutoff past the creation of every account the first one could have welcomed, so those accounts count as existing there and no account gets a second welcome across dev and QA.
+
+Any deployment that still has the old checkout welcome sender (`develop` and `main` until they carry this release) counts as switch on for this rule, whatever its `WELCOME_EMAIL_ENABLED` says: it welcomes at checkout without reading the marker. So turn the switch on in dev only once QA is live on this release with the switch unset (and run step 2 in dev after that), or, while QA still has the old sender, test dev only with accounts that are never used on QA.
 
 The Idempotency-Key backs this rule up for 24 hours and does not replace it. It is built from the Firebase project and a hash of the UID, so dev and QA send the same key for the same account. Resend keeps a key for 24 hours and refuses a later request with the same key and a different payload with 409 (dev and QA payloads differ, because each links its own frontend). The sender treats that 409 as ambiguous and keeps the claim, so that environment sends nothing more for the account. After 24 hours Resend has forgotten the key, and only the rule and the rerun of step 2 prevent a second welcome.
 
