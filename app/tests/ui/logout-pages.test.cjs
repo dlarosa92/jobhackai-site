@@ -201,8 +201,48 @@ test('a logout in one tab signs the other tabs out too, and leaves a tab already
     assert.deepEqual(s.navigations.slice().sort(), [origin + '/login.html', origin + '/login.html', origin + '/login.html'], 'each tab asked for the login page once');
     assert.equal(atLogin.url(), origin + '/login.html');
     assert.equal(await atLogin.evaluate(() => window.__sameDocument), true, 'not reloaded');
+    assert.equal(await atLogin.evaluate(() => window.__logoutMessages), 1, 'the tabs that followed did not announce the logout again');
   } finally { await s.close(); }
 });
+
+test('a tab signed in to another account stays signed in when one account logs out', async () => {
+  const s = await site();
+  try {
+    const other = await s.open('/interview-questions.html', { [shard]: JSON.stringify({ uid: 'other', email: 'other@example.test' }), 'user-authenticated': 'true' });
+    await other.waitForFunction(() => window.__sdk?.reports.includes('other') && typeof window.JobHackAINavigation?.logout === 'function');
+    await other.evaluate(() => { window.__sameDocument = true; });
+    const first = await s.open('/resume-feedback-pro.html', member);
+    await signedIn(first);
+    await logout(first);
+    await arrivesAtLogin(first);
+    await quiet(other);
+    assert.equal(other.url(), origin + '/interview-questions.html');
+    assert.equal(await other.evaluate(() => window.__sameDocument), true, 'not reloaded');
+    assert.equal(await other.evaluate(() => window.__logoutMessages), 1, 'it heard the logout');
+    assert.equal(await other.evaluate(() => window.FirebaseAuthManager.getCurrentUser()?.uid), 'other');
+    assert.equal(await other.evaluate(() => window.__sdk.signOuts), 0);
+    assert.ok(await stored(other, shard), 'its session is kept');
+  } finally { await s.close(); }
+});
+
+// Pages that can hold a session without being tool pages.
+for (const address of ['/help.html', '/features.html', '/privacy.html', '/terms.html', '/cookies.html', '/dashboard-trial.html', '/about.html']) {
+  test(`a logout in another tab signs a tab on ${address} out`, async () => {
+    const s = await site();
+    try {
+      const page = await s.open(address, member);
+      await page.waitForFunction(() => window.__sdk?.reports.includes('member'));
+      const first = await s.open('/dashboard.html', member);
+      await signedIn(first);
+      await logout(first);
+      await Promise.all([arrivesAtLogin(first), arrivesAtLogin(page)]);
+      await quiet(page);
+      assert.equal(page.url(), origin + '/login.html');
+      assert.deepEqual(await page.evaluate(() => window.__sdk.reports), [null], 'signed out there');
+      assert.equal(await stored(page, shard), null);
+    } finally { await s.close(); }
+  });
+}
 
 for (const address of ['/login.html', '/pricing.html', '/index.html']) {
   test(`a signed out ${address} opened in a second tab leaves a signed in tab where it is`, async () => {

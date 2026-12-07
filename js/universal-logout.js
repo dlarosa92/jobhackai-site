@@ -7,13 +7,14 @@
     try { location.replace(LOGIN_ADDRESS); } catch (_) {}
   }
 
-  function callRobustSignOut(){
+  // `options`: `{ announce: false }` when this tab only follows another tab's logout.
+  function callRobustSignOut(options){
     try {
       if (window.JobHackAINavigation && typeof window.JobHackAINavigation.logout === 'function') {
-        return window.JobHackAINavigation.logout();
+        return window.JobHackAINavigation.logout(options);
       }
       if (typeof window.logout === 'function') {
-        return window.logout();
+        return window.logout(options);
       }
     } catch (_) {}
     // Fallback: go to the login page
@@ -52,6 +53,24 @@
     return false;
   }
 
+  // The account this tab is signed in to, when it can be told.
+  function thisTabsAccount(){
+    try {
+      var user = window.FirebaseAuthManager && typeof window.FirebaseAuthManager.getCurrentUser === 'function' && window.FirebaseAuthManager.getCurrentUser();
+      if (user && user.uid) return user.uid;
+    } catch (_) {}
+    try {
+      for (var i = 0; i < sessionStorage.length; i++) {
+        var key = sessionStorage.key(i);
+        if (key && key.indexOf('firebase:authUser:') === 0) {
+          var kept = JSON.parse(sessionStorage.getItem(key) || 'null');
+          if (kept && kept.uid) return kept.uid;
+        }
+      }
+    } catch (_) {}
+    return null;
+  }
+
   function onLoginPage(){
     return /^\/login(\.html)?\/?$/.test(location.pathname || '');
   }
@@ -61,13 +80,21 @@
   // login page drops the session even if the sign out below does not finish
   // before the tab leaves. A tab with no session of its own is left where it
   // is, and so is the login page (reloading it would interrupt a sign in).
-  function onLogoutElsewhere(){
+  // A tab signed in to another account than the one that logged out stays
+  // signed in. This tab does not announce its own sign out: the tab where the
+  // person logged out has told every tab, and a repeat could reach a session
+  // started after that logout.
+  function onLogoutElsewhere(account){
     if (thisTabIsLoggingOut() || onLoginPage() || !thisTabIsSignedIn()) return;
+    if (account) {
+      var mine = thisTabsAccount();
+      if (mine && mine !== account) return;
+    }
     try {
       sessionStorage.setItem('logout-intent', '1');
       sessionStorage.setItem('logout-intent-at', String(Date.now()));
     } catch (_) {}
-    Promise.resolve(callRobustSignOut()).catch(goToLogin);
+    Promise.resolve(callRobustSignOut({ announce: false })).catch(goToLogin);
   }
 
   // Listen for cross-tab logout
@@ -75,7 +102,7 @@
     var ch = new BroadcastChannel('auth');
     ch.onmessage = function (e) {
       if (e && (e.type === 'logout' || (e.data && e.data.type === 'logout'))) {
-        onLogoutElsewhere();
+        onLogoutElsewhere(e.data && typeof e.data.uid === 'string' ? e.data.uid : null);
       }
     };
   } catch (_) {}
