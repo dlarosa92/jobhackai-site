@@ -717,7 +717,7 @@
   
   <!-- Account Settings Functionality -->
   <script src="js/plan-cache.js"></script>
-  <script type="module" src="js/firebase-auth.js?v=20260207-2"></script>
+  <script type="module" src="js/firebase-auth.js?v=20261207-2"></script>
   <script>
     // --- BILLING PORTAL FUNCTION ---
     async function openBillingPortal() {
@@ -1113,7 +1113,7 @@
       
       if (confirm(`Send password reset email to ${user.email}?`)) {
         try {
-          const authManager = (await import('./js/firebase-auth.js?v=20260207-2')).default;
+          const authManager = (await import('./js/firebase-auth.js?v=20261207-2')).default;
           const result = await authManager.resetPassword(user.email);
           if (result.success) {
             alert(`Password reset email sent to ${user.email}. Please check your inbox.`);

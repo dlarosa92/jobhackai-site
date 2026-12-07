@@ -21,7 +21,7 @@
   <script src="js/components/usage-indicator.js"></script>
   <script src="js/plan-cache.js"></script>
   <script type="module">
-    import authManager, { AUTH_PENDING } from './js/firebase-auth.js?v=20261207-1';
+    import authManager, { AUTH_PENDING } from './js/firebase-auth.js?v=20261207-2';
     document.documentElement.classList.add('auth-pending');
     const ensurePendingIndicator = () => {
       let el = document.getElementById('auth-pending-indicator');
@@ -1292,14 +1292,19 @@
       // Only set flag if previous-plan actually exists (not defaulting to 'free')
       // This prevents direct paid signups from being incorrectly marked as former free users
       const previousPlan = getDashboardStoredValue('previous-plan');
+      // A sign in no longer waits for the plan, so until billing-status has
+      // answered on this load the stored plan can still say 'free' for a paid
+      // account. The upgrade flags below are durable: only a confirmed plan
+      // may set them.
+      const planConfirmed = !!billingStatusData;
       
       // Fix Issue 1: Capture previousPlan before it's updated, store in sessionStorage for renderDashboard
       // This ensures trial→paid carry-over message can be displayed correctly
-      if (previousPlan && previousPlan !== currentPlan) {
+      if (planConfirmed && previousPlan && previousPlan !== currentPlan) {
         sessionStorage.setItem('previous-plan-before-update', previousPlan);
       }
       
-      if (previousPlan === 'free' && (currentPlan === 'trial' || currentPlan === 'essential' || currentPlan === 'pro' || currentPlan === 'premium')) {
+      if (planConfirmed && previousPlan === 'free' && (currentPlan === 'trial' || currentPlan === 'essential' || currentPlan === 'pro' || currentPlan === 'premium')) {
         setDashboardStoredValue('was-free-user', 'true');
         // CRITICAL: Store flag indicating user had free ATS score at upgrade time
         // This ensures modal only shows if they had a score BEFORE upgrading
@@ -1312,7 +1317,7 @@
         }
       }
       // Update previous plan for next check (only if it changed)
-      if (previousPlan !== currentPlan) {
+      if (planConfirmed && previousPlan !== currentPlan) {
         setDashboardStoredValue('previous-plan', currentPlan);
       }
 
@@ -3577,7 +3582,7 @@
     }
   </script>
   <!-- Load Firebase auth for token retrieval -->
-  <script type="module" src="js/firebase-auth.js?v=20261207-1"></script>
+  <script type="module" src="js/firebase-auth.js?v=20261207-2"></script>
   <!-- Load navigation system -->
   <script src="js/navigation.js?v=20261031-directory-nav-1"></script>
   <script src="js/stripe-integration.js?v=20260930-tracking-1"></script>
@@ -3600,7 +3605,7 @@
   <script src="js/welcome-popup.js" type="module"></script>
   <script src="js/main.js" type="module"></script>
   <script type="module">
-    import authManager from './js/firebase-auth.js?v=20261207-1';
+    import authManager from './js/firebase-auth.js?v=20261207-2';
 
     (async () => {
       console.log('📋 dashboard guard v3 running');

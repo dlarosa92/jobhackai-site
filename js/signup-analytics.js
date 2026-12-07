@@ -1,3 +1,7 @@
+// Superseded by js/signup-receipt.js, which js/firebase-auth.js and
+// js/login-page.js import now. This file keeps its exports unchanged because
+// browsers cache scripts for hours: a copy of js/firebase-auth.js from before
+// that change still imports from here. Remove it one release later.
 // Count only a provider-confirmed account creation, never a returning login.
 // The shared wrapper owns consent and strips unapproved tracking entirely.
 const recordedUsers = new Set();
