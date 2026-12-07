@@ -169,7 +169,42 @@
   </url>
   <url><loc>https://jobhackai.io/blog/dumpster-rental-or-junk-removal-cincinnati-nky</loc><lastmod>2026-11-28</lastmod></url>
 
-  <!-- DIRECTORY JUNK START -->
+  <!-- Bounded JobHackAI Local pilot -->
+  <url><loc>https://jobhackai.io/directory/</loc><changefreq>weekly</changefreq></url>
+  <url><loc>https://jobhackai.io/directory/get-listed</loc><changefreq>weekly</changefreq></url>
+  <url><loc>https://jobhackai.io/blog/questions-to-ask-the-interviewer</loc></url>
+  <url><loc>https://jobhackai.io/blog/local-services</loc></url>
+  <url><loc>https://jobhackai.io/interview-prep-kit</loc><lastmod>2026-10-14</lastmod></url>
+  <url><loc>https://jobhackai.io/directory/move-out-kit</loc><lastmod>2026-10-14</lastmod></url>
+
+  <url><loc>https://jobhackai.io/directory/mobile-detailing/zg-mobile-detailing</loc><changefreq>weekly</changefreq></url>
+  <url><loc>https://jobhackai.io/directory/mobile-detailing/pearls-auto-recon</loc><changefreq>weekly</changefreq></url>
+  <url><loc>https://jobhackai.io/directory/mobile-detailing/detlings-detailing</loc><changefreq>weekly</changefreq></url>
+  <url><loc>https://jobhackai.io/directory/mobile-detailing/513-auto-clean</loc><changefreq>weekly</changefreq></url>
+  <url><loc>https://jobhackai.io/directory/mobile-detailing/og-mobile-detailing</loc><changefreq>weekly</changefreq></url>
+  <url><loc>https://jobhackai.io/directory/mobile-detailing/deets-mobile-detailing</loc><changefreq>weekly</changefreq></url>
+  <url><loc>https://jobhackai.io/directory/mobile-detailing/precision-gloss</loc><changefreq>weekly</changefreq></url>
+  <url><loc>https://jobhackai.io/directory/mobile-detailing/raad-detailing</loc><changefreq>weekly</changefreq></url>
+  <url><loc>https://jobhackai.io/directory/mobile-detailing/sammys-suds</loc><changefreq>weekly</changefreq></url>
+  <url><loc>https://jobhackai.io/directory/mobile-detailing/avalon-mobile-detailing</loc><changefreq>weekly</changefreq></url>
+  <url><loc>https://jobhackai.io/directory/mobile-detailing/detail-dr</loc><changefreq>weekly</changefreq></url>
+  <url><loc>https://jobhackai.io/directory/mobile-detailing/dds-detailing-auto-care</loc><changefreq>weekly</changefreq></url>
+  <url><loc>https://jobhackai.io/directory/mobile-detailing/true-colors-detailing</loc><changefreq>weekly</changefreq></url>
+  <url><loc>https://jobhackai.io/directory/mobile-detailing/perfect-touch-mobile-detailing</loc><changefreq>weekly</changefreq></url>
+  <url><loc>https://jobhackai.io/directory/mobile-detailing/her-majestys-detail</loc><changefreq>weekly</changefreq></url>
+  <url><loc>https://jobhackai.io/directory/mobile-detailing/ocg-auto-detailing</loc><changefreq>weekly</changefreq></url>
+  <url><loc>https://jobhackai.io/directory/mobile-detailing/cincy-car-spa</loc><changefreq>weekly</changefreq></url>
+  <url><loc>https://jobhackai.io/directory/mobile-detailing/a-good-mobile-detailing</loc><changefreq>weekly</changefreq></url>
+  <url><loc>https://jobhackai.io/directory/mobile-detailing/jackson-bros-detail</loc><changefreq>weekly</changefreq></url>
+  <url><loc>https://jobhackai.io/directory/mobile-detailing/apex-detailing</loc><changefreq>weekly</changefreq></url>
+  <url><loc>https://jobhackai.io/directory/mobile-detailing/northern-kentucky-auto-detail</loc><changefreq>weekly</changefreq></url>
+  <url><loc>https://jobhackai.io/directory/mobile-detailing/stang-detailing</loc><changefreq>weekly</changefreq></url>
+  <url><loc>https://jobhackai.io/directory/mobile-detailing/car-detailing-direct</loc><changefreq>weekly</changefreq></url>
+  <url><loc>https://jobhackai.io/directory/mobile-detailing/onyx-pristine-co</loc><changefreq>weekly</changefreq></url>
+  <url><loc>https://jobhackai.io/directory/mobile-detailing/cincy-auto-care</loc><changefreq>weekly</changefreq></url>
+  <url><loc>https://jobhackai.io/directory/mobile-detailing/diamond-cut-details</loc><changefreq>weekly</changefreq></url>
+  <url><loc>https://jobhackai.io/directory/mobile-detailing/every-detail-car-detailing</loc><changefreq>weekly</changefreq></url>
+  <!-- DIRECTORY CATEGORIES START -->
   <url><loc>https://jobhackai.io/directory/junk-removal/</loc><changefreq>weekly</changefreq></url>
   <url><loc>https://jobhackai.io/directory/junk-removal/1-800-got-junk</loc><changefreq>weekly</changefreq></url>
   <url><loc>https://jobhackai.io/directory/junk-removal/ak-site-services</loc><changefreq>weekly</changefreq></url>
@@ -194,9 +229,6 @@
   <url><loc>https://jobhackai.io/directory/junk-removal/rumpke-haul-it-away</loc><changefreq>weekly</changefreq></url>
   <url><loc>https://jobhackai.io/directory/junk-removal/swat-junk-removal</loc><changefreq>weekly</changefreq></url>
   <url><loc>https://jobhackai.io/directory/junk-removal/sen-hauling-junk-removal</loc><changefreq>weekly</changefreq></url>
-  <!-- DIRECTORY JUNK END -->
-
-  <!-- DIRECTORY EV START -->
   <url><loc>https://jobhackai.io/directory/ev-charger-installation/</loc><changefreq>weekly</changefreq></url>
   <url><loc>https://jobhackai.io/directory/ev-charger-installation/afw-electric</loc><changefreq>weekly</changefreq></url>
   <url><loc>https://jobhackai.io/directory/ev-charger-installation/anyweather-heating-and-air</loc><changefreq>weekly</changefreq></url>
@@ -220,9 +252,5 @@
   <url><loc>https://jobhackai.io/directory/ev-charger-installation/thomas-and-galbraith</loc><changefreq>weekly</changefreq></url>
   <url><loc>https://jobhackai.io/directory/ev-charger-installation/velasco-electric</loc><changefreq>weekly</changefreq></url>
   <url><loc>https://jobhackai.io/directory/ev-charger-installation/veneman-electric</loc><changefreq>weekly</changefreq></url>
-  <!-- DIRECTORY EV END -->
-  <url><loc>https://jobhackai.io/blog/questions-to-ask-the-interviewer</loc></url>
-<url><loc>https://jobhackai.io/blog/local-services</loc></url>
-  <url><loc>https://jobhackai.io/interview-prep-kit</loc><lastmod>2026-10-14</lastmod></url>
-  <url><loc>https://jobhackai.io/directory/move-out-kit</loc><lastmod>2026-10-14</lastmod></url>
+  <!-- DIRECTORY CATEGORIES END -->
 </urlset>

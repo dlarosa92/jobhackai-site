@@ -1,5 +1,4 @@
-// Junk-only stage adapter from main c09c9dafda7fa9ec1acee2082c5f4a356bf61cd8. Existing EV generation stays separate.
-import {readFileSync,writeFileSync,mkdirSync,existsSync} from 'node:fs';
+import {readFileSync,writeFileSync,mkdirSync} from 'node:fs';
 import {join} from 'node:path';
 import {providerReferralUrl} from './provider-referrals.mjs';
 
@@ -21,7 +20,22 @@ export const categoryDefinitions = {
       <p><a href="https://www.covingtonky.gov/government/departments/public-works/solid-waste-recycling/trash-guidelines">Read Covington preparation rules and voucher eligibility</a>.</p>
       <p>Elsewhere in Northern Kentucky or Greater Cincinnati, check your municipality and regular hauler. These two programs are not region-wide services. Rules checked September 23, 2026.</p></section>`
   },
-
+  'ev-charger-installation': {
+    title:'Home Level 2 EV charger installation in Greater Cincinnati',label:'Home Level 2 EV charger installation',noun:'installer',
+    headline:'Plan home charging.<br>Compare the whole installation.',
+    description:'Compare local home Level 2 EV charger installers by panel assessment, charger supply, permits, service area and written quote scope.',
+    serviceLabel:'Additional work mentioned',services:['panel-upgrade','multi-vehicle','indoor-outdoor'],
+    fields:{panel:'Panel assessment',charger:'Who supplies the charger?',permits:'Permits and inspections',area:'Service area',quote:'How to get a quote',scope:'Published installation scope',license:'License verification'},
+    questions:['Ask for the legal business name, applicable license numbers and current registration for your address. Independently check the issuing authority; a provider website claim is not verification.',
+      'Have the installer assess service capacity, panel condition, cable route and your charging needs before recommending equipment or a panel upgrade. A spare breaker space alone does not establish capacity.',
+      'Request a written quote separating charger hardware, circuit and wiring work, mounting, panel work, permit and inspection fees, testing, and any trenching or wall repair. Specify who supplies the charger and who handles inspection sign-off.'],
+    guide:`<section class="guide" id="installation-checklist"><h2>Verify the contractor and the installation plan</h2>
+      <p>These listings confirm that a business advertises local home EV installation. They do not certify its current license, insurance or workmanship. A published license number is a starting point for a check, not an endorsement.</p>
+      <p>For Kentucky, use the <a href="https://dhbc.ky.gov/">Department of Housing, Buildings and Construction</a> and its License Search and Verification service. Confirm the contractor authority as well as the electrician credential for the work.</p>
+      <p>For a Cincinnati address, check the city's <a href="https://www.cincinnati-oh.gov/buildings/building-permit-forms-applications/contractor-registration/">contractor registration guidance</a>. For other Ohio jurisdictions, ask the local building department which credentials and registration apply to your residential project.</p>
+      <p>Have the contractor identify the permit issuer, who applies, which inspections are needed and what completion record you receive. Cincinnati's <a href="https://www.cincinnati-oh.gov/buildings/consumer-affairs-assistance/manage-residential-construction-project/">residential project guidance</a> explains contractor and permit checks. Confirm the requirements for your actual address before work begins. Official guidance checked September 23, 2026.</p>
+      <h3>Buying a charger is a separate decision</h3><p>Ask whether the quote includes the charger or installation only. Confirm the model, vehicle connector, placement, warranty responsibility and commissioning. Ask the installer to explain the proposed load calculation and any options for managing demand. Do not assume every home needs a panel replacement or that every charger will suit the existing circuit.</p></section>`
+  }
 };
 
 export function validateCategory(data,definition) {
@@ -61,7 +75,7 @@ export function buildAdditionalCategories({root,out,shell,esc}) {
     const cards=rows.map(l=>`<article class="listing" data-region="${esc(l.regions.join('|'))}" data-service="${esc(l.services.join('|'))}" data-loading="${esc((l.loading||[]).join('|'))}"><span class="eyebrow">${esc(d.label)}</span><h2><a href="${path(l)}">${esc(l.name)}</a></h2><p>${esc(l.regions.join(' · '))}</p><dl>${details(l)}</dl><a class="more" href="${path(l)}">Compare provider details <span aria-hidden="true">→</span></a></article>`).join('\n');
     const filters=`<form id="filters" class="filters" role="search" aria-label="Filter ${esc(d.noun)}s"><label>Service area<select name="region"><option value="">All published service areas</option><option>Cincinnati</option><option>Northern Kentucky</option><option>Southeast Indiana</option></select></label><label>${esc(d.serviceLabel)}<select name="service"><option value="">Any listed service</option>${options(d.services)}</select></label>${category==='junk-removal'?`<label>Loading options<select name="loading"><option value="">Any loading arrangement</option>${options(['full-service','curbside','self-load'])}</select></label>`:''}<button type="reset">Reset filters</button></form>`;
     const disclaimer=`<aside class="notice">Provider-published information. Each provider page records its sources and check dates. Listings are alphabetical, unpaid and not endorsements. Service quality and current credentials have not been independently verified. Confirm your address, scope and final quote directly.</aside>`;
-    const questions=`<section class="guide"><h2>Before you request a quote</h2><ol>${d.questions.map(q=>`<li>${esc(q)}</li>`).join('')}</ol>${category==='junk-removal' && existsSync(join(root,'directory/move-out-kit.html'))?'<p><a href="/directory/move-out-kit">Moving out? Use the printable quote comparison worksheet.</a></p>':''}</section>`;
+    const questions=`<section class="guide"><h2>Before you request a quote</h2><ol>${d.questions.map(q=>`<li>${esc(q)}</li>`).join('')}</ol>${category==='junk-removal'?'<p><a href="/directory/move-out-kit">Moving out? Use the printable quote comparison worksheet.</a></p>':''}</section>`;
     writeFileSync(join(out,category,'index.html'),shell(d.title,d.description,`<section class="hero"><span class="eyebrow">Greater Cincinnati tri-state · ${esc(d.label)}</span><h1>${d.headline}</h1><p class="lead">${esc(d.description)}</p><p>Browse freely. Contact providers directly.</p><a href="#${category==='junk-removal'?'municipal-pickup':'installation-checklist'}">${category==='junk-removal'?'Check municipal pickup options':'Read the installation checklist'}</a></section>${disclaimer}${filters}<p id="result-count" role="status" aria-live="polite">${rows.length} ${d.noun}s · alphabetical order</p><p class="small">Filters show only services and areas mentioned in the checked sources. Unknown does not mean unavailable.</p><div class="grid">${cards}</div><nav id="directory-pagination" class="pagination" aria-label="Directory pages" hidden><button type="button" data-page="previous">Previous</button><span data-page-status aria-live="polite"></span><button type="button" data-page="next">Next</button></nav><p id="no-results" hidden>No providers match those filters. Try a broader service or area.</p>${d.guide}${questions}<section class="business"><h2>Provide this service locally?</h2><p>Suggest your business or a correction for private editorial review.</p><a class="button" href="/directory/get-listed?category=${category}">Get listed</a></section>`,'',hub,category,d.noun));
     urls.push(hub);
     for(const l of rows){
@@ -71,9 +85,8 @@ export function buildAdditionalCategories({root,out,shell,esc}) {
     }
   }
   const sitemapPath=join(root,'sitemap.xml');
-  const sitemap=readFileSync(sitemapPath,'utf8');
-  const marker=/<!-- DIRECTORY JUNK START -->[\s\S]*?<!-- DIRECTORY JUNK END -->/;
-  const block=`<!-- DIRECTORY JUNK START -->\n${urls.map(p=>`  <url><loc>https://jobhackai.io${p}</loc><changefreq>weekly</changefreq></url>`).join('\n')}\n  <!-- DIRECTORY JUNK END -->`;
-  writeFileSync(sitemapPath,marker.test(sitemap) ? sitemap.replace(marker,block) : sitemap.replace('</urlset>',`\n  ${block}\n</urlset>`));
+  const sitemap=readFileSync(sitemapPath,'utf8').replace(/\s*<!-- DIRECTORY CATEGORIES START -->[\s\S]*?<!-- DIRECTORY CATEGORIES END -->/,'');
+  const block=`\n  <!-- DIRECTORY CATEGORIES START -->\n${urls.map(p=>`  <url><loc>https://jobhackai.io${p}</loc><changefreq>weekly</changefreq></url>`).join('\n')}\n  <!-- DIRECTORY CATEGORIES END -->\n`;
+  writeFileSync(sitemapPath,sitemap.replace('</urlset>',block+'</urlset>'));
   console.log(`Built ${urls.length} additional directory pages and production sitemap entries.`);
 }
