@@ -94,6 +94,30 @@ function envList(value) {
   return [...new Set(value)];
 }
 
+// A served entry may name the one answer it excuses: a redirect with this
+// status to this same origin path. Then only that answer from every
+// environment in the comparison is allowed; any other difference on the
+// path (another target or status, a 404, the file served as itself) still
+// fails the run.
+// The location must be written exactly as the tool reports a same origin
+// Location (path, query, fragment, without the cache bust parameter), so an
+// entry that could never match is refused when the allowlist loads.
+function expectedRedirect(value) {
+  if (value === undefined) return undefined;
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw parityError('release_parity_allowlist_invalid', 'expect');
+  for (const key of Object.keys(value)) if (!['status', 'location'].includes(key)) throw parityError('release_parity_allowlist_invalid', key);
+  if (!REDIRECT_STATUSES.has(value.status) || typeof value.location !== 'string' || !value.location.startsWith('/')) {
+    throw parityError('release_parity_allowlist_invalid', 'expect');
+  }
+  const base = 'https://parity.invalid';
+  let url;
+  try { url = new URL(value.location, base); } catch (_) { throw parityError('release_parity_allowlist_invalid', 'expect'); }
+  if (url.origin !== base || url.pathname + url.search + url.hash !== value.location || url.searchParams.has(CACHE_BUST_PARAMETER)) {
+    throw parityError('release_parity_allowlist_invalid', 'expect');
+  }
+  return { status: value.status, location: value.location };
+}
+
 // Every exception is explicit and carries its reason; nothing is implied.
 export function parseAllowlist(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value) || value.version !== 1) {
@@ -120,8 +144,9 @@ export function parseAllowlist(value) {
       return { type: entry.type, name: entry.name, onlyIn: envList(entry.onlyIn), reason: entry.reason };
     }),
     served: list('served').map(entry => {
-      strictEntry(entry, ['glob', 'envs', 'reason'], ['glob', 'reason']);
-      return { glob: entry.glob, envs: envList(entry.envs), reason: entry.reason, pattern: globToRegExp(entry.glob) };
+      strictEntry(entry, ['glob', 'envs', 'expect', 'reason'], ['glob', 'reason']);
+      return { glob: entry.glob, envs: envList(entry.envs), expect: expectedRedirect(entry.expect), reason: entry.reason,
+        pattern: globToRegExp(entry.glob) };
     })
   };
 }
@@ -1032,7 +1057,11 @@ export function compareServed({ files, left, right, leftLabel, rightLabel, allow
     if (!kind) { report.counts.identical++; return; }
     const item = { path: file.path, url: file.url, html: file.html, kind, [leftLabel]: summary(a, file), [rightLabel]: summary(b, file) };
     const entry = allowlist.served.find(candidate => candidate.pattern.test(file.path) && (!candidate.envs || candidate.envs.some(env => envs.includes(env))));
-    if (entry) report.allowed.push({ ...item, reason: entry.reason });
+    // With `expect`, every environment side must give exactly that redirect.
+    const sides = [[leftLabel, a], [rightLabel, b]].filter(([label]) => envs.includes(label));
+    const excused = entry && (!entry.expect || (sides.length > 0 && sides.every(([, side]) =>
+      outcome(side) === 'redirect' && side.status === entry.expect.status && side.location === entry.expect.location)));
+    if (excused) report.allowed.push({ ...item, reason: entry.reason });
     else if (kind === 'unserved') report.errors.push(item);
     else if (file.html && kind === 'content' && html === 'report') report.htmlContent.push(item);
     else report.differences.push(item);

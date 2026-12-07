@@ -84,6 +84,14 @@ if (scenario === 'sleep') {
 }
 `;
 
+// The runner's shell may export WRANGLER_* or npm_config_* settings (npm run
+// exports its own config; an operator may have sourced wrangler-env.sh). The
+// assertions below describe what the helper does to a known environment, so
+// every child starts from process.env without any spelling of those keys.
+function hermeticEnv() {
+  return Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(WRANGLER_|npm_config_)/i.test(key)));
+}
+
 function fakeNpx(t, scenario = 'ok', extra = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'wrangler-exec-test-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -94,7 +102,7 @@ function fakeNpx(t, scenario = 'ok', extra = {}) {
   const log = join(dir, 'calls.jsonl');
   writeFileSync(log, '');
   const env = {
-    ...process.env,
+    ...hermeticEnv(),
     PATH: bin + delimiter + process.env.PATH,
     FAKE_NPX_LOG: log,
     FAKE_NPX_SCENARIO: scenario,

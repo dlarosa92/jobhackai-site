@@ -127,6 +127,9 @@ jobs:
       - name: Billing status ownership and fresh snapshot
         run: node --test app/functions/_lib/__tests__/billing-status-owner.test.mjs
 
+      - name: Upgrade route logs carry no Firebase UID in clear
+        run: node --test app/functions/_lib/__tests__/upgrade-plan-log-redaction.test.mjs
+
       # dev0 voice integration: the one-time Interview Pack through the
       # hardened webhook (atomic grant + legacy stripe_event_log reconciliation),
       # weekly/monthly subscriptions, and the classifier's handling of pack rows.
@@ -170,7 +173,7 @@ jobs:
         run: node --test app/functions/_lib/__tests__/account-deletion-billing.test.mjs
 
       - name: Durable deletion recovery (real SQLite)
-        run: node --test app/functions/_lib/__tests__/account-deletion-recovery.test.mjs app/functions/_lib/__tests__/account-deletion-admission.test.mjs app/functions/_lib/__tests__/account-operation-scope.test.mjs app/functions/_lib/__tests__/account-creation-fence.test.mjs app/functions/_lib/__tests__/account-webhook-scope.test.mjs
+        run: node --test app/functions/_lib/__tests__/account-deletion-recovery.test.mjs app/functions/_lib/__tests__/account-deletion-admission.test.mjs app/functions/_lib/__tests__/account-operation-scope.test.mjs app/functions/_lib/__tests__/account-creation-fence.test.mjs app/functions/_lib/__tests__/account-webhook-scope.test.mjs app/functions/_lib/__tests__/tombstone-email.test.mjs
 
       - name: User record sync and identity reconciliation (real SQLite)
         run: node --test app/functions/_lib/__tests__/user-record-sync.test.mjs app/functions/_lib/__tests__/identity-reconcile.test.mjs

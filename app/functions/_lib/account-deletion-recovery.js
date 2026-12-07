@@ -1,6 +1,7 @@
 import { getDb } from './db.js';
 import { assertDeletionOperationsFinished, assertDeletionQuiescent } from './account-deletion-admission.js';
 import { billingCacheKeysForUid } from './billing-utils.js';
+import { tombstoneEmailHash, tombstoneEmailHashSql } from './tombstone-email.js';
 
 // Storage/recovery primitive only. Do not wire to production until the handler,
 // identity reconciliation, request admission and recovery runner are integrated.
@@ -165,11 +166,17 @@ export async function finishDeletionRecovery(env, id) {
       .bind(JSON.stringify(keys), id).run();
 
     stage = 'tombstone';
-    // D1 is authoritative. Never continue if this write fails.
+    // D1 is authoritative. Never continue if this write fails, including a
+    // missing email column: the job stays retryable and nothing is deleted.
+    // The tombstone keeps only a one way hash of the normalized address. An
+    // existing hash is kept. An older raw address is replaced by the new hash;
+    // with no address to hash it stays for the cleaner's conversion.
+    const emailHash = await tombstoneEmailHash(job.email);
     await db.prepare(`INSERT INTO deleted_auth_ids(auth_id, email, deleted_at)
       VALUES (?, ?, datetime('now')) ON CONFLICT(auth_id) DO UPDATE SET
-      email = COALESCE(deleted_auth_ids.email, excluded.email)`)
-      .bind(job.auth_id, job.email).run();
+      email = CASE WHEN ${tombstoneEmailHashSql('deleted_auth_ids.email')} THEN deleted_auth_ids.email
+        ELSE COALESCE(excluded.email, deleted_auth_ids.email) END`)
+      .bind(job.auth_id, emailHash).run();
 
     stage = 'cache';
     for (const key of keys) await env.JOBHACKAI_KV.delete(key);

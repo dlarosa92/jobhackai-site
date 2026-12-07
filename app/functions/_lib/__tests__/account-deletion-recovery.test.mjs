@@ -4,6 +4,9 @@ import { readFileSync } from 'node:fs';
 import { beginDeletionAdmission, admitAccountOperation, settleAccountOperation } from '../account-deletion-admission.js';
 import { sqliteD1 } from './sqlite-d1-helper.mjs';
 import { prepareDeletionRecovery, advanceDeletionRecovery, finishDeletionRecovery } from '../account-deletion-recovery.js';
+import { tombstoneEmailHash, convertTombstoneEmails } from '../tombstone-email.js';
+import { webcrypto } from 'node:crypto';
+if(!globalThis.crypto)globalThis.crypto=webcrypto;
 
 function setup(t) {
   const db = sqliteD1(); t.after(() => db.close());
@@ -124,6 +127,41 @@ test('owner reassignment is refused before cleanup, including a race at the fina
   f.env.JOBHACKAI_KV.delete=async()=>{if(!changed){changed=true;f.db.exec("UPDATE users SET auth_id='reassigned' WHERE id=1");}};
   await assert.rejects(finishDeletionRecovery(f.env,job.id),/NOT NULL/);
   assert.equal(await f.count('users'),2);assert.equal(await f.count('voice_sessions'),2);assert.equal((await f.row(job.id)).phase,'identity_removed');
+});
+const tombstone=(f,uid='owner')=>f.db.prepare('SELECT email FROM deleted_auth_ids WHERE auth_id=?').bind(uid).first('email');
+test('the deletion tombstone keeps a one way hash of the normalized address, never the address',async t=>{
+  const f=setup(t);f.db.exec("UPDATE users SET email=' Owner@Example.TEST ' WHERE auth_id='owner'");
+  const job=await ready(f);await finishDeletionRecovery(f.env,job.id);
+  const stored=await tombstone(f);assert.equal(stored,await tombstoneEmailHash('owner@example.test'));assert.doesNotMatch(stored,/@/);
+  assert.equal(await f.db.prepare("SELECT COUNT(*) AS n FROM deleted_auth_ids WHERE email LIKE '%@%'").first('n'),0);
+});
+for(const [label,existing,expected] of [
+  ['a legacy raw address is replaced by the hash',"'Owner@Example.test'",'owner@example.test'],
+  ['an existing hash is kept',null,'kept@example.test'],
+  ['an empty value receives the hash','NULL','owner@example.test']
+])test(`the tombstone conflict path: ${label}`,async t=>{
+  const f=setup(t),job=await ready(f);
+  const prior=existing ?? `'${await tombstoneEmailHash('kept@example.test')}'`;
+  f.db.exec(`INSERT INTO deleted_auth_ids(auth_id,email,deleted_at) VALUES('owner',${prior},'2000-01-01')`);
+  await finishDeletionRecovery(f.env,job.id);
+  assert.equal(await tombstone(f),await tombstoneEmailHash(expected));assert.equal(await f.count('deleted_auth_ids'),1);
+  assert.equal((await f.row(job.id)).phase,'complete');
+});
+test('a legacy raw tombstone is kept for conversion when the job has no address to hash',async t=>{
+  const f=setup(t);f.db.exec("INSERT INTO deleted_auth_ids(auth_id,email) VALUES('firebase-only','Legacy@Example.test')");
+  await beginDeletionAdmission(f.env,{origin:'user_request',uid:'firebase-only'});
+  const job=await prepareDeletionRecovery(f.env,{uid:'firebase-only'});assert.equal(job.email,null);
+  await advanceDeletionRecovery(f.env,job.id,'billing_verified');await advanceDeletionRecovery(f.env,job.id,'identity_removed');
+  await finishDeletionRecovery(f.env,job.id);assert.equal(await tombstone(f,'firebase-only'),'Legacy@Example.test');
+  assert.equal((await convertTombstoneEmails(f.db)).converted,1);
+  assert.equal(await tombstone(f,'firebase-only'),await tombstoneEmailHash('legacy@example.test'));
+});
+test('a tombstone table without the email column fails closed before any cleanup and stores nothing',async t=>{
+  const f=setup(t),job=await ready(f);
+  f.db.exec('DROP TABLE deleted_auth_ids; CREATE TABLE deleted_auth_ids(auth_id TEXT PRIMARY KEY,deleted_at TEXT)');
+  await assert.rejects(finishDeletionRecovery(f.env,job.id));assert.deepEqual(f.deleted,[]);
+  assert.equal(await f.count('users'),2);assert.equal(await f.count('deleted_auth_ids'),0);
+  const pending=await f.row(job.id);assert.equal(pending.phase,'identity_removed');assert.equal(pending.last_error_code,'cleanup_tombstone_failed');
 });
 test('Firebase-only jobs clean UID data without deleting a different database account',async t=>{
   const f=setup(t);
