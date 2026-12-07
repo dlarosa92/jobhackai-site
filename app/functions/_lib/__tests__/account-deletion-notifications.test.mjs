@@ -68,16 +68,35 @@ test('audit mode redacts an expired address and purges an old receipt while send
   assert.equal(await f.phase(),'complete');assert.equal(await f.db.prepare('SELECT COUNT(*) AS n FROM account_deletion_admissions').first('n'),1);
   f.env.DELETION_NOTICE_SENDING='enabled';f.env.RESEND_API_KEY='fixture-only';await f.run();assert.equal(f.calls.length,0);
 });
-test('audit retention keeps the configured scope',async t=>{
+for(const mode of ['audit','execute'])test(`${mode} retention covers every notice while QA sending reaches only INACTIVITY_TEST_UID`,async t=>{
+  const f=setup(t);if(mode==='audit')delete f.env.INACTIVITY_MODE;
+  f.db.exec(`INSERT INTO account_deletion_jobs(id,auth_id,phase,kv_keys_json) VALUES('job-gone','gone','complete','[]'),
+      ('job-old','old','complete','[]'),('job-other','other','complete','[]');
+    INSERT INTO account_deletion_admissions(id,auth_id,origin,state) VALUES('job-gone','gone','user_request','complete'),
+      ('job-old','old','user_request','complete'),('job-other','other','user_request','complete');
+    INSERT INTO account_deletion_notifications(job_id,email,expires_at) VALUES('job-gone','gone@example.test','2000-01-01');
+    INSERT INTO account_deletion_notifications(job_id,email,state,created_at) VALUES('job-old',NULL,'sent',datetime('now','-91 days'));
+    INSERT INTO account_deletion_notifications(job_id,email) VALUES('job-other','other@example.test');`);
+  const notice=id=>f.db.prepare('SELECT * FROM account_deletion_notifications WHERE job_id=?').bind(id).first();
+  const other=await notice('job-other');
+  const result=await f.run();assert.equal(result.mode,mode);assert.equal(result.sending,'enabled');
+  assert.equal(result.addresses_redacted,1);assert.equal(result.receipts_purged,1);assert.equal(result.expired_addresses_remaining,0);
+  const gone=await notice('job-gone');assert.equal(gone.email,null);assert.equal(gone.state,'expired');assert.equal(gone.attempts,0);
+  assert.equal(gone.last_error_code,'notification_retention_expired');assert.equal(await notice('job-old'),null);
+  assert.equal(result.eligible,1);assert.equal(result.accepted,1);assert.equal(result.failed,0);assert.equal(result.skipped,0);
+  assert.equal(f.calls.length,1);assert.deepEqual(JSON.parse(f.calls[0].body).to,['owner@example.test']);
+  assert.equal((await f.row()).state,'sent');assert.deepEqual(await notice('job-other'),other);
+  await f.run();assert.equal(f.calls.length,1);assert.deepEqual(await notice('job-other'),other);
+});
+test('the expired address count covers every notice whatever INACTIVITY_TEST_UID says',async t=>{
   const f=setup(t);delete f.env.INACTIVITY_MODE;delete f.env.DELETION_NOTICE_SENDING;
-  f.db.exec(`INSERT INTO account_deletion_jobs(id,auth_id,phase,kv_keys_json) VALUES('other-job','other','complete','[]');
-    INSERT INTO account_deletion_admissions(id,auth_id,origin,state) VALUES('other-job','other','user_request','complete');
-    INSERT INTO account_deletion_notifications(job_id,email,expires_at) VALUES('other-job','other@example.test','2000-01-01');
-    UPDATE account_deletion_notifications SET expires_at='2000-01-01' WHERE job_id='job-owner';`);
-  const other=()=>f.db.prepare("SELECT email FROM account_deletion_notifications WHERE job_id='other-job'").first('email');
-  const scoped=await f.run();assert.equal(scoped.addresses_redacted,1);assert.equal(scoped.expired_addresses_remaining,0);
-  assert.equal((await f.row()).email,null);assert.equal(await other(),'other@example.test');
-  delete f.env.INACTIVITY_TEST_UID;assert.equal((await f.run()).addresses_redacted,1);assert.equal(await other(),null);assert.equal(f.calls.length,0);
+  const rows=[];for(let i=0;i<101;i++)rows.push(`INSERT INTO account_deletion_jobs(id,auth_id,phase,kv_keys_json) VALUES('job${i}','gone${i}','complete','[]');
+    INSERT INTO account_deletion_notifications(job_id,email,expires_at) VALUES('job${i}','gone${i}@example.test','2000-01-01');`);
+  f.db.exec(rows.join('\n'));
+  const first=await f.run();assert.equal(first.addresses_redacted,100);assert.equal(first.expired_addresses_remaining,1);
+  const second=await f.run();assert.equal(second.addresses_redacted,1);assert.equal(second.expired_addresses_remaining,0);
+  assert.equal(await f.db.prepare("SELECT COUNT(*) AS n FROM account_deletion_notifications WHERE email IS NOT NULL AND job_id<>'job-owner'").first('n'),0);
+  assert.equal((await f.row()).email,'owner@example.test');assert.equal(f.calls.length,0);
 });
 test('audit mode with sending enabled sends exactly as execute mode does',async t=>{
   const f=setup(t);f.db.exec(`INSERT INTO account_deletion_jobs(id,auth_id,phase,kv_keys_json) VALUES('job-other','other','complete','[]');
@@ -211,12 +230,15 @@ test('old notification receipts can be purged without removing the completion or
   assert.equal((await finishDeletionRecovery(f.env,'job-owner')).alreadyComplete,true);
   await f.run();assert.equal(f.calls.length,1);assert.equal(await f.row(),null);
 });
-test('scope applies to dispatch and redaction after the account row is gone',async t=>{
-  const f=setup(t);f.db.exec(`INSERT INTO account_deletion_jobs(id,auth_id,phase,kv_keys_json) VALUES('other-job','other','complete','[]');
-    INSERT INTO account_deletion_admissions(id,auth_id,origin,state) VALUES('other-job','other','user_request','complete');
-    INSERT INTO account_deletion_notifications(job_id,email,expires_at) VALUES('other-job','other@example.test','2000-01-01');`);
-  assert.equal((await f.run()).accepted,1);assert.equal(f.calls.length,1);
-  assert.equal(await f.db.prepare("SELECT email FROM account_deletion_notifications WHERE job_id='other-job'").first('email'),'other@example.test');
+test('scope applies to dispatch but not to redaction after the account row is gone',async t=>{
+  const f=setup(t);f.db.exec(`INSERT INTO account_deletion_jobs(id,auth_id,phase,kv_keys_json) VALUES('other-job','other','complete','[]'),('later-job','later','complete','[]');
+    INSERT INTO account_deletion_admissions(id,auth_id,origin,state) VALUES('other-job','other','user_request','complete'),('later-job','later','user_request','complete');
+    INSERT INTO account_deletion_notifications(job_id,email,expires_at) VALUES('other-job','other@example.test','2000-01-01');
+    INSERT INTO account_deletion_notifications(job_id,email) VALUES('later-job','later@example.test');`);
+  const result=await f.run();assert.equal(result.accepted,1);assert.equal(result.addresses_redacted,1);assert.equal(f.calls.length,1);
+  assert.deepEqual(JSON.parse(f.calls[0].body).to,['owner@example.test']);
+  assert.equal(await f.db.prepare("SELECT email FROM account_deletion_notifications WHERE job_id='other-job'").first('email'),null);
+  assert.equal(await f.db.prepare("SELECT state FROM account_deletion_notifications WHERE job_id='later-job'").first('state'),'pending');
 });
 for(const mode of ['execute','audit'])test(`${mode} redaction and receipt purging are bounded and expose remaining expired addresses`,async t=>{
   const f=setup(t);f.env.ENVIRONMENT='production';f.env.FRONTEND_URL='https://app.jobhackai.io';delete f.env.INACTIVITY_TEST_UID;delete f.env.RESEND_API_KEY;
