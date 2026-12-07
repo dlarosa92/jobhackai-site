@@ -235,3 +235,24 @@ test('nothing recorded for certain is a 409 and settles the account operation cl
   assert.equal(thrown.status, 503);
   assert.equal(await f.claim('thrown'), 'uncertain');
 });
+
+test('a body that is not a JSON object is a 400 and writes nothing', async t => {
+  const f = setup(t); const accept = await acceptTerms();
+  await ensureUserIdentity(f.env, 'owner', 'owner@example.test');
+  signIn('owner');
+  for (const raw of ['{not json', '', 'null', '"text"', '[1]', '7']) {
+    f.statements.length = 0;
+    const request = new Request('https://qa.jobhackai.io/api/accept-terms', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer valid' }, body: raw
+    });
+    const response = await accept({ request, env: f.env });
+    assert.equal(response.status, 400, JSON.stringify(raw));
+    assert.deepEqual(await response.json(), { ok: false, error: 'invalid_request' });
+    assert.equal(f.statements.length, 0, 'no statement');
+  }
+  assert.equal((await f.user('owner')).terms_accepted_at, null);
+  // An empty object still records with the current versions, as before.
+  const response = await accept({ request: termsRequest({ body: {} }), env: f.env });
+  assert.equal(response.status, 200);
+  assert.equal((await f.user('owner')).terms_version, '1.0');
+});

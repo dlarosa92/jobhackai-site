@@ -67,7 +67,11 @@ export async function onRequest(context) {
       return json({ ok: false, error: 'unauthorized' }, 401, origin, env);
     }
 
-    const body = await request.json();
+    // A body that is not a JSON object is the caller's error, for certain.
+    const body = await request.json().catch(() => null);
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      return json({ ok: false, error: 'invalid_request' }, 400, origin, env);
+    }
     const termsVersion = body.termsVersion || '1.0';
     const privacyVersion = body.privacyVersion || '2025-12-16';
     const email = typeof payload?.email === 'string' ? payload.email : '';

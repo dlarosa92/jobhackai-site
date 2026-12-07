@@ -21,7 +21,7 @@
   <script src="js/components/usage-indicator.js"></script>
   <script src="js/plan-cache.js"></script>
   <script type="module">
-    import authManager, { AUTH_PENDING } from './js/firebase-auth.js?v=20260207-2';
+    import authManager, { AUTH_PENDING } from './js/firebase-auth.js?v=20261207-1';
     document.documentElement.classList.add('auth-pending');
     const ensurePendingIndicator = () => {
       let el = document.getElementById('auth-pending-indicator');
@@ -3577,7 +3577,7 @@
     }
   </script>
   <!-- Load Firebase auth for token retrieval -->
-  <script type="module" src="js/firebase-auth.js?v=20260207-2"></script>
+  <script type="module" src="js/firebase-auth.js?v=20261207-1"></script>
   <!-- Load navigation system -->
   <script src="js/navigation.js?v=20261031-directory-nav-1"></script>
   <script src="js/stripe-integration.js?v=20260930-tracking-1"></script>
@@ -3600,7 +3600,7 @@
   <script src="js/welcome-popup.js" type="module"></script>
   <script src="js/main.js" type="module"></script>
   <script type="module">
-    import authManager from './js/firebase-auth.js?v=20260207-2';
+    import authManager from './js/firebase-auth.js?v=20261207-1';
 
     (async () => {
       console.log('📋 dashboard guard v3 running');
