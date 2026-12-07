@@ -34,7 +34,8 @@ const deferred = () => {
 // `confirmsSignOut`: false stands for an earlier copy of the auth script,
 // which cannot say when Firebase reports no session.
 // `ownLinkedIn`: only `linkedin` answers a LinkedIn sign in, not `oauth`.
-function harness({ fail = false, search = '', plan = null, syncUser = false, emailSent = null, receiptHeld = true, afterLogout = false, confirmsSignOut = true, ownLinkedIn = false } = {}) {
+// `host`: the origin the page is served from.
+function harness({ fail = false, search = '', plan = null, syncUser = false, emailSent = null, receiptHeld = true, afterLogout = false, confirmsSignOut = true, ownLinkedIn = false, host = 'https://app.jobhackai.io' } = {}) {
   const signedOut = deferred();
   const signup = deferred(), authReady = deferred(), login = deferred(), oauth = deferred(), checkout = deferred(), linkedin = deferred();
   const events = [], redirects = [], clicks = {}, marks = [], heldSignups = [], tokenRefreshes = [], pageListeners = {};
@@ -58,7 +59,7 @@ function harness({ fail = false, search = '', plan = null, syncUser = false, ema
   if (plan) values.set('selectedPlan', JSON.stringify({ planId: plan, timestamp: Date.now() }));
   if (afterLogout) values.set('logout-intent', '1');
   const location = { search, replace: v => redirects.push(v) };
-  Object.defineProperty(location, 'href', { get: () => 'https://app.jobhackai.io/login' + search, set: v => redirects.push(v) });
+  Object.defineProperty(location, 'href', { get: () => host + '/login' + search, set: v => redirects.push(v) });
   const ctx = {
     URL, URLSearchParams, console: { log() {}, warn() {}, error: (...args) => events.push(['console.error', String(args[0])]) },
     document: { getElementById: id => fields[id] ?? null, body: { style: {} } },
@@ -183,7 +184,7 @@ for (const search of ['', '?redirect=%2Flinkedin-optimizer.html']) test('signup 
   assert.deepEqual(h.events.filter(x => x[0] === 'signup-receipt'), [['signup-receipt', 'staff-fixture', true, 'email', 'free']]);
   assert.deepEqual(h.events.filter(x => x[0] === 'identity'), [['identity', 'staff-fixture']]);
   const destination = new URL(h.redirects[0], 'https://app.jobhackai.io');
-  assert.equal(destination.pathname, '/verify-email.html');
+  assert.equal(destination.pathname, '/verify-email');
   // The address stays out of the URL: analytics and logs see page addresses.
   assert.equal(destination.searchParams.get('email'), null);
   assert.equal(h.redirects[0].includes('example.test'), false);
@@ -216,7 +217,7 @@ test('a signup with a plan chosen reports that plan on its receipt', async () =>
   h.signup.resolve();
   await attempt;
   assert.deepEqual(h.events.filter(x => x[0] === 'signup-receipt'), [['signup-receipt', 'staff-fixture', true, 'email', 'monthly']]);
-  assert.equal(new URL(h.redirects[0], 'https://app.jobhackai.io').pathname, '/verify-email.html');
+  assert.equal(new URL(h.redirects[0], 'https://app.jobhackai.io').pathname, '/verify-email');
 });
 
 test('failed signup unlocks retry, produces no signup conversion and releases its held Terms acceptance', async () => {
@@ -237,11 +238,11 @@ test('failed signup unlocks retry, produces no signup conversion and releases it
 test('an ordinary restored login redirects at once, with no timer and no dimming, and reports no signup', () => {
   const h = harness();
   h.publishAuth();
-  assert.deepEqual(h.redirects, ['/dashboard.html']); // Before anything is awaited.
+  assert.deepEqual(h.redirects, ['/dashboard']); // Before anything is awaited.
   assert.equal(h.pendingTimers, 0);
   assert.equal(h.body.style.opacity, undefined);
   assert.equal(h.events.filter(x => x[0] === 'sign_up').length, 0);
-  assert.deepEqual(h.marks, [['found', 'already-signed-in'], ['navigate', '/dashboard.html']]);
+  assert.deepEqual(h.marks, [['found', 'already-signed-in'], ['navigate', '/dashboard']]);
   assert.equal(h.unsubscribed, 1);
 });
 
@@ -258,7 +259,7 @@ test('signup stores the Terms acceptance before the account is created and navig
   await attempt;
   assert.deepEqual(h.events.filter(x => x[0] === 'terms'), [['terms', 'staff-fixture', 'flow-password']]);
   assert.equal(h.redirects.length, 1);
-  assert.equal(new URL(h.redirects[0], 'https://app.jobhackai.io').pathname, '/verify-email.html');
+  assert.equal(new URL(h.redirects[0], 'https://app.jobhackai.io').pathname, '/verify-email');
   assert.deepEqual(h.events.filter(x => x[0] === 'terms-retry' || x[0] === 'terms-release'), []);
 });
 
@@ -268,7 +269,7 @@ for (const [provider, providerId] of [['Google', 'google.com'], ['LinkedIn', 'oi
   assert.deepEqual(h.events.slice(0, 2), [['terms-hold', providerId], ['oauth-call', provider]], 'on the device before any network call');
   h.oauth.resolve({ success: true, user: h.user });
   await attempt; // No timer has fired; the Terms request is still unanswered.
-  assert.deepEqual(h.redirects, ['/dashboard.html']);
+  assert.deepEqual(h.redirects, ['/dashboard']);
   assert.equal(h.pendingTimers, 0, 'its fallback timer is cleared');
   assert.equal(h.body.style.opacity, undefined);
   assert.deepEqual(h.events.filter(x => x[0] === 'terms'), [['terms', 'staff-fixture', 'flow-' + providerId]]);
@@ -296,7 +297,7 @@ test('an email login drops any Terms acceptance an earlier attempt in this tab s
   h.login.resolve();
   await attempt;
   assert.deepEqual(h.events.filter(x => x[0].startsWith('terms') || x[0] === 'login-call'), [['terms-clear'], ['login-call']]);
-  assert.deepEqual(h.redirects, ['/dashboard.html']);
+  assert.deepEqual(h.redirects, ['/dashboard']);
 });
 
 test('a restored sign in redirects at once and leaves the Terms retry to js/firebase-auth.js', async () => {
@@ -304,10 +305,10 @@ test('a restored sign in redirects at once and leaves the Terms retry to js/fire
   const check = h.backgroundCheck();
   h.authReady.resolve(h.user);
   assert.equal(await check, true);
-  assert.deepEqual(h.redirects, ['/dashboard.html']);
+  assert.deepEqual(h.redirects, ['/dashboard']);
   const passive = harness();
   passive.publishAuth();
-  assert.deepEqual(passive.redirects, ['/dashboard.html']);
+  assert.deepEqual(passive.redirects, ['/dashboard']);
   assert.deepEqual([...h.events, ...passive.events].filter(x => x[0].startsWith('terms')), []);
 });
 
@@ -325,7 +326,7 @@ test('a signup started as Firebase reports the restored user keeps navigation', 
   h.signup.resolve();
   await attempt;
   assert.equal(h.redirects.length, 1);
-  assert.equal(new URL(h.redirects[0], 'https://app.jobhackai.io').pathname, '/verify-email.html');
+  assert.equal(new URL(h.redirects[0], 'https://app.jobhackai.io').pathname, '/verify-email');
 });
 
 for (const [label, act] of [
@@ -352,7 +353,7 @@ test('a signup started before Firebase is ready keeps its own navigation', async
   await attempt;
   assert.equal(await check, false);
   assert.equal(h.redirects.length, 1);
-  assert.equal(new URL(h.redirects[0], 'https://app.jobhackai.io').pathname, '/verify-email.html');
+  assert.equal(new URL(h.redirects[0], 'https://app.jobhackai.io').pathname, '/verify-email');
 });
 
 test('a flow counted before the restore check waits keeps navigation even after it has handed off', async () => {
@@ -372,14 +373,14 @@ test('Firebase publishing the user during an email login leaves navigation to th
   assert.deepEqual(h.redirects, []);
   h.login.resolve();
   await attempt;
-  assert.deepEqual(h.redirects, ['/dashboard.html']);
+  assert.deepEqual(h.redirects, ['/dashboard']);
   h.publishAuth(); // A later notification.
   h.authReady.resolve(h.user);
   assert.equal(await h.backgroundCheck(), true); // It ran, and the gate refused it.
   h.runTimers();
   await settle();
-  assert.deepEqual(h.redirects, ['/dashboard.html']);
-  assert.deepEqual(h.marks.filter(x => x[0] === 'navigate'), [['navigate', '/dashboard.html']]);
+  assert.deepEqual(h.redirects, ['/dashboard']);
+  assert.deepEqual(h.marks.filter(x => x[0] === 'navigate'), [['navigate', '/dashboard']]);
 });
 
 for (const provider of ['Google', 'LinkedIn']) test(`Firebase publishing the user during a ${provider} sign in leaves navigation to the sign in`, async () => {
@@ -392,26 +393,26 @@ for (const provider of ['Google', 'LinkedIn']) test(`Firebase publishing the use
   h.publishAuth();
   h.runTimers();
   await settle();
-  assert.deepEqual(h.redirects, ['/dashboard.html']);
+  assert.deepEqual(h.redirects, ['/dashboard']);
 });
 
 test('an already signed in visit navigates first: a signup submitted afterwards cannot navigate again', async () => {
   const h = harness();
   h.publishAuth();
-  assert.deepEqual(h.redirects, ['/dashboard.html']);
+  assert.deepEqual(h.redirects, ['/dashboard']);
   const attempt = h.submit();
   h.signup.resolve();
   await attempt;
-  assert.deepEqual(h.redirects, ['/dashboard.html']);
+  assert.deepEqual(h.redirects, ['/dashboard']);
 });
 
 test('a session the auth manager already knows redirects from inside the subscription, and the page still unsubscribes', () => {
   const h = harness({ syncUser: true }); // Called back before onAuthStateChange returned.
-  assert.deepEqual(h.redirects, ['/dashboard.html']);
+  assert.deepEqual(h.redirects, ['/dashboard']);
   assert.deepEqual(h.events.filter(x => x[0] === 'console.error'), []);
   assert.equal(h.unsubscribed, 1);
   h.publishAuth();
-  assert.deepEqual(h.redirects, ['/dashboard.html']);
+  assert.deepEqual(h.redirects, ['/dashboard']);
 });
 
 test('a logout started before Firebase publishes the user keeps navigation', () => {
@@ -463,7 +464,7 @@ test('a restored session with a paid plan chosen refreshes its token, and a fail
   assert.deepEqual(h.redirects, []);
   h.checkout.resolve({ json: async () => ({ ok: false }) });
   assert.equal(await check, true);
-  assert.deepEqual(h.redirects, ['pricing.html']);
+  assert.deepEqual(h.redirects, ['/pricing']);
 });
 
 // Returning with Back can restore the page as it was left, mid sign in.
@@ -477,7 +478,7 @@ for (const [label, start, finish, button] of [
   const attempt = start(h);
   finish(h);
   await attempt;
-  assert.deepEqual(h.redirects, ['/dashboard.html']);
+  assert.deepEqual(h.redirects, ['/dashboard']);
   assert.equal(button(h).disabled, true);
   h.returnWithBack();
   assert.equal(button(h).disabled, false);
@@ -496,7 +497,7 @@ test('an ordinary page show leaves a running sign in alone', async () => {
   assert.equal(h.fields.loginContinueBtn.disabled, true);
   h.login.resolve();
   await attempt;
-  assert.deepEqual(h.redirects, ['/dashboard.html']);
+  assert.deepEqual(h.redirects, ['/dashboard']);
 });
 
 function initialFormFor(search) {
@@ -543,10 +544,10 @@ test('a sign in started while a logout is still being confirmed replaces it', as
   assert.equal(h.logoutIntent, null, 'cleared at the click, before Firebase is asked');
   h.login.resolve();
   await attempt;
-  assert.deepEqual(h.redirects, ['/dashboard.html']);
+  assert.deepEqual(h.redirects, ['/dashboard']);
   h.confirmSignedOut(); // The earlier sign out is confirmed late: nothing to undo.
   await settle();
-  assert.deepEqual(h.redirects, ['/dashboard.html']);
+  assert.deepEqual(h.redirects, ['/dashboard']);
 });
 
 test('with an earlier copy of the auth script the intent is cleared after the load check, as before', async () => {
@@ -579,7 +580,7 @@ for (const [provider, outcome] of [['Google', { success: false }], ['Google', { 
     h.oauth.resolve(outcome);
     await attempt;
     await settle();
-    assert.deepEqual(h.redirects, ['/dashboard.html']);
+    assert.deepEqual(h.redirects, ['/dashboard']);
     assert.deepEqual(h.marks.filter(mark => mark[0] === 'found'), [['found', 'already-signed-in']]);
   });
 
@@ -636,6 +637,43 @@ test('a newer sign in that ends without one joins the checkout an older one alre
   h.checkout.resolve({ ok: true, json: async () => ({ ok: true, url: 'https://checkout.stripe.test/session' }) });
   await settle();
   assert.deepEqual(h.redirects, ['https://checkout.stripe.test/session'], 'and one navigation');
+});
+
+test('the page asks for the address the host serves, not the ".html" one it would redirect', async () => {
+  // A tool to return to keeps its own query; the checkout address on another origin is left alone.
+  const tool = harness({ search: '?redirect=%2Flinkedin-optimizer.html' });
+  tool.authReady.resolve(tool.user);
+  assert.equal(await tool.backgroundCheck(), true);
+  assert.deepEqual(tool.redirects, ['/linkedin-optimizer']);
+
+  const paid = harness({ plan: 'pro' });
+  const attempt = paid.loginSubmit();
+  paid.login.resolve();
+  await settle();
+  paid.checkout.resolve({ ok: true, json: async () => ({ ok: true, url: 'https://checkout.stripe.test/session.html?x=1' }) });
+  await attempt;
+  assert.deepEqual(paid.redirects, ['https://checkout.stripe.test/session.html?x=1']);
+
+  // A local static server only knows the file names, however it is reached.
+  for (const host of ['http://localhost:8788', 'http://127.0.0.1:8788', 'http://jobhackai.local', 'http://192.168.1.20:8080', 'http://[::1]:8080', 'http://app.localhost:8788']) {
+    const local = harness({ host });
+    local.authReady.resolve(local.user);
+    assert.equal(await local.backgroundCheck(), true);
+    assert.deepEqual(local.redirects, ['/dashboard.html'], host);
+  }
+});
+
+test('the direct address keeps the query and the hash, and never names another host', () => {
+  const source = readFileSync(new URL('../../../../js/login-page.js', import.meta.url), 'utf8');
+  const body = source.slice(source.indexOf('function directAddress(target) {'), source.indexOf('// Once Firebase has confirmed a sign in'));
+  const directAddress = new Function('window', 'URL', body + '; return directAddress;')({ location: { href: 'https://app.jobhackai.io/login?plan=free' } }, URL);
+  const same = target => assert.equal(directAddress(target), target, target);
+  assert.equal(directAddress('/verify-email.html?sent=1&redirect=%2Fdashboard.html'), '/verify-email?sent=1&redirect=%2Fdashboard.html');
+  assert.equal(directAddress('/linkedin-optimizer.html#results'), '/linkedin-optimizer#results');
+  assert.equal(directAddress('https://app.jobhackai.io/dashboard.html?paid=1'), '/dashboard?paid=1');
+  assert.equal(directAddress('pricing.html'), '/pricing');
+  for (const target of ['/index.html', '/auth/action/index.html', '/dashboard', '/a.HTML', 'https://checkout.stripe.test/c.html',
+    'https://app.jobhackai.io//other.test/a.html', '/.//other.test/a.html', '//other.test/a.html', 'javascript:void(0)']) same(target);
 });
 
 test('signup CTA mode opens signup without a plan, preserving plan precedence', () => {

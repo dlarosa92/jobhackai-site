@@ -22,15 +22,35 @@ function authenticatedDestination() {
   return toolReturn.destination();
 }
 
+// The host serves every page without ".html" and answers a ".html" address
+// with a redirect to it: one more round trip before the next page starts to
+// load. Ask for the page's own address instead. A local static server only
+// knows the file names, and another origin (checkout) is left as it is.
+function directAddress(target) {
+  try {
+    const here = new URL(window.location.href);
+    const url = new URL(target, here);
+    if (url.origin !== here.origin || /^(localhost|\[[0-9a-f:.]+\]|\d+\.\d+\.\d+\.\d+)$|\.(local|localhost)$/.test(here.hostname)) return target;
+    if (!url.pathname.endsWith('.html') || /(^|\/)index\.html$/.test(url.pathname)) return target;
+    const path = url.pathname.slice(0, -'.html'.length);
+    // A path that begins with two slashes would name another host.
+    if (path.startsWith('//')) return target;
+    return path + url.search + url.hash;
+  } catch (_) {
+    return target;
+  }
+}
+
 // Once Firebase has confirmed a sign in, this page only writes to the browser
 // and navigates: it waits for no response and no timer. (The one exception is
 // a paid plan chosen before sign in, which needs its checkout session.)
 // Every navigation away from this page goes through here, and the first one
 // wins: a second flow, a listener or a late timer can never redirect again.
 let navigationStarted = false;
-function navigate(url, { replace = false } = {}) {
+function navigate(target, { replace = false } = {}) {
   if (navigationStarted) return false;
   navigationStarted = true;
+  const url = directAddress(target);
   markNavigation(url);
   if (replace) window.location.replace(url);
   else window.location.href = url;

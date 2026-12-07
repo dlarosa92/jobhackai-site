@@ -2,7 +2,9 @@
 (function(){
   // The app's own login page. This copy is served by the app, whose hosts
   // (production, QA, dev) each have one, so the address stays on this host.
-  var LOGIN_ADDRESS = '/login.html';
+  // The host answers "/login.html" with a redirect to "/login": ask for that
+  // directly. A local static server only knows the file name.
+  var LOGIN_ADDRESS = /^(localhost|\[[0-9a-f:.]+\]|\d+\.\d+\.\d+\.\d+)$|\.(local|localhost)$/.test(location.hostname || '') ? '/login.html' : '/login';
   function goToLogin(){
     try { location.replace(LOGIN_ADDRESS); } catch (_) {}
   }

@@ -76,7 +76,8 @@ async function site() {
     if (url.origin !== origin) return route.fulfill({ status: 204, body: '' });
     if (url.pathname === '/blank') return route.fulfill({ contentType: 'text/html', body: '<title>blank</title>' });
     if (url.pathname.startsWith('/api/')) return route.fulfill({ status: 404, contentType: 'application/json', body: '{}' });
-    const file = path.join(root, url.pathname);
+    // Like the host, a page is also served at its address without ".html".
+    const file = path.join(root, path.extname(url.pathname) ? url.pathname : url.pathname + '.html');
     if (!file.startsWith(root) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) return route.fulfill({ status: 404, body: '' });
     const type = { '.js': 'text/javascript', '.css': 'text/css', '.html': 'text/html', '.svg': 'image/svg+xml', '.json': 'application/json' }[path.extname(file)] || 'application/octet-stream';
     return route.fulfill({ contentType: type, body: fs.readFileSync(file) });
@@ -105,7 +106,7 @@ async function arrivesAtLogin(page) {
   const until = Date.now() + 15000;
   for (;;) {
     try {
-      if (page.url() === origin + '/login.html' && await page.evaluate(() => document.readyState === 'complete' && window.__sdk?.reports.length > 0)) return;
+      if (page.url() === origin + '/login' && await page.evaluate(() => document.readyState === 'complete' && window.__sdk?.reports.length > 0)) return;
     } catch (_) {}
     if (Date.now() > until) throw new Error('never settled on the login page (at ' + page.url() + ')');
     await new Promise(resolve => setTimeout(resolve, 50));
@@ -123,8 +124,8 @@ for (const address of ['/resume-feedback-pro.html', '/dashboard.html', '/account
       await logout(page);
       await arrivesAtLogin(page);
       await quiet(page);
-      assert.equal(page.url(), origin + '/login.html');
-      assert.deepEqual(s.navigations, [origin + '/login.html'], 'one request, for the login page of this host');
+      assert.equal(page.url(), origin + '/login');
+      assert.deepEqual(s.navigations, [origin + '/login'], 'one request, for the address the host serves the login page at');
       assert.deepEqual(await page.evaluate(() => window.__sdk.reports), [null], 'the login page starts signed out');
       assert.equal(await page.evaluate(() => window.__sdk.signOuts), 0, 'and has nothing left to sign out');
       assert.equal(await stored(page, shard), null);
@@ -193,12 +194,12 @@ test('a logout in one tab signs the other tabs out too, and leaves a tab already
     await Promise.all([arrivesAtLogin(first), arrivesAtLogin(second), arrivesAtLogin(third)]);
     await quiet(first);
     for (const page of [first, second, third]) {
-      assert.equal(page.url(), origin + '/login.html', 'stays on the login page');
+      assert.equal(page.url(), origin + '/login', 'stays on the login page');
       assert.deepEqual(await page.evaluate(() => window.__sdk.reports), [null], 'signed out there');
       assert.equal(await stored(page, shard), null);
       assert.equal(await stored(page, 'logout-intent'), null);
     }
-    assert.deepEqual(s.navigations.slice().sort(), [origin + '/login.html', origin + '/login.html', origin + '/login.html'], 'each tab asked for the login page once');
+    assert.deepEqual(s.navigations.slice().sort(), [origin + '/login', origin + '/login', origin + '/login'], 'each tab asked for the login page once');
     assert.equal(atLogin.url(), origin + '/login.html');
     assert.equal(await atLogin.evaluate(() => window.__sameDocument), true, 'not reloaded');
     assert.equal(await atLogin.evaluate(() => window.__logoutMessages), 1, 'the tabs that followed did not announce the logout again');
@@ -237,7 +238,7 @@ for (const address of ['/help.html', '/features.html', '/privacy.html', '/terms.
       await logout(first);
       await Promise.all([arrivesAtLogin(first), arrivesAtLogin(page)]);
       await quiet(page);
-      assert.equal(page.url(), origin + '/login.html');
+      assert.equal(page.url(), origin + '/login');
       assert.deepEqual(await page.evaluate(() => window.__sdk.reports), [null], 'signed out there');
       assert.equal(await stored(page, shard), null);
     } finally { await s.close(); }
