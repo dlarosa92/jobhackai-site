@@ -460,12 +460,12 @@ export class RoleSelector {
     const isCustom = this.isCustomRole(roleName);
 
     try {
-      if (window.gtag) {
+      if (typeof window.JHA?.trackEventSafe === 'function') {
         // Custom input can contain personal information. Only send a fixed
         // label, or the canonical name from the known role list.
         const standardRole = isCustom ? null : this.roles.find(
           (role) => role.name.toLowerCase() === roleName.toLowerCase());
-        window.gtag('event', 'role_selected', {
+        window.JHA.trackEventSafe('role_selected', {
           role_name: standardRole ? standardRole.name : 'custom',
           role_type: isCustom ? 'custom' : 'standard',
           event_category: roleEventCategory(window.location?.pathname)
