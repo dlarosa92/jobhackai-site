@@ -31,6 +31,11 @@
 // (stale_release_batch_used), or an approval that already covers two batches,
 // the apply and its rerun (production_release_approval_used).
 //
+// Reads and writes. A read that fails (D1 has failed a read right after a
+// write and then answered it normally) is retried once after
+// READ_RETRY_DELAY_MS; a second failure aborts the run as before. A write is
+// never retried: a failed apply statement aborts the run at once.
+//
 // Production procedure: preview, owner approval, apply with the approval
 // reference, receipts check, rerun after 24 hours. Output is counts only: no
 // UID, email or content. Rule, scope and procedure:
@@ -54,6 +59,10 @@ const OPERATOR = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 // The runbook's placeholders: a production command that still holds one was
 // pasted without being filled in.
 const PLACEHOLDER = /YYYYMMDD|NNNN|^NAME$|^REFERENCE$/;
+
+// The pause before the one retry of a failed read.
+export const READ_RETRY_DELAY_MS = 10000;
+const pause = ms => new Promise(done => setTimeout(done, ms));
 
 // The operator reference an apply writes to each receipt. In production it also
 // records the owner's approval, so every production receipt names the approval
@@ -94,19 +103,29 @@ export function parseArgs(argv) {
   return result;
 }
 
-export async function run(args, { query = d1Query } = {}) {
+export async function run(args, { query = d1Query, wait = pause } = {}) {
   // Checked again before the first read, for a caller that skips parseArgs.
   assertTarget(args.env);
   const operatorRef = args.apply ? receiptOperatorRef(args) : null;
   const approved = args.apply && needsApproval(args.env);
+  // Every read only statement goes through read, which retries a failure
+  // once. The apply statement below calls query directly, exactly once.
+  const read = async sql => {
+    try {
+      return await query(args.env, sql);
+    } catch {
+      await wait(READ_RETRY_DELAY_MS);
+      return query(args.env, sql);
+    }
+  };
   if (approved) {
     // Read only. Nothing is written under a batch that already has receipts, or
     // under an approval that already covers the apply and its rerun.
-    const [used] = await query(args.env, approvalUseSql({ batchRef: args.batch, approval: args.productionApproval }));
+    const [used] = await read(approvalUseSql({ batchRef: args.batch, approval: args.productionApproval }));
     if (used?.batch_receipts !== 0) throw Error('stale_release_batch_used');
     if (!(used.approval_batches < APPROVAL_BATCHES)) throw Error('production_release_approval_used');
   }
-  const preview = async () => (await query(args.env, PREVIEW_SQL))[0];
+  const preview = async () => (await read(PREVIEW_SQL))[0];
   const before = await preview();
   if (!args.apply) return { environment: args.env, mode: 'preview', before };
   // Each statement releases at most MAX_BATCH claims and is atomic on its own.
@@ -117,7 +136,7 @@ export async function run(args, { query = d1Query } = {}) {
   }
   const approval = approved ? { approval: args.productionApproval } : {};
   return { environment: args.env, mode: 'apply', batch: args.batch, ...approval, before,
-    receipts: (await query(args.env, receiptSql(args.batch)))[0], after: await preview() };
+    receipts: (await read(receiptSql(args.batch)))[0], after: await preview() };
 }
 
 // What the command line prints on failure: a known refusal by name, otherwise
