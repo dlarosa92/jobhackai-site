@@ -36,7 +36,7 @@ test.describe('Firestore removal', () => {
       const served = await context.request.get(new URL('/js/firebase-auth.js', baseURL).href);
       const servesProfileModule = (await served.text()).includes('firestore-profiles');
       if (servesProfileModule && process.env.GITHUB_EVENT_NAME === 'pull_request') {
-        test.info().skip('The base deployment still imports the Firestore profile module.');
+        test.info().skip(true, 'The base deployment still imports the Firestore profile module.');
         return;
       }
       expect(servesProfileModule, 'the deployed auth bundle imports the Firestore profile module').toBe(false);

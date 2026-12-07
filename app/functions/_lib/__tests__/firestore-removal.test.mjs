@@ -28,7 +28,7 @@ const FORBIDDEN = [
   ['Firestore endpoint', /firestore\.googleapis\.com/]
 ];
 
-const SKIPPED_DIRECTORIES = new Set(['node_modules', 'vendor', 'tests', 'scripts', 'dist', 'data']);
+const SKIPPED_DIRECTORIES = new Set(['node_modules', 'tests', 'scripts', 'dist', 'data']);
 
 function collect(dir, filter, files = []) {
   if (!existsSync(dir)) return files;
