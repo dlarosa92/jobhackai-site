@@ -73,10 +73,13 @@ export async function createFirebaseDeletionClient(saJson, expectedProjectId, { 
     async createdAt(uid) {
       // When the Firebase account was created, in epoch milliseconds, or null
       // when it does not exist. A missing or malformed value is an error, so
-      // it can never make an existing account look new.
+      // it can never make an existing account look new. It is
+      // identity_response_invalid, like any other answer that cannot be used,
+      // so a caller can tell it from an unreachable Firebase.
       const user = await lookup(uid);
       if (!user) return null;
-      const milliseconds = loginTime(user.createdAt);
+      let milliseconds = null;
+      try { milliseconds = loginTime(user.createdAt); } catch (_) { /* malformed: below */ }
       if (milliseconds === null) throw new Error('identity_response_invalid');
       return milliseconds;
     },
