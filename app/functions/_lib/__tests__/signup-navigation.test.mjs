@@ -33,7 +33,8 @@ const deferred = () => {
 // the tab. The page's own load check then runs as in the browser.
 // `confirmsSignOut`: false stands for an earlier copy of the auth script,
 // which cannot say when Firebase reports no session.
-function harness({ fail = false, search = '', plan = null, syncUser = false, emailSent = null, receiptHeld = true, afterLogout = false, confirmsSignOut = true } = {}) {
+// `ownLinkedIn`: only `linkedin` answers a LinkedIn sign in, not `oauth`.
+function harness({ fail = false, search = '', plan = null, syncUser = false, emailSent = null, receiptHeld = true, afterLogout = false, confirmsSignOut = true, ownLinkedIn = false } = {}) {
   const signedOut = deferred();
   const signup = deferred(), authReady = deferred(), login = deferred(), oauth = deferred(), checkout = deferred(), linkedin = deferred();
   const events = [], redirects = [], clicks = {}, marks = [], heldSignups = [], tokenRefreshes = [], pageListeners = {};
@@ -96,7 +97,7 @@ function harness({ fail = false, search = '', plan = null, syncUser = false, ema
       },
       signInWithGoogle: async () => { events.push(['oauth-call', 'Google']); authListener(user); return oauth.promise; },
       // `linkedin` answers this one alone, for a test that runs both providers at once.
-      signInWithLinkedIn: async () => { events.push(['oauth-call', 'LinkedIn']); authListener(user); return Promise.race([oauth.promise, linkedin.promise]); }
+      signInWithLinkedIn: async () => { events.push(['oauth-call', 'LinkedIn']); authListener(user); return ownLinkedIn ? linkedin.promise : Promise.race([oauth.promise, linkedin.promise]); }
     },
     signupForm: { addEventListener: (_event, callback) => { submit = callback; } },
     loginForm: { addEventListener: (_event, callback) => { loginSubmit = callback; } },
@@ -619,6 +620,22 @@ test('a sign in that ends while a newer one owns the page neither rechecks the s
   await settle();
   assert.equal(h.events.filter(event => event[0] === 'fetch').length, 1);
   assert.deepEqual(h.redirects, []);
+});
+
+test('a newer sign in that ends without one joins the checkout an older one already asked for', async () => {
+  const h = harness({ plan: 'pro', ownLinkedIn: true });
+  h.authReady.resolve(h.user);
+  h.signInWith('Google');                 // Its popup is open.
+  const linkedIn = h.signInWith('LinkedIn'); // A second one, the newest on the page.
+  h.oauth.resolve({ success: true, user: h.user }); // Google completes and asks for its checkout.
+  await settle();
+  assert.equal(h.events.filter(event => event[0] === 'fetch').length, 1);
+  h.linkedin.resolve({ success: false }); // The LinkedIn popup is closed: it rechecks the session.
+  await linkedIn; await settle();
+  assert.equal(h.events.filter(event => event[0] === 'fetch').length, 1, 'still one checkout request');
+  h.checkout.resolve({ ok: true, json: async () => ({ ok: true, url: 'https://checkout.stripe.test/session' }) });
+  await settle();
+  assert.deepEqual(h.redirects, ['https://checkout.stripe.test/session'], 'and one navigation');
 });
 
 test('signup CTA mode opens signup without a plan, preserving plan precedence', () => {

@@ -125,31 +125,40 @@ function planRequiresPayment(plan) {
 // at once.
 // `restoredSession`: the session was already here when the page loaded, so its
 // token may predate an email verification and is refreshed first.
+// One checkout round trip at a time: whoever asks while one is under way (a
+// session check, a second sign in) joins it instead of starting another.
+let checkoutUnderWay = null;
 async function handlePostAuthRedirect(plan, { restoredSession = false } = {}) {
   if (planRequiresPayment(plan)) {
-    // This page stays open for the round trip, so it sends the signup event
-    // of an account it has just created itself.
-    sendHeldSignup(authManager.getCurrentUser(), { fromThisPage: true });
-    try {
-      // A sign in on this page has just been issued its token: no refresh.
-      const idToken = await authManager.getCurrentUser()?.getIdToken?.(restoredSession);
-      const analytics = await window.JHA?.cookieConsent?.getCheckoutAnalyticsContext?.();
-      const res = await fetch('/api/stripe-checkout', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}) },
-        body: JSON.stringify({ plan, startTrial: plan === 'trial', forceNew: plan === 'trial', ...(analytics ? { analytics } : {}) })
-      });
-      const data = await res.json();
-      if (data && data.ok && data.url) { navigate(data.url); return; }
-    } catch (error) {
-      console.error('Checkout error:', error);
+    if (!checkoutUnderWay) {
+      checkoutUnderWay = goToCheckout(plan, restoredSession).finally(() => { checkoutUnderWay = null; });
     }
-    navigate('pricing.html');
-  } else {
-    sessionStorage.removeItem('selectedPlan');
-    try { localStorage.removeItem('selectedPlan'); } catch (_) {}
-    navigate(authenticatedDestination());
+    return checkoutUnderWay;
   }
+  sessionStorage.removeItem('selectedPlan');
+  try { localStorage.removeItem('selectedPlan'); } catch (_) {}
+  navigate(authenticatedDestination());
+}
+
+async function goToCheckout(plan, restoredSession) {
+  // This page stays open for the round trip, so it sends the signup event
+  // of an account it has just created itself.
+  sendHeldSignup(authManager.getCurrentUser(), { fromThisPage: true });
+  try {
+    // A sign in on this page has just been issued its token: no refresh.
+    const idToken = await authManager.getCurrentUser()?.getIdToken?.(restoredSession);
+    const analytics = await window.JHA?.cookieConsent?.getCheckoutAnalyticsContext?.();
+    const res = await fetch('/api/stripe-checkout', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}) },
+      body: JSON.stringify({ plan, startTrial: plan === 'trial', forceNew: plan === 'trial', ...(analytics ? { analytics } : {}) })
+    });
+    const data = await res.json();
+    if (data && data.ok && data.url) { navigate(data.url); return; }
+  } catch (error) {
+    console.error('Checkout error:', error);
+  }
+  navigate('pricing.html');
 }
 
 // The plan chosen on the pricing page counts only while that choice is fresh.
@@ -730,7 +739,7 @@ document.addEventListener('DOMContentLoaded', async function() {
     
     // Show loading state
     const originalText = submitBtn.textContent;
-    startAuthFlow();
+    const thisFlow = startAuthFlow();
     // An email login accepts nothing: drop any acceptance an earlier sign in
     // attempt in this tab still holds, so it can never bind to this account.
     clearHeldTermsAcceptance();
@@ -760,7 +769,7 @@ document.addEventListener('DOMContentLoaded', async function() {
       showError(loginError, 'An unexpected error occurred. Please try again.');
       submitBtn.textContent = originalText;
       submitBtn.disabled = false;
-    } finally { loginInProgress = false; }
+    } finally { if (authFlowStarts === thisFlow) loginInProgress = false; }
   });
   
   // ===== EMAIL/PASSWORD SIGNUP =====
@@ -827,7 +836,7 @@ document.addEventListener('DOMContentLoaded', async function() {
     
     // Show loading state
     const originalText = submitBtn.textContent;
-    startAuthFlow();
+    const thisFlow = startAuthFlow();
     submitBtn.textContent = 'Creating account...';
     submitBtn.disabled = true;
     restoreButtonOnReturn(submitBtn, originalText);
@@ -891,7 +900,7 @@ document.addEventListener('DOMContentLoaded', async function() {
       showError(signupError, 'An unexpected error occurred. Please try again.');
       submitBtn.textContent = originalText;
       submitBtn.disabled = false;
-    } finally { loginInProgress = false; }
+    } finally { if (authFlowStarts === thisFlow) loginInProgress = false; }
   });
   
   // ===== FORGOT PASSWORD (MODAL) =====
