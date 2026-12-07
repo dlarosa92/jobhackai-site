@@ -2442,6 +2442,9 @@
 
   function tickTimer() {
     if (!state.startedAtMs) return;
+    // A running session counts as activity for the other tabs' inactivity
+    // timers: the candidate may speak for a long time without touching the page.
+    if (window.JHASessionActivity && typeof window.JHASessionActivity.note === 'function') window.JHASessionActivity.note();
     var remaining = remainingSeconds();
     var counting = !!state.interviewStartedAtMs;
     var timerEl = $('vi-timer');
