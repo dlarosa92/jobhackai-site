@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { webcrypto } from 'node:crypto';
 import { sqliteD1 } from './sqlite-d1-helper.mjs';
 import { PREVIEW_SQL, applySql, approvalUseSql, receiptSql } from '../../../scripts/lib/stale-api-claim-release-core.mjs';
-import { failureCode, parseArgs, run } from '../../../scripts/stale-api-claim-release.mjs';
+import { READ_RETRY_DELAY_MS, failureCode, parseArgs, run } from '../../../scripts/stale-api-claim-release.mjs';
 import { admitAccountOperation, beginDeletionAdmission, assertDeletionOperationsFinished } from '../account-deletion-admission.js';
 if (!globalThis.crypto) globalThis.crypto = webcrypto;
 
@@ -374,5 +374,73 @@ test('the documented receipts checks pass for a correct run after a released acc
     // A claim removed in any other way is reported.
     await db.prepare("DELETE FROM account_operation_claims WHERE id='old-hotel'").run();
     assert.deepEqual((await query(db)(null, check))[0], { ...clean, claim_removed: 2, removed_without_deletion: 1 }, env);
+  }
+});
+
+// D1 has failed a read right after an apply write, then answered the same read
+// normally. failAt picks which statements fail, by kind and index, and throws
+// the single code d1Query reduces every failure to.
+function flakyQuery(db, failAt) {
+  const calls = [], waits = [];
+  const kind = sql => sql === PREVIEW_SQL ? 'preview' : sql.includes('INSERT INTO') ? 'apply' : 'other';
+  const query = async (env, sql) => {
+    const call = { env, kind: kind(sql), sql };
+    calls.push(call);
+    const failed = failAt(call, calls.filter(c => c.kind === call.kind).length - 1, calls);
+    if (failed === 'before') throw Error('reconciliation_database_request_failed');
+    const rows = (await db.prepare(sql).all()).results;
+    if (failed === 'after') throw Error('reconciliation_database_request_failed');
+    return rows;
+  };
+  return { calls, waits, query, wait: async ms => { waits.push(ms); }, kinds: () => calls.map(c => c.kind) };
+}
+const afterApply = calls => calls.length > 1 && calls.at(-2).kind === 'apply';
+
+test('a preview read that fails once right after an apply is retried after the injected delay and the run completes', async t => {
+  for (const env of ['qa', 'prod']) {
+    const { db } = setup(t); await fixtures(db);
+    const flaky = flakyQuery(db, (call, _n, calls) => call.kind === 'preview' && afterApply(calls) ? 'before' : null);
+    const argv = env === 'prod' ? prodApply('issue-1') : [`--env=${env}`, '--apply', '--batch=qa-test-1', '--operator=test'];
+    const applied = await run(parseArgs(argv), { query: flaky.query, wait: flaky.wait });
+    assert.equal(applied.receipts.released, 3, env); assert.equal(applied.after.releasable_claims, 0, env);
+    assert.deepEqual(flaky.waits, [READ_RETRY_DELAY_MS], env);
+    assert.equal(READ_RETRY_DELAY_MS, 10000);
+    // The output names the retry, so the run stays auditable.
+    assert.equal(applied.read_retries, 1, env);
+    // One write, then the failed read and its single retry.
+    assert.deepEqual(flaky.kinds(), [...(env === 'prod' ? ['other'] : []),
+      'preview', 'preview', 'apply', 'preview', 'preview', 'other', 'preview'], env);
+    assert.equal(await receipts(db), 3);
+  }
+  // Every read retries the same way: the receipts read and a dev preview.
+  const { db } = setup(t); await fixtures(db);
+  const flaky = flakyQuery(db, (call, n) => (call.kind === 'other' || call.kind === 'preview') && n === 0 ? 'before' : null);
+  const applied = await run(parseArgs(['--env=dev', '--apply', '--batch=dev-test-1', '--operator=test']), { query: flaky.query, wait: flaky.wait });
+  assert.equal(applied.receipts.released, 3); assert.deepEqual(flaky.waits, [10000, 10000]);
+  assert.equal(applied.read_retries, 2);
+});
+test('a read that fails twice aborts the run with the existing error and nothing runs after it', async t => {
+  const { db } = setup(t); await fixtures(db);
+  const flaky = flakyQuery(db, (call, n) => call.kind === 'preview' && n >= 2 ? 'before' : null);
+  await assert.rejects(run(parseArgs(['--env=qa', '--apply', '--batch=qa-test-1', '--operator=test']), { query: flaky.query, wait: flaky.wait }),
+    error => { assert.equal(error.message, 'reconciliation_database_request_failed'); assert.equal(failureCode(error), error.message); return true; });
+  assert.deepEqual(flaky.waits, [READ_RETRY_DELAY_MS]);
+  assert.deepEqual(flaky.kinds(), ['preview', 'preview', 'apply', 'preview', 'preview']);
+  // The write before the failed read stands; it is not repeated.
+  assert.equal(await receipts(db), 3);
+  // A preview run fails the same way after one retry.
+  const preview = flakyQuery(db, () => 'before');
+  await assert.rejects(run(parseArgs(['--env=prod']), { query: preview.query, wait: preview.wait }), /^Error: reconciliation_database_request_failed$/);
+  assert.deepEqual(preview.kinds(), ['preview', 'preview']); assert.deepEqual(preview.waits, [READ_RETRY_DELAY_MS]);
+});
+test('a failed apply write is never retried, whether or not it reached the database', async t => {
+  for (const when of ['before', 'after']) {
+    const { db } = setup(t); await fixtures(db);
+    const flaky = flakyQuery(db, call => call.kind === 'apply' ? when : null);
+    await assert.rejects(run(parseArgs(['--env=qa', '--apply', '--batch=qa-test-1', '--operator=test']), { query: flaky.query, wait: flaky.wait }),
+      /^Error: reconciliation_database_request_failed$/, when);
+    assert.deepEqual(flaky.kinds(), ['preview', 'preview', 'apply'], when);
+    assert.deepEqual(flaky.waits, [], when);
+    assert.equal(await receipts(db), when === 'after' ? 3 : 0, when);
   }
 });

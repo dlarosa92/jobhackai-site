@@ -17,6 +17,7 @@ import { saveCookieConsent } from './consent-storage.js';
 
 import { sanitizeRoleSpecificFeedback } from './feedback-validator.js';
 import { tombstoneEmailHash } from './tombstone-email.js';
+import { redactId } from './stripe-environment.js';
 
 /**
  * Resolve the D1 binding from the environment.
@@ -390,7 +391,7 @@ export async function updateUserPlan(env, authId, {
       'SELECT id FROM users WHERE auth_id = ?'
     ).bind(authId).first();
     if (!existingUser) {
-      console.warn('[DB] updateUserPlan: user not found, skipping plan update for:', authId);
+      console.warn('[DB] updateUserPlan: user not found, skipping plan update for:', redactId(authId));
       return false;
     }
 
@@ -498,7 +499,7 @@ export async function updateUserPlan(env, authId, {
     const query = `UPDATE users SET ${updates.join(', ')} WHERE auth_id = ?`;
     await db.prepare(query).bind(...binds).run();
 
-    console.log('[DB] Updated user plan:', { authId, plan });
+    console.log('[DB] Updated user plan:', { authId: redactId(authId), plan });
     return true;
   } catch (error) {
     const errMsg = String(error?.message || '');
@@ -1947,7 +1948,7 @@ export async function resetFeatureDailyUsage(env, authId, feature) {
       'SELECT id FROM users WHERE auth_id = ?'
     ).bind(authId).first();
     if (!d1User || !d1User.id) {
-      console.warn('[DB] User not found for resetFeatureDailyUsage:', authId);
+      console.warn('[DB] User not found for resetFeatureDailyUsage:', redactId(authId));
       return false;
     }
 
@@ -1958,7 +1959,7 @@ export async function resetFeatureDailyUsage(env, authId, feature) {
     ).bind(d1User.id, feature).run();
 
     console.log('[DB] Reset feature daily usage:', {
-      authId,
+      authId: redactId(authId),
       userId: d1User.id,
       feature,
       deletedRows: result.meta?.changes || 0
@@ -1992,7 +1993,7 @@ export async function resetUsageEvents(env, authId, feature) {
       'SELECT id FROM users WHERE auth_id = ?'
     ).bind(authId).first();
     if (!d1User || !d1User.id) {
-      console.warn('[DB] User not found for resetUsageEvents:', authId);
+      console.warn('[DB] User not found for resetUsageEvents:', redactId(authId));
       return false;
     }
 
@@ -2003,7 +2004,7 @@ export async function resetUsageEvents(env, authId, feature) {
     ).bind(d1User.id, feature).run();
 
     console.log('[DB] Reset usage events:', {
-      authId,
+      authId: redactId(authId),
       userId: d1User.id,
       feature,
       deletedRows: result.meta?.changes || 0

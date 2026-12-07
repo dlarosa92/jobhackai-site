@@ -126,7 +126,7 @@ export async function onRequest(context) {
         const stripeMessage = errData?.error?.message || errText || 'stripe_checkout_error';
         const responseStatus = sessionRes.status >= 400 && sessionRes.status < 500 ? 400 : 500;
         console.log('[BILLING-UPGRADE] Checkout session failed', {
-          uid,
+          uid: redactId(uid),
           targetPlan,
           status: sessionRes.status,
           error: stripeMessage
@@ -148,10 +148,10 @@ export async function onRequest(context) {
 
     if (currentPlanRank > targetPlanRank) {
       console.log('[BILLING-UPGRADE] Downgrade requested', {
-        uid,
+        uid: redactId(uid),
         currentPlan,
         targetPlan,
-        subId: bestSub.id
+        subId: redactId(bestSub.id)
       });
       const scheduleResult = await scheduleDowngrade(env, bestSub, targetPlan, source);
       if (!scheduleResult.ok) {
@@ -168,10 +168,10 @@ export async function onRequest(context) {
 
     if (currentPlanRank === targetPlanRank && !isTrialing) {
       console.log('[BILLING-UPGRADE] Already on plan', {
-        uid,
+        uid: redactId(uid),
         currentPlan,
         targetPlan,
-        subId: bestSub.id
+        subId: redactId(bestSub.id)
       });
       return json({ ok: false, code: 'ALREADY_ON_PLAN', plan: currentPlan }, 409, origin, env);
     }
@@ -183,8 +183,8 @@ export async function onRequest(context) {
 
     if (!itemId || !targetPriceId) {
       console.log('[BILLING-UPGRADE] Missing subscription item or price', {
-        uid,
-        subId: bestSub.id,
+        uid: redactId(uid),
+        subId: redactId(bestSub.id),
         itemId,
         targetPriceId
       });
@@ -466,10 +466,10 @@ async function cancelOtherSubscriptions(env, subs, keepSubId) {
     try {
       const res = await stripe(env, `/subscriptions/${sub.id}`, { method: 'DELETE' });
       if (!res.ok) {
-        console.warn('[BILLING-UPGRADE] Failed to cancel extra subscription', sub.id, res.status);
+        console.warn('[BILLING-UPGRADE] Failed to cancel extra subscription', redactId(sub.id), res.status);
       }
     } catch (e) {
-      console.warn('[BILLING-UPGRADE] Error canceling extra subscription', sub.id, e?.message || e);
+      console.warn('[BILLING-UPGRADE] Error canceling extra subscription', redactId(sub.id), e?.message || e);
     }
   }
 }

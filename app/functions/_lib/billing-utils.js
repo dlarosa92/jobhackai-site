@@ -413,7 +413,7 @@ export function pickBestSubscription(subs, env) {
   if (scored.length > 1) {
     console.log('[BILLING-UTILS] Multiple active subscriptions detected', {
       count: scored.length,
-      chosen: scored[0]?.sub?.id
+      chosen: redactId(scored[0]?.sub?.id)
     });
   }
 
