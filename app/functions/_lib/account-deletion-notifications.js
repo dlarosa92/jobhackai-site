@@ -17,22 +17,25 @@ export async function deliverDeletionNotifications(env) {
   const oldReceipt=`n.email IS NULL AND n.state IN ('sent','expired') AND julianday(n.created_at)<julianday('now','-90 days')`;
   // Retention runs in every INACTIVITY_MODE and whatever the sending setting:
   // these notices also follow user requested deletions, so their addresses
-  // must expire even where inactivity cleanup only audits.
+  // must expire even where inactivity cleanup only audits. It covers every
+  // notice whatever INACTIVITY_TEST_UID says, as does the expired address
+  // count: retention changes no account and sends nothing, and only sending
+  // below is limited to the test account.
   // Redaction never grants a retry or takes over an execution. An already
   // in-flight call may record its result without restoring the address.
   const redacted=await db.prepare(`UPDATE account_deletion_notifications SET email=NULL,state='expired',
     next_attempt_at=NULL,last_error_code='notification_retention_expired' WHERE job_id IN (
-      SELECT n.job_id FROM account_deletion_notifications n JOIN account_deletion_jobs j ON j.id=n.job_id
-      WHERE ${scopeSql} AND ${expired} ORDER BY n.expires_at,n.job_id LIMIT ?)`)
-    .bind(scope,scope,RETENTION_BATCH).run();
+      SELECT n.job_id FROM account_deletion_notifications n
+      WHERE ${expired} ORDER BY n.expires_at,n.job_id LIMIT ?)`)
+    .bind(RETENTION_BATCH).run();
   result.addresses_redacted=redacted.meta?.changes||0;
   const purged=await db.prepare(`DELETE FROM account_deletion_notifications WHERE job_id IN (
-    SELECT n.job_id FROM account_deletion_notifications n JOIN account_deletion_jobs j ON j.id=n.job_id
-    WHERE ${scopeSql} AND ${oldReceipt} ORDER BY n.created_at,n.job_id LIMIT ?)`)
-    .bind(scope,scope,RETENTION_BATCH).run();
+    SELECT n.job_id FROM account_deletion_notifications n
+    WHERE ${oldReceipt} ORDER BY n.created_at,n.job_id LIMIT ?)`)
+    .bind(RETENTION_BATCH).run();
   result.receipts_purged=purged.meta?.changes||0;
   result.expired_addresses_remaining=await db.prepare(`SELECT COUNT(*) AS n FROM account_deletion_notifications n
-    JOIN account_deletion_jobs j ON j.id=n.job_id WHERE ${scopeSql} AND ${expired}`).bind(scope,scope).first('n');
+    WHERE ${expired}`).first('n');
   const candidates=await db.prepare(`SELECT n.job_id FROM account_deletion_notifications n
     JOIN account_deletion_jobs j ON j.id=n.job_id
     WHERE ${scopeSql} AND j.phase='complete' AND n.state='pending' AND n.attempts<3

@@ -211,6 +211,26 @@ test('scheduled retention backlog fails the tick in every mode and holds only th
   assert.equal(cleared.failed,0);assert.equal(cleared.cursor_advanced,true);
   assert.equal(await f.db.prepare('SELECT COUNT(*) AS n FROM account_deletion_notifications WHERE email IS NOT NULL').first('n'),0);assert.equal(f.sent().length,0);
 });
+test('scheduled retention covers every account while QA sending reaches only INACTIVITY_TEST_UID',async t=>{
+  const f=setup(t);acceptedWarning(f);assert.equal((await f.run()).completed,1);assert.equal(f.sent().length,0);
+  const rows=[];for(let i=0;i<101;i++)rows.push(`INSERT INTO account_deletion_jobs(id,auth_id,phase,kv_keys_json) VALUES('job${i}','gone${i}','complete','[]');
+    INSERT INTO account_deletion_admissions(id,auth_id,origin,state) VALUES('job${i}','gone${i}','user_request','complete');
+    INSERT INTO account_deletion_notifications(job_id,email,expires_at) VALUES('job${i}','gone${i}@example.test','2000-01-01');`);
+  f.db.exec(rows.join('\n')+`INSERT INTO account_deletion_jobs(id,auth_id,phase,kv_keys_json) VALUES('job-other','other','complete','[]');
+    INSERT INTO account_deletion_admissions(id,auth_id,origin,state) VALUES('job-other','other','user_request','complete');
+    INSERT INTO account_deletion_notifications(job_id,email) VALUES('job-other','other@example.test');`);
+  const other=()=>f.db.prepare("SELECT * FROM account_deletion_notifications WHERE job_id='job-other'").first();
+  const before=await other();delete f.env.INACTIVITY_MODE;
+  const first=await f.run();assert.equal(first.mode,'audit');assert.equal(first.notifications.sending,'enabled');
+  assert.equal(first.notifications.addresses_redacted,100);assert.equal(first.notifications.expired_addresses_remaining,1);
+  assert.equal(first.retention_failed,1);assert.equal(first.failed,0);assert.equal(first.uncertain,0);
+  assert.equal(first.notifications.eligible,1);assert.equal(first.notifications.accepted,1);
+  assert.equal(f.sent().length,1);assert.deepEqual(JSON.parse(f.sent()[0].body).to,['owner@example.test']);
+  await f.tick();
+  assert.equal(await f.db.prepare("SELECT COUNT(*) AS n FROM account_deletion_notifications WHERE email IS NOT NULL AND job_id<>'job-other'").first('n'),0);
+  assert.equal(await f.db.prepare("SELECT COUNT(*) AS n FROM account_deletion_notifications WHERE state='expired'").first('n'),101);
+  assert.deepEqual(await other(),before);assert.equal(f.sent().length,1);
+});
 const tombstoneEmail=(f,uid)=>f.db.prepare('SELECT email FROM deleted_auth_ids WHERE auth_id=?').bind(uid).first('email');
 function cleanerLogs(t) {
   const lines=[];t.mock.method(console,'log',(...args)=>{if(String(args[0]).startsWith('[inactive-cleaner]'))lines.push(JSON.stringify(args));});
