@@ -1,12 +1,13 @@
 # Release parity
 
-`app/scripts/release-parity.mjs` proves that environments match before and after a release, at three levels: the D1 schema, the repository content of the deploying branches, and the files the deployed sites actually serve. It is a local operator tool. It only reads: it never writes to a database, never changes a branch and never fetches from git. Every command prints one JSON report on stdout.
+`app/scripts/release-parity.mjs` proves that environments match before and after a release, at four levels: the D1 schema, the repository content of the deploying branches, the files the deployed sites actually serve, and the code the deployed Workers run. It is a local operator tool. It only reads: it never writes to a database, never changes a branch and never fetches from git. Every command prints one JSON report on stdout.
 
 ```sh
 node app/scripts/release-parity.mjs schema [--envs=dev,qa,prod] [--allow=FILE] [--pragma-fallback]
 node app/scripts/release-parity.mjs content --from=REF --to=REF [--allow=FILE]
 node app/scripts/release-parity.mjs served --env=ENV (--against-env=ENV | --commit=REF)
     [--site=app|marketing|both] [--allow=FILE] [--paths-from=REF,REF] [--concurrency=N] [--html=strict|report]
+node app/scripts/release-parity.mjs workers --env=ENV [--commit=REF]
 ```
 
 Environments are `dev`, `qa` and `prod`, deployed from `dev0`, `develop` and `main` (AGENTS.md promotion rules).
@@ -16,6 +17,7 @@ Environments are `dev`, `qa` and `prod`, deployed from `dev0`, `develop` and `ma
 1. After every database step (dev, then QA, then production): `schema`, to see that the migration landed and nothing else drifted.
 2. Before a promotion: `content` between the two branches, to list every path the promotion would carry.
 3. After every deploy: `served --commit` to prove the environment serves the merged commit, and `served --against-env` to compare two environments directly.
+4. After every merge into a deploying branch, and on the commit QA signs off: `workers`, from a checkout of that branch, to prove each Worker runs the code of that commit.
 
 Run `git fetch origin dev0 develop main` first. The tool never fetches: it reads `origin/dev0`, `origin/develop` and `origin/main` from the local clone as they are, reports every ref it used with its commit and commit date (`committedAt`) so that a stale ref shows, and stops with `release_parity_ref_unknown` naming the ref when one it needs is missing (a shallow CI checkout, for example).
 
@@ -120,6 +122,31 @@ Everything else that differs is reported.
 * Requests carry no cookies: pages are compared as an anonymous visitor receives them.
 * Only GET requests for the files above are sent. Nothing is posted and no API route is called.
 
+## workers
+
+The Workers under `workers/` are deployed separately from the two sites, and each bundle holds shared modules from `app/functions/_lib`. A change to one of those modules therefore makes a deployed Worker stale even when nothing under `workers/` changed. Only the voice Worker is deployed by CI (`.github/workflows/release-voice-deadlines.yml`, when a listed path changes); the other three are deployed by hand.
+
+```sh
+git fetch origin develop && git checkout --detach origin/develop
+(cd workers/analytics-delivery && npm ci --ignore-scripts)
+(cd workers/voice-deadlines && npm ci --ignore-scripts)
+node app/scripts/release-parity.mjs workers --env=qa --commit=origin/develop
+```
+
+For each Worker in `WORKERS` (`app/scripts/lib/worker-parity-core.mjs`) the command:
+
+1. Builds the Worker from this checkout with `wrangler deploy --dry-run --env <section> --outdir <temporary directory>` through the pinned wrangler helper. A dry run bundles exactly as a deploy does and uploads nothing.
+2. Reads the modules the environment's script serves now, with one GET of the script content from the Cloudflare API. It needs `CLOUDFLARE_API_TOKEN` with Workers Scripts read access; the token goes to `api.cloudflare.com` only.
+3. Compares the SHA-256 of every module by name. Source maps and the dry run's README are not modules.
+
+The checkout is the thing compared. The command stops with `release_parity_checkout_dirty` when a tracked file under `workers/` or `app/functions/_lib` has an uncommitted change, and with `release_parity_checkout_mismatch` when `--commit` names another commit than `HEAD`. The report names the commit, and for each Worker the script, `equal`, the module names that differ and both hashes. A Worker that cannot be built (run `npm ci --ignore-scripts` in its folder first) or read is reported with an error code and counted in `errors`; the others are still compared.
+
+Exit 0 only when every Worker is identical, 1 when one differs, 2 when one could not be checked.
+
+Not compared: bindings, variables, secrets, schedules and compatibility settings, which are not part of a module (the configuration tables of a release cover them). Two builds are equal only with the same bundler, so a Worker deployed with another wrangler version than the pinned one can differ byte for byte with equal sources; the Workers with a `package.json` pin the same version.
+
+When a Worker differs, redeploy it from the branch of its environment (`wrangler deploy --env <section>` in its folder, dev first; never without `--env`), then run the command again. For the voice Worker, prefer fixing the path list of its workflow: `scripts/voice-release-preflight-paths.test.mjs` fails when the Worker imports a module that the list does not name.
+
 ## Allowlist
 
 The default is `app/scripts/release-parity-allowlist.json`. `--allow=FILE` replaces it for that run; the two are not merged. The file is strict JSON, `version` 1, with three optional lists. An unknown key, a missing field or a reason shorter than ten characters is refused.
@@ -172,6 +199,8 @@ const { ok, differences } = compareServed({ files, left: served, right: expected
 node --test app/functions/_lib/__tests__/release-parity.test.mjs
 ```
 
+`app/functions/_lib/__tests__/worker-parity.test.mjs` runs in the same workflow. It checks the Worker table against every `workers/*/wrangler.toml` and `wrangler.jsonc`, and uses temporary git repositories, an injected build and an in memory fetch: no wrangler, no credentials, no deployed Worker.
+
 ## First runs, 2026-12-06
 
 With the refs of that afternoon: origin/dev0 a51827cd (which has the deploy stamp step), origin/develop 53734f1d and origin/main de2114a9. The served runs read public pages only; the schema run read D1 metadata only.
@@ -181,3 +210,7 @@ With the refs of that afternoon: origin/dev0 a51827cd (which has the deploy stam
 * `served` against the deployed branch, both sites: dev against origin/dev0 and QA against origin/develop, 379 of 380 files identical each and the `pricing-a.html` redirect allowed, exit 0 in about 5 seconds.
 * `content`: origin/develop to origin/dev0, 51 changed paths, all 51 differences; origin/main to origin/develop, 444 changed, all 444 differences. No content exception is declared.
 * `schema --envs=dev,qa,prod` against the three D1 databases, SELECT only: exit 1. The dev and QA schemas are identical. QA against production: 10 differences, exactly the objects planned for production at release (migration 036's table, two indexes and trigger, the four migration 002 indexes, `idx_first_snapshot_user_id` and the migration 010 index), each missing in production. 0 violations. The first run, with an allowlist that still declared the directory intake dev only, reported 4 violations: that intake's table and indexes exist in QA and production too. The allowlist was corrected.
+
+## First workers run, 2026-12-07
+
+`workers --env=dev` from origin/dev0 c71f45da: exit 1. Three Workers identical; the voice Worker differed, because a shared module it bundles had changed without a path of its release workflow changing. The differing lines were definitions the Worker never calls. The workflow now lists every module the Worker imports.
