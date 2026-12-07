@@ -61,7 +61,20 @@ export function d1Query(environment,sql,{execute}={}) {
   try {return d1Execute(databaseId,sql,{execute,timeout:60000,maxBuffer:2*1024*1024});}
   catch {throw Error('reconciliation_database_request_failed');}
 }
-export async function run(args,{query=d1Query,now=Date.now}={}) {
+// Each argument is read once and must be a plain string (apply: true or
+// absent), so the target that is checked is the target that is sent.
+function plainArgs(args) {
+  const result={apply:args.apply===true};
+  for(const name of ['env','job','operation','voice-call','voice-legacy','report','review','receipt']) {
+    const value=args[name];
+    if(value===undefined || value===null || value===false || value==='')continue;
+    if(typeof value!=='string')throw Error('reconciliation_argument_invalid');
+    result[name]=value;
+  }
+  return result;
+}
+export async function run(input,{query=d1Query,now=Date.now}={}) {
+  const args=plainArgs(input);
   // Reserve a private output path before any possible remote write. Never
   // overwrite the review evidence or an earlier report.
   const selected=target(args),{core,id,key,column}=selected;

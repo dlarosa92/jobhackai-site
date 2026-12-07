@@ -175,6 +175,10 @@ The tool admits this operation, and only this one, through a frozen allowlist in
 
 Fill the review's evidence as follows. Set `invocation.status` to `terminated`, `invocation.executionToken` to the operation ID, `invocation.observedAt` to the time you confirm the platform bound and `invocation.reference` to `developers.cloudflare.com/workers/platform/limits`. Set `providers.status` to `storage_only` and `pendingRequests` to `false`. Set `providers.reference` to the private record of the storage review, which covers the account's ownership and remaining references. Set `providers.observedAt` to when that review was made. It must not be earlier than `invocation.observedAt` or more than 30 minutes before the apply.
 
+The plan refuses evidence whose times do not fit: `invocation.observedAt` must be at or after the claim's `created_at`, `providers.observedAt` must be at or after `invocation.observedAt`, not in the future, and at most 30 minutes old when the apply runs. If the storage review cannot be completed, or any of it is unresolved, stop: the hold stays and nothing is applied.
+
+After the receipt is confirmed, remove the entry from `PRODUCTION_RELEASES` in a follow up change, so that production application is held for every target again. The entry cannot release anything twice (a finished claim is not releasable), but an empty allowlist is the resting state.
+
 Every step needs the owner's go ahead under rule 5 of AGENTS.md and CLAUDE.md. Follow them in this order:
 
 1. **Dev.** Insert one disposable active retention maintenance claim for a made up auth_id that matches no account, created two hours earlier. Run the commands below with `--env=dev` and the fixture's ID, using the same review shape and the same approval reference. Confirm that the fixture claim is `finished` and its receipt exists, then remove the fixture. On dev and QA the allowlist is not consulted, so these runs validate the exact commands and review rather than the production guard.
