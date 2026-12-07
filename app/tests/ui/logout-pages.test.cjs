@@ -66,7 +66,10 @@ async function site() {
   await context.route('**/*', async route => {
     const request = route.request();
     const url = new URL(request.url());
-    if (request.isNavigationRequest() && request.frame().parentFrame() === null) navigations.push(url.origin + url.pathname);
+    // A navigation a popup starts has no frame yet: it is not one of this context's tabs moving.
+    let topLevel = false;
+    try { topLevel = request.isNavigationRequest() && request.frame().parentFrame() === null; } catch (_) {}
+    if (topLevel) navigations.push(url.origin + url.pathname);
     if (url.hostname === 'www.gstatic.com' && url.pathname.endsWith('/firebase-auth.js')) return route.fulfill({ contentType: 'text/javascript', body: sdkAuth });
     if (url.hostname === 'www.gstatic.com' && url.pathname.endsWith('/firebase-app.js')) return route.fulfill({ contentType: 'text/javascript', body: 'export function initializeApp() { return {}; }' });
     if (url.hostname === 'app.jobhackai.io') return route.fulfill({ contentType: 'text/html', body: '<title>production</title>' });
