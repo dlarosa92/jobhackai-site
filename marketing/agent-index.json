@@ -8,7 +8,7 @@
       "path": "/index.md",
       "title": "JobHackAI | Practice Your Next Interview Out Loud",
       "description": "Practice a live voice mock interview for your target role. Your first interview is free with a feedback preview. Continue with $17/week, $34/month, or five interviews for $39.",
-      "source_sha256": "8efdd91dce6782d05438ed18c7ca51eb314bec7fa44770a048954c32c6999860",
+      "source_sha256": "055179d9876bdfbed980baf6a8cf0aa67e46d4e61c8945ca689f4497e6b4d045",
       "markdown_sha256": "41b55121912843c018a6c58a79c745e7c18a19c8763c3312ee942b8a18fcd436",
       "bytes": 5534
     },
@@ -18,7 +18,7 @@
       "path": "/blog.md",
       "title": "JobHackAI Blog | Job Search Tips, Resume & LinkedIn Guides",
       "description": "Actionable job search tips, resume optimization guides, LinkedIn strategies, and interview prep from the JobHackAI team. Published weekly.",
-      "source_sha256": "deb7280633ee315eee852d5eaa53e1b92f9ff8dbc40047a17949a74b04b0fcd6",
+      "source_sha256": "3d9fe650fb15310ae6e666e835965014280a8668b9a4717579441adf1abf4f1b",
       "markdown_sha256": "0a42df5b632d8be3efd30b3a6b90f7cf1207f5b89fbd26435d330e7144e1ce86",
       "bytes": 5163
     },
@@ -28,7 +28,7 @@
       "path": "/blog/68-5-days-response-gap-job-search-burnout.md",
       "title": "68.5 Days of Nothing: The Psychological Toll of the 2026 Response Gap | JobHackAI Blog",
       "description": "Long hiring timelines can drain job seekers before interviews even begin. Learn how to protect momentum, improve ATS alignment, and prepare while you wait.",
-      "source_sha256": "a1b209eb5ac4f0cf3c9dba89a01270243e73702ebef01936786cefd6c621e400",
+      "source_sha256": "a4b18c9303f915d761bec428506d0c2a32b6195f553b4323cf48de18d632310a",
       "markdown_sha256": "5cc3b7d98267e0dcbc909c2d045d2b5031f9c7d38dfaebbb68c3600b88f11d72",
       "bytes": 8240
     },
@@ -38,7 +38,7 @@
       "path": "/blog/7-day-interview-prep-routine.md",
       "title": "The 7-Day Interview Prep Routine That Builds Real Confidence | JobHackAI Blog",
       "description": "Stop cramming the night before. This structured 7-day interview prep routine builds the deep fluency that lets you answer any question naturally — not robotically — and walk in with genuine confidence.",
-      "source_sha256": "6e40b877e2c91e12895caef98f12331acd2bbbc18f475f800a9794b954007262",
+      "source_sha256": "3e9adaeb6c945641bf4eeb4b7311b25bdc036b124ee25a21f6dbd7ef1ddff2ee",
       "markdown_sha256": "36726596791079a40d92dadc759f14b668b115623a2011fd856b97f6b31fa08d",
       "bytes": 8673
     },
@@ -48,7 +48,7 @@
       "path": "/blog/ats-optimization-playbook.md",
       "title": "The ATS Optimization Playbook: Get Your Resume Past the Bots | JobHackAI Blog",
       "description": "Most resumes are rejected by ATS before a human reads them. This step-by-step playbook shows you exactly how to optimize your resume for ATS filters without losing your voice.",
-      "source_sha256": "45c660f5f7765e8a9b45b1e82df7a98cb67a030c52d68c17d08a4180ffdd42c1",
+      "source_sha256": "b02051df1abee53d84d07fc95b272c42828a482ca8d6e5c7d8ca2c934565134b",
       "markdown_sha256": "cb8ac0a145f76ecc34fdaf27c0549271b9fb1551e6652a2c437fb3992dda0b8f",
       "bytes": 7405
     },
@@ -58,7 +58,7 @@
       "path": "/blog/behavioral-interview-anxiety.md",
       "title": "Behavioral Interview Anxiety: How to Prepare When Speaking Under Pressure | JobHackAI Blog",
       "description": "Build interview answers from your own experience, practice them aloud, and review one change at a time with this practical preparation routine.",
-      "source_sha256": "2afa87ff272e0c8a7ae3173d5f27bd2099575fbfd255ce492947fb010290b01f",
+      "source_sha256": "8cf4c5e851cd37acc0d1fe62b8d2f28adf6a10a10cf9c24023e9119e4924ce81",
       "markdown_sha256": "dea0084b01f99043bf180718f8adeda5642db230994f5c6778f5d954494070f8",
       "bytes": 6484
     },
@@ -68,7 +68,7 @@
       "path": "/blog/below-1-0-leverage-gap-resume.md",
       "title": "Below 1.0: How the New Leverage Gap Is Rewriting the Rules of Your Resume | JobHackAI Blog",
       "description": "The job market has tilted back toward employers. Learn why generic resumes get filtered out faster and how ATS-friendly resume optimization helps candidates adapt.",
-      "source_sha256": "27d7fe450dff4c30e38c95800be72b35aa12765432f89d277f32c58a8ff59786",
+      "source_sha256": "a85267815d89e33fe99a5061328308f8fefd40e9dd68d63ab7c52abdbdb2898b",
       "markdown_sha256": "c7652cfdc9f1167eea9bb6abfd55904af12ff05d1762caca38066716911135d9",
       "bytes": 9346
     },
@@ -88,7 +88,7 @@
       "path": "/blog/credibility-deficit-age-of-autocomplete.md",
       "title": "The Credibility Deficit: How We Lost Our Voice in the Age of Autocomplete | JobHackAI Blog",
       "description": "When AI writes everyone's resume, the polished version of you becomes a liability in the interview. Learn how to stand out by being unmistakably human.",
-      "source_sha256": "b0461efcae4f39f89b5377cb3d29be02d6baa9e9c1695a69e96e223eedb5654f",
+      "source_sha256": "2b6c5b1a9bd7cd5a11f49648bf44ba1e7ad9fc99b0071d156af00599d0d0702b",
       "markdown_sha256": "6d5dc1afdab15baade003c856e0b6026d562a7b9ad464c2d803bc9607fa60881",
       "bytes": 11657
     },
@@ -108,7 +108,7 @@
       "path": "/blog/linkedin-profile-optimization.md",
       "title": "LinkedIn Profile Optimization: Turn Your Profile Into a Recruiter Magnet | JobHackAI Blog",
       "description": "A weak LinkedIn headline costs you interviews every week. Learn how to optimize your LinkedIn profile so recruiters find you, message you, and move you to the top of their shortlists.",
-      "source_sha256": "f1704431bf97decd1b56e614b04e1f2891e6368e30b0f1c4754d149f02a09216",
+      "source_sha256": "3cf6fc5444c42fb6a3706c3188b182c244eeb1263a02b34c3a43eb00c961fabd",
       "markdown_sha256": "1ef4f6424c311bad4fe1aaf53d0a20c6e6c4c5302b737f6b9b277aafad3ebe87",
       "bytes": 7314
     },
@@ -118,7 +118,7 @@
       "path": "/blog/local-services.md",
       "title": "Local Services in Cincinnati & Northern Kentucky | JobHackAI",
       "description": "Explore local service directories and practical comparison guides for mobile detailing, junk removal and EV charger installation in Cincinnati and Northern Kentucky.",
-      "source_sha256": "dc004ea3b53abb6aa8d6d99dece2a1affaa51c3aff99da632e796443393b7617",
+      "source_sha256": "0c2bab3004f3bdba1400d9804696e0e1a6d5f0df82c0c460684a682842e6a260",
       "markdown_sha256": "abb1b140862e0ffd5454b7f530af144d4b528f892a525451c4673878274ea91b",
       "bytes": 3485
     },
@@ -128,7 +128,7 @@
       "path": "/blog/mock-interview-online.md",
       "title": "Mock Interview Online: How to Run a Useful Practice Session | JobHackAI Blog",
       "description": "Choose a relevant question, practice a specific example, and review one change at a time. A practical guide to typed and spoken interview preparation.",
-      "source_sha256": "c0e8f7ac1369bfef00d778b07a7263c9f6229cedc2475aad5fe15a44e91699fd",
+      "source_sha256": "ded6d7be4c2a6752db4692e81824e830a72790d81ad5ae83317df41b1307da09",
       "markdown_sha256": "e94d3ce69538c9913a201c1e38aef41fb56cfea1c97454c09fc7defc31928170",
       "bytes": 6452
     },
@@ -138,7 +138,7 @@
       "path": "/blog/questions-to-ask-the-interviewer.md",
       "title": "Good Questions to Ask in an Interview: How to Prepare Yours | JobHackAI Blog",
       "description": "How to prepare questions for the end of an interview: sort them by what you need to learn, match them to the right person, and drop the ones the conversation already answered.",
-      "source_sha256": "38b1dcb282ce77a8edcece5d748f70995446305b7ad9338fe8b7be1ebe5d1e8a",
+      "source_sha256": "e8442abe43b93cea834311e8d003eed8f4ca926e52cfcbade81bba28a05c06f6",
       "markdown_sha256": "4abde329c397c2ceb8013b4dee4783f1489eaafd7c0c3715a4acaeb689d791c4",
       "bytes": 9779
     },
@@ -148,7 +148,7 @@
       "path": "/blog/second-round-interview-preparation.md",
       "title": "How to Prepare for a Second Round Interview with Multiple Interviewers | JobHackAI Blog",
       "description": "Prepare for a second-round interview with several interviewers. Build a truthful evidence bank, handle repeat questions, and tailor questions to each person.",
-      "source_sha256": "196c81b196c0f81197d81a4a3c74f2a96e46974490345fb76fa9d39147a8a656",
+      "source_sha256": "a05e21ebf23cf3181e6a44b515af1b5a2669c7c99487664c69926934c8e5f275",
       "markdown_sha256": "f0eac839e510c8e7d62bdfff43adaf1dcf94d744b3ef7d32093f7f63ed62e1e3",
       "bytes": 12347
     },
@@ -158,7 +158,7 @@
       "path": "/blog/the-2-percent-rule.md",
       "title": "How to Tailor a Job Application to the Role | JobHackAI Blog",
       "description": "Match your application to a job posting using truthful examples, a relevant resume, and a practical review checklist before you submit.",
-      "source_sha256": "9f4740cb82ea744cbbd85f8897342e0c1bb385119256cd8cca60dd2d3b896cb9",
+      "source_sha256": "8163f70cfb893edea0411cc68f35f446f37b3363a15f2fc2c0af17571075d62b",
       "markdown_sha256": "c41516a829479ca7a2be01aa114178d1dddbb574036cf2aa346558169c3e4edd",
       "bytes": 6641
     },
@@ -168,7 +168,7 @@
       "path": "/blog/what-to-expect-from-a-voice-mock-interview.md",
       "title": "What to expect from a JobHackAI Voice Mock Interview | JobHackAI Blog",
       "description": "See how to choose your role, answer aloud, handle follow-up questions, and review feedback. Includes the free preview and paid full report.",
-      "source_sha256": "a25d5c8d6b205aac03d7ed31969eb8674410d330f5acc296b5c174e1e99e783d",
+      "source_sha256": "62034c4162681f5544364f8fc23018aeab10fec4fb8f0480e573c7d271691d52",
       "markdown_sha256": "b7e242176566b951062e91e2c306394a7945665f01c24661a22dd10e56b285d1",
       "bytes": 5468
     },
@@ -648,7 +648,7 @@
       "path": "/features.md",
       "title": "Voice Mock Interview & Preparation Tools | JobHackAI Features",
       "description": "Take a visual tour of JobHackAI. Explore voice mock interviews, answer-specific feedback, resume rewrites, and free preparation tools with real interface previews.",
-      "source_sha256": "c687f7b97001efb9544faa6a9b0f9727c72868166370e24a33f6f4ec7ec5fd52",
+      "source_sha256": "e600b23a5b98b59cb5bfa590d273336ee977a9a27d844cbaa729dbd1a5dfa178",
       "markdown_sha256": "1f5dcd104d4258783be457d256b7cc0f6f123268091856ec5dde342878e75cf2",
       "bytes": 8635
     },
@@ -658,7 +658,7 @@
       "path": "/interview-questions/index.md",
       "title": "Interview Questions by Role (2026): Real Questions and Sample Answers | JobHackAI",
       "description": "Free role specific interview question guides: what interviewers really ask, why they ask it, and worked sample answers. Then practice answering out loud with a voice mock interview.",
-      "source_sha256": "8d41ff99fddab8fc1041b7888055c3ac4134795e3bc777fc1716406f54c1e01c",
+      "source_sha256": "a194c63aedf9a002588f4663333a7aee58a12745eaf4a12dbcfd4ec2816b7911",
       "markdown_sha256": "e020d621157f35360bfede23e6eb704b6a3de208d32045a1e29f0cb76b7f3f6e",
       "bytes": 2516
     },
@@ -668,7 +668,7 @@
       "path": "/interview-questions/customer-success-manager.md",
       "title": "Customer Success Manager Interview Questions (2026): 12 Real Questions and Sample Answers | JobHackAI",
       "description": "12 customer success manager interview questions for 2026: churn saves, renewals, expansion, and angry customers, with two worked sample answers. Practice out loud with a free AI voice mock interview.",
-      "source_sha256": "4e1388fc94e3ddaa06bebb9b498932c91a28621bcb3d97c579469181d8ca75b5",
+      "source_sha256": "09bc6a361fa3a58882a1b2fb5be64d0585362515a2aef265383779dde131f838",
       "markdown_sha256": "42b477ee06d7d6893554b8e0bc87f20bcffe8c82a81c1f094a20e44dfa972430",
       "bytes": 13701
     },
@@ -678,7 +678,7 @@
       "path": "/interview-questions/data-analyst.md",
       "title": "Data Analyst Interview Questions (2026): 12 Real Questions and Sample Answers | JobHackAI",
       "description": "12 data analyst interview questions for 2026 covering SQL, metrics judgment, stakeholder pushback, and messy data, plus two worked sample answers. Rehearse them out loud with a free AI voice mock interview.",
-      "source_sha256": "a3b2ef1a473650d6682584ca01208f2cd21663b3cb61e35c8e55125b3d52a143",
+      "source_sha256": "c18fd4f99381e7bddfd1aa445a48a756514dfe585b264518bc0e5043f3446510",
       "markdown_sha256": "7535d01c0c187d4dc47430369932fc024ff5d5e9618f4760a8970f9bfccc9ec2",
       "bytes": 13479
     },
@@ -688,7 +688,7 @@
       "path": "/interview-questions/financial-analyst.md",
       "title": "Financial Analyst Interview Questions (2026): 12 Real Questions and Sample Answers | JobHackAI",
       "description": "12 financial analyst interview questions for 2026: modeling, variance analysis, forecasting misses, and business partnering, with two worked sample answers. Rehearse out loud with a free AI voice mock interview.",
-      "source_sha256": "044da726d53be2c707a79daf39ab41c28d70af7ddd23796f9c577887cf0cd4ec",
+      "source_sha256": "d5818904a268446c055bb16aef28f1b47bbc0f012406a64ba7ac2d953fe5399b",
       "markdown_sha256": "a65a1145fbd4566d049c1c24cede1ce0a754eb867da6f12faa1cc7bbc41af463",
       "bytes": 14303
     },
@@ -698,7 +698,7 @@
       "path": "/interview-questions/marketing-manager.md",
       "title": "Marketing Manager Interview Questions (2026): 12 Real Questions and Sample Answers | JobHackAI",
       "description": "12 marketing manager interview questions for 2026: campaign performance, budget defense, attribution, and brand vs growth, with two worked sample answers. Practice out loud with a free AI voice mock interview.",
-      "source_sha256": "3bf3529e77d646a24d512f68b6718c3f6537b36eadd4e7752fc0a6d5a74da534",
+      "source_sha256": "0b86cb94448a9299061fbdc183290a97fa6de9a749baf999116eee6f0266ac66",
       "markdown_sha256": "64347831b7d817e192e6eb76ed280137126cd4e496f0328a296fa63dea3da9dc",
       "bytes": 13952
     },
@@ -708,7 +708,7 @@
       "path": "/interview-questions/product-manager.md",
       "title": "Product Manager Interview Questions (2026): 12 Real Questions and Sample Answers | JobHackAI",
       "description": "12 product manager interview questions for 2026: prioritization, metrics, stakeholder conflict, and product sense, with two worked sample answers. Practice them out loud with a free AI voice mock interview.",
-      "source_sha256": "2b454f5df04343f39c6f3645a333c0b39f573b0e648cd0774fa23b56ab2ec699",
+      "source_sha256": "4f87eb6fb6ee88e8fb9f513e5589bc5d40794bafebc59960f6690417679c384e",
       "markdown_sha256": "007b34d990e10fb220f4d3ba22c29f002cecf282505e5df9bb1dd81d800e53ae",
       "bytes": 13764
     },
@@ -718,7 +718,7 @@
       "path": "/interview-questions/project-manager.md",
       "title": "Project Manager Interview Questions (2026): 12 Real Questions and Sample Answers | JobHackAI",
       "description": "12 project manager interview questions for 2026: slipped timelines, scope creep, stakeholder conflict, and risk, with two worked sample answers. Rehearse out loud with a free AI voice mock interview.",
-      "source_sha256": "d7497a4d5171ece29588753061c2fc85955d813e67c13a1b5b14b9174ee50150",
+      "source_sha256": "df1f0919e9afb67d4a31da73321d1b91c33bafd6ae24676164c5c5e8555396e4",
       "markdown_sha256": "4dcd3ad73af6a84dbd9668975561b5c3b75b678f53fd6a9df5404c622a34a438",
       "bytes": 13472
     },
@@ -728,7 +728,7 @@
       "path": "/interview-questions/registered-nurse.md",
       "title": "Registered Nurse Interview Questions (2026): 12 Real Questions and Sample Answers | JobHackAI",
       "description": "12 registered nurse interview questions for 2026: patient safety, prioritization, escalation, and difficult families, with two worked sample answers. Practice answering out loud with a free AI voice mock interview.",
-      "source_sha256": "819f0cc9915ff320481dcc75d3f30f1b69339f410348d625c90d054ea89d0604",
+      "source_sha256": "1dfc554284dd7ec9308f4d0260c1b44892fb75a8b66b1ff7f8ceb85f0c3bec69",
       "markdown_sha256": "43d0cc85501e339a3ac54326c0c8f7b598941749e14461734f25f6fb9e460dd0",
       "bytes": 13544
     },
@@ -738,7 +738,7 @@
       "path": "/interview-questions/sales-development-representative.md",
       "title": "Sales Development Representative Interview Questions (2026): 12 Real Questions and Sample Answers | JobHackAI",
       "description": "12 SDR interview questions for 2026: cold calling, rejection, quota misses, and live pitch roleplays, with two worked sample answers. Drill them out loud with a free AI voice mock interview.",
-      "source_sha256": "b95262809b338388b434c279910b560d0be82d8d08ae4942c658718726bea319",
+      "source_sha256": "c7ddb1ef32524709e4b63dd813cc9b25fc5e3e2affc8813d82a0e4f9314a7472",
       "markdown_sha256": "1ba368e434c41dcbf76da63125c9106221f682b021f80a66f70973cc0e29892c",
       "bytes": 13426
     },
@@ -748,7 +748,7 @@
       "path": "/interview-questions/software-engineer.md",
       "title": "Software Engineer Interview Questions (2026): 12 Real Questions and Sample Answers | JobHackAI",
       "description": "12 software engineer interview questions for 2026, with what interviewers are really probing for and two worked sample answers. Practice answering out loud with a free AI voice mock interview.",
-      "source_sha256": "03047a3cf7df7f1a244994cc6074330393937e2566bf125d881758a76a869a7c",
+      "source_sha256": "0e46088d6af775d7a7af062f505ec262d34a08c10d5858e408d131e9f4acd462",
       "markdown_sha256": "bce7a4385878d232e701638c7266008c44523b847eee5f1007b673a0d0c694e4",
       "bytes": 13380
     },
@@ -758,7 +758,7 @@
       "path": "/interview-questions/ux-designer.md",
       "title": "UX Designer Interview Questions (2026): 12 Real Questions and Sample Answers | JobHackAI",
       "description": "12 UX designer interview questions for 2026: portfolio walkthroughs, design critique, research tradeoffs, and AI tools, with two worked sample answers. Practice presenting out loud with a free AI voice mock interview.",
-      "source_sha256": "e14072fbfff6535d6e0b56ec5ef69d0cbd954679542bd0f4c88eb7835f1950e4",
+      "source_sha256": "b54e7f64b3e510ea1db008dc04377c71124fec65cc175f86afab1a525503495b",
       "markdown_sha256": "b0fbca70966e5955f61116ad37ce4ce1da5b5cfef75feb446699f84614386725",
       "bytes": 14562
     }
