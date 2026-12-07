@@ -296,6 +296,30 @@ test('an older version never replaces a newer one on record', async t => {
   assert.deepEqual([row.terms_version, row.terms_accepted_at, row.privacy_version, row.privacy_accepted_at], ['2.0', anew, '2026-06-01', anew]);
 });
 
+test('each document is judged by its own version: older Terms are kept while a newer Privacy version is recorded', async t => {
+  const f = setup(t); const accept = await acceptTermsKnowing(['1.0', '2.0'], ['2025-12-16', '2026-06-01']);
+  await ensureUserIdentity(f.env, 'owner', 'owner@example.test');
+  signIn('owner');
+  const first = (await (await accept({ request: termsRequest({ body: { termsVersion: '2.0', privacyVersion: '2025-12-16' } }), env: f.env })).json()).acceptedAt;
+  await pause(5);
+  const mixed = await accept({ request: termsRequest({ body: { termsVersion: '1.0', privacyVersion: '2026-06-01' } }), env: f.env });
+  assert.equal(mixed.status, 200);
+  let row = await f.user('owner');
+  assert.deepEqual([row.terms_version, row.terms_accepted_at], ['2.0', first], 'the newer Terms on record are kept');
+  assert.equal(row.privacy_version, '2026-06-01');
+  assert.ok(row.privacy_accepted_at > first, 'the newer Privacy version is recorded anew');
+  const privacyAt = row.privacy_accepted_at;
+
+  // And the other way round.
+  await pause(5);
+  f.db.exec("UPDATE users SET terms_version = '1.0' WHERE auth_id = 'owner'");
+  await accept({ request: termsRequest({ body: { termsVersion: '2.0', privacyVersion: '2025-12-16' } }), env: f.env });
+  row = await f.user('owner');
+  assert.equal(row.terms_version, '2.0');
+  assert.ok(row.terms_accepted_at > privacyAt, 'the newer Terms are recorded anew');
+  assert.deepEqual([row.privacy_version, row.privacy_accepted_at], ['2026-06-01', privacyAt], 'the newer Privacy version on record is kept');
+});
+
 // Versions are the documents this site has published, not free text. Refusing
 // anything else is certain, so it must not leave an uncertain claim behind.
 test('a version that is not text, or that was never published, is a 400, writes nothing and settles its claim', async t => {

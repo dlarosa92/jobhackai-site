@@ -363,7 +363,10 @@ function send(user, unsaved = null) {
     console.warn('Terms acceptance not confirmed; the next signed in page retries it:', response.status);
     return false;
   };
-  const request = (running ? running.then(start) : start()).catch(error => {
+  // An acceptance the device could not store has nothing to send it later, so
+  // it starts now. One that is stored waits its turn: the next page sends it
+  // if this one leaves first. The server keeps the newest version either way.
+  const request = (running && !unsaved ? running.then(start) : start()).catch(error => {
     console.warn('Terms acceptance not confirmed; the next signed in page retries it:', error?.message || error);
     return false;
   });
