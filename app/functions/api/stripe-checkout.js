@@ -1,11 +1,9 @@
 import { packCheckoutAttemptKey } from '../_lib/checkout-attempt.js';
-import { queueAccountWork, accountOperationEnv } from '../_lib/account-operation-scope.js';
+import { accountOperationEnv } from '../_lib/account-operation-scope.js';
 import { checkoutCancelUrl } from '../_lib/checkout-return.js';
 import { saveCheckoutAttribution } from '../_lib/checkout-attribution.js';
 import { getBearer, verifyFirebaseIdToken } from '../_lib/firebase-auth.js';
-import { isTrialEligible, getUserPlanData, getOrCreateUserByAuthId, getDb } from '../_lib/db.js';
-import { sendEmail } from '../_lib/email.js';
-import { welcomeEmail } from '../_lib/email-templates.js';
+import { isTrialEligible, getUserPlanData, getOrCreateUserByAuthId } from '../_lib/db.js';
 import {
   stripe,
   planToPrice,
@@ -239,23 +237,10 @@ export async function onRequest(context) {
     // auto-create users; first-time subscribers need a row so stripe_customer_id
     // is persisted. Otherwise checkout depends on webhooks for linkage, making
     // billing state recovery fragile when webhooks are delayed or missed.
+    // The welcome email is not sent here: the API middleware sends it once the
+    // account's address is verified (_lib/welcome-email.js).
     try {
-      // Check if user exists before creating to determine if welcome email should be sent.
-      // A record the API middleware created during this same request is new too.
-      const db = getDb(env);
-      const existingUser = db ? await db.prepare('SELECT id FROM users WHERE auth_id = ?').bind(uid).first() : null;
-      const wasNewUser = context.data?.userRecordCreated === true || !existingUser;
-      
       await getOrCreateUserByAuthId(env, uid, email);
-      
-      // Send welcome email for new users (non-blocking)
-      if (wasNewUser && email) {
-        const userName = email.split('@')[0];
-        const { subject, html } = welcomeEmail(userName, env.FRONTEND_URL);
-        queueAccountWork(context, () => sendEmail(env, { to: email, subject, html }).catch((err) => {
-          console.warn('[CHECKOUT] Failed to send welcome email (non-blocking):', err.message);
-        }));
-      }
     } catch (ensureErr) {
       console.warn('⚠️ [CHECKOUT] Failed to ensure user row in D1 (non-fatal):', ensureErr?.message || ensureErr);
     }
