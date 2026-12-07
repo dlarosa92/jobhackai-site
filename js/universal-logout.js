@@ -128,7 +128,9 @@
     if (found || document.readyState !== 'loading') trackerOnPage = found;
     return found;
   }
-  function onActivity(){
+  function onActivity(event){
+    // Only what the person did: not an event a script made up.
+    if (event && event.isTrusted === false) return;
     if (Date.now() - lastActivityNoted < ACTIVITY_EVERY_MS || trackerReports()) return;
     noteActivity();
   }
