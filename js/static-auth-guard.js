@@ -6,10 +6,14 @@
     // Hide page until decision
     document.documentElement.classList.add('auth-pending');
 
+    // The host answers "/login.html" with a redirect to "/login": ask for
+    // that directly. A local static server only knows the file name.
+    var LOGIN_ADDRESS = /^(localhost|127\.0\.0\.1)$|\.local$/.test(location.hostname || '') ? '/login.html' : '/login';
+
     // Respect forced logout cooldown (60s)
     var ts = parseInt(localStorage.getItem('force-logged-out') || '0', 10);
     if (ts && (Date.now() - ts) < 60000) {
-      location.replace('/login.html');
+      location.replace(LOGIN_ADDRESS);
       return;
     }
 
@@ -45,7 +49,7 @@
     }
 
     function redirectToLoggedOutDestination() {
-      try { location.replace('/login.html'); } catch (_) {}
+      try { location.replace(LOGIN_ADDRESS); } catch (_) {}
     }
 
     // Cross-tab logout sync. js/universal-logout.js, loaded by every page
@@ -91,7 +95,7 @@
         try { document.dispatchEvent(new CustomEvent('jha-preview-mode')); } catch (_) {}
       } else {
         console.log('⏰ Static auth guard resolved unauthenticated, redirecting to login');
-        location.replace('/login.html');
+        location.replace(LOGIN_ADDRESS);
       }
     }
 
@@ -154,6 +158,6 @@
     checkAndReveal();
   } catch (_) {
     // Fail safe: if guard errors, go conservative
-    try { location.replace('/login.html'); } catch (_) {}
+    try { location.replace(LOGIN_ADDRESS); } catch (_) {}
   }
 })();

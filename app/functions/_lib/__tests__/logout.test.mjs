@@ -24,7 +24,7 @@ const logoutSource = navigationSource.slice(navigationSource.indexOf('async func
 assert.ok(logoutSource.startsWith('async function logout(e) {') && logoutSource.length > 500, 'logout() found in js/navigation.js');
 
 // `signOut`: 'ok', 'throws' or 'missing' (the auth script did not load).
-function navigationPage({ signOut = 'ok' } = {}) {
+function navigationPage({ signOut = 'ok', hostname = 'app.jobhackai.io' } = {}) {
   const steps = [], signOutArguments = [];
   const sessionStorage = storage({ selectedPlan: 'x' });
   const localStorage = storage({ 'user-authenticated': 'true', 'user-plan': 'pro', 'firebase:authUser:key:[DEFAULT]': '{}' });
@@ -38,7 +38,7 @@ function navigationPage({ signOut = 'ok' } = {}) {
       if (signOut === 'throws') throw new Error('network');
       return { success: true };
     } } },
-    location: { replace: url => steps.push(['redirect', url, sessionStorage.getItem('logout-intent')]) },
+    location: { hostname, replace: url => steps.push(['redirect', url, sessionStorage.getItem('logout-intent')]) },
     setAuthState: (...args) => steps.push(['nav-auth-state', ...args]),
     clearUrlAuthHandoff() {}
   };
@@ -51,7 +51,7 @@ for (const signOut of ['ok', 'throws', 'missing']) test(`logout redirects withou
   const p = navigationPage({ signOut });
   const first = p.logout(), second = p.logout(); // A double click.
   await Promise.all([first, second]);
-  assert.deepEqual(p.steps.filter(step => step[0] === 'redirect'), [['redirect', '/login.html', '1']]);
+  assert.deepEqual(p.steps.filter(step => step[0] === 'redirect'), [['redirect', '/login', '1']], 'the address the host serves, not one it redirects');
   assert.deepEqual(p.steps.filter(step => step[0] === 'sign-out'), signOut === 'missing' ? [] : [['sign-out', '1']]);
   assert.equal(p.sessionStorage.getItem('logout-intent'), '1', 'only the login page clears it');
   const setAt = Number(p.sessionStorage.getItem('logout-intent-at'));
@@ -69,7 +69,15 @@ test('a logout that follows another tab\'s logout signs out without telling the 
   const following = navigationPage();
   await following.logout({ announce: false });
   assert.deepEqual(JSON.parse(JSON.stringify(following.signOutArguments)), [[{ announce: false }]]);
-  assert.deepEqual(following.steps.filter(step => step[0] === 'redirect'), [['redirect', '/login.html', '1']]);
+  assert.deepEqual(following.steps.filter(step => step[0] === 'redirect'), [['redirect', '/login', '1']]);
+});
+
+test('on a local static server logout asks for the file name', async () => {
+  for (const hostname of ['localhost', '127.0.0.1', 'jobhackai.local']) {
+    const p = navigationPage({ hostname });
+    await p.logout();
+    assert.deepEqual(p.steps.filter(step => step[0] === 'redirect'), [['redirect', '/login.html', '1']]);
+  }
 });
 
 // ------------------------------------------------------------- firebase-auth
