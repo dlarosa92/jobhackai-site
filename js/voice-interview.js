@@ -35,6 +35,8 @@
   // call at the same instant. The request that loses that race is told the
   // closure is still in flight; it settles within seconds without the page.
   // Ask again by ourselves before asking the candidate to press a button.
+  // Once the interview is saved, a re-ask asks about the closure only: a
+  // repeated save would start the report's scoring a second time.
   var CLOSURE_RECHECK_DELAYS_MS = [2000, 4000, 7000];
   // Includes response generation and complete spoken guidance, with a hard
   // stop if the provider never responds. The written guidance appears first.
@@ -2961,11 +2963,11 @@
     await saveCompletion();
   }
 
-  function requestManagedClose(flushTranscript) {
+  function requestManagedClose(flushTranscript, sessionId) {
     var controller = new AbortController();
     var timeout = setTimeout(function () { controller.abort(); }, 15000);
     return api('/api/voice/connection', {
-      method: 'POST', body: JSON.stringify({ action: 'close', sessionId: state.sessionId, flushTranscript: flushTranscript === true }), signal: controller.signal
+      method: 'POST', body: JSON.stringify({ action: 'close', sessionId: sessionId || state.sessionId, flushTranscript: flushTranscript === true }), signal: controller.signal
     }).catch(function () { return null; }).finally(function () { clearTimeout(timeout); });
   }
 
@@ -2974,7 +2976,8 @@
     state.closureRechecks = 0;
   }
 
-  async function saveCompletion() {
+  // The retry button passes its click event here; only the timer passes true.
+  async function saveCompletion(automatic) {
     if (!state.pendingCompletion || state.savingCompletion) return;
     state.savingCompletion = true;
     // A press of the retry button replaces a waiting automatic re-ask.
@@ -2989,9 +2992,19 @@
       : (isAudioSetup ? 'Confirming the connection has closed...' : 'Saving interview...');
     try {
       if (state.closeRequest) { await state.closeRequest; state.closeRequest = null; }
-      var saved = await api('/api/voice/session/' + encodeURIComponent(pending.sessionId) + '/complete', {
-        method: 'POST', body: JSON.stringify(pending)
-      });
+      var saved;
+      if (automatic === true && state.completionSaved) {
+        // Already saved and acknowledged: only the closure is open. The close
+        // action reads the same server record and starts no scoring.
+        var closure = await requestManagedClose(false, pending.sessionId);
+        if (!closure || !closure.ok || !closure.data) throw new Error('closure_recheck_failed');
+        saved = { ok: true, status: closure.status, data: { status: 'completed', saved: true,
+          connectionClosed: closure.data.connectionClosed === true, closureNeedsReview: closure.data.closureNeedsReview === true } };
+      } else {
+        saved = await api('/api/voice/session/' + encodeURIComponent(pending.sessionId) + '/complete', {
+          method: 'POST', body: JSON.stringify(pending)
+        });
+      }
       if (!saved.ok) throw new Error((saved.data && saved.data.error) || 'save_failed');
       noteCreditRestored(saved.data);
       if (saved.status === 202 || (saved.data && saved.data.connectionClosed === false)) {
@@ -3026,11 +3039,11 @@
           if (!state.completionSaved) historyLiveClear(true);
           clearClosureRecheck();
         } else if (recheck) {
-          // Same payload, same endpoint as the button: the server answers
-          // from its own records and never extends the recorded end time.
+          // The server answers from its own records and never extends the
+          // recorded end time, whichever request asks.
           var delay = CLOSURE_RECHECK_DELAYS_MS[state.closureRechecks];
           state.closureRechecks += 1;
-          state.closureRecheckTimer = setTimeout(function () { state.closureRecheckTimer = null; saveCompletion(); }, delay);
+          state.closureRecheckTimer = setTimeout(function () { state.closureRecheckTimer = null; saveCompletion(true); }, delay);
         } else if (retryBtn) { retryBtn.textContent = 'Retry finishing'; retryBtn.style.display = ''; retryBtn.disabled = false; }
         return;
       }
