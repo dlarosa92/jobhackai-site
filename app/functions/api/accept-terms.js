@@ -15,8 +15,12 @@ import { getDb } from '../_lib/db.js';
 // * The deletion fence matches account creation's (db.js): an account with a
 //   deletion admission or tombstone is never recorded, even if a row remains.
 //   Missing fence tables fail closed.
-// * ok:true only when a row was written. Anything else is a 503, and the
-//   client keeps the acceptance on the device and retries it on the next
+// * ok:true only when a row was written. When the statement ran and updated
+//   nothing (no record yet, or a deletion fenced it), the answer is a 409:
+//   the outcome is certain, so the account operation claim settles as
+//   finished. A 503 is kept for a thrown database error or a missing binding,
+//   where the outcome is uncertain or the server is misconfigured. Either way
+//   the client keeps the acceptance on the device and retries it on the next
 //   signed in page.
 const RECORD_ACCEPTANCE_SQL = `UPDATE users
   SET terms_accepted_at = CASE
@@ -94,10 +98,11 @@ export async function onRequest(context) {
     }
 
     // No row: the record does not exist yet (the middleware could not create
-    // it) or the account is being or was deleted. Nothing is recorded.
+    // it) or the account is being or was deleted. Nothing was recorded, for
+    // certain.
     if (!row) {
       console.warn('[ACCEPT-TERMS] No user record to update');
-      return json(NOT_RECORDED, 503, origin, env);
+      return json({ ok: false, error: 'terms_not_recorded' }, 409, origin, env);
     }
 
     const acceptedAt = row.terms_accepted_at || now;

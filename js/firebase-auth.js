@@ -835,9 +835,9 @@ class AuthManager {
       }
 
       // Every signed in page sends the Terms acceptance this browser still
-      // holds for this account, if any (a held one from a Google redirect or
-      // LinkedIn same window sign in, or one not yet confirmed). At most one
-      // request per page load, and nothing here waits for it.
+      // holds for this account, if any: one not yet confirmed, or one this tab
+      // held for the Google redirect or LinkedIn same window sign in it just
+      // completed. At most one request per page load; nothing here waits for it.
       if (effectiveUser) retryPendingTermsAcceptance(effectiveUser);
 
       // effectiveUser is now guaranteed to match this.currentUser

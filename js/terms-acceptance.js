@@ -12,13 +12,19 @@
  *     one request per account per page load.
  *  4. Two separate slots. A held acceptance was given before the account is
  *     known (the signup form, a Google redirect, a LinkedIn same window sign
- *     in). Bound acceptances belong to one account each (by UID). Holding never
- *     replaces a bound acceptance, a bound acceptance is only ever sent for its
- *     own UID with that account's token, and bound acceptances survive logout.
- *  5. A held acceptance binds to the account the flow signs in, or on a later
- *     page to a sign in with the same provider within 30 minutes. One held on
- *     the signup form binds only to an account created after it.
- *  6. A bound acceptance expires from the device after 7 days.
+ *     in). It lives in this tab's sessionStorage, like the Firebase session,
+ *     so only the tab that started the flow can bind it, and it carries the
+ *     nonce of the flow that wrote it. Bound acceptances belong to one account
+ *     each (by UID) in localStorage: holding never replaces one, one is only
+ *     ever sent for its own UID with that account's token, and they survive
+ *     logout.
+ *  5. The flow that signs the account in binds its own held acceptance. On a
+ *     later page in the same tab (a redirect completion), a held acceptance
+ *     binds only to a sign in made with the same method at or after the hold,
+ *     read from the ID token claims; signup also requires an account created
+ *     after the hold. Without those claims nothing binds, and the hold expires
+ *     after 30 minutes.
+ *  6. A bound acceptance expires from the device 7 days after it was given.
  * The server keeps the original timestamp when the versions are unchanged, so
  * a repeated confirmation never rewrites consent history.
  */
@@ -27,12 +33,12 @@ export const PRIVACY_VERSION = '2025-12-16';
 
 export const HELD_KEY = 'jobhackai:terms-acceptance-held';
 export const BOUND_KEY = 'jobhackai:terms-acceptance-bound';
-// The single slot used before held and bound acceptances were separated.
+// The single localStorage slot used before held and bound acceptances were separated.
 export const LEGACY_KEY = 'jobhackai:terms-acceptance-pending';
 export const HELD_TTL_MS = 30 * 60 * 1000;
 export const BOUND_TTL_MS = 7 * 24 * 60 * 60 * 1000;
-// Device clock tolerance against Firebase's account creation time.
-const CREATION_SKEW_MS = 5 * 60 * 1000;
+// Device clock tolerance against Firebase's sign in and account creation times.
+const CLOCK_SKEW_MS = 5 * 60 * 1000;
 // Same key as js/token-manager.js: LinkedIn sessions may lack an SDK user.
 const STORED_ID_TOKEN_KEY = 'firebase_id_token';
 const SIGNUP_PROVIDER = 'password';
@@ -49,18 +55,31 @@ const requests = (() => {
   return new Map();
 })();
 
-function readJson(key) {
+// Claims checks started on this page, by UID: one getIdTokenResult() each.
+const claimChecks = new Map();
+
+function storageArea(name) {
   try {
-    return JSON.parse(localStorage.getItem(key) || 'null');
+    return name === 'session' ? sessionStorage : localStorage;
   } catch (_) {
     return null;
   }
 }
 
-function writeJson(key, value) {
+function readJson(area, key) {
   try {
-    if (value === null) localStorage.removeItem(key);
-    else localStorage.setItem(key, JSON.stringify(value));
+    return JSON.parse(storageArea(area)?.getItem(key) || 'null');
+  } catch (_) {
+    return null;
+  }
+}
+
+function writeJson(area, key, value) {
+  try {
+    const store = storageArea(area);
+    if (!store) return;
+    if (value === null) store.removeItem(key);
+    else store.setItem(key, JSON.stringify(value));
   } catch (_) { /* storage unavailable: the immediate request still runs */ }
 }
 
@@ -73,12 +92,21 @@ function fresh(at, ttl, now) {
   return age >= 0 && age <= ttl;
 }
 
-// Move an acceptance from the old single slot into the new ones, once.
+function newNonce() {
+  try {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') return crypto.randomUUID();
+  } catch (_) { /* fall through */ }
+  return Date.now().toString(36) + Math.random().toString(36).slice(2);
+}
+
+// Move an acceptance from the old single slot into the new ones, once. One
+// without an account becomes a hold in the tab that migrates it; it binds only
+// under the same sign in checks as any other hold.
 function migrateLegacy() {
   let raw = null;
   try { raw = localStorage.getItem(LEGACY_KEY); } catch (_) { return; }
   if (raw === null) return;
-  writeJson(LEGACY_KEY, null);
+  writeJson('local', LEGACY_KEY, null);
   let legacy = null;
   try { legacy = JSON.parse(raw); } catch (_) { return; }
   if (!legacy || typeof legacy !== 'object') return;
@@ -86,14 +114,14 @@ function migrateLegacy() {
     const bound = boundSlots();
     if (!bound[legacy.uid]) bound[legacy.uid] = { at: Number(legacy.at) };
     writeBound(bound);
-  } else if (legacy.uid === null && typeof legacy.provider === 'string' && !readJson(HELD_KEY)) {
-    writeJson(HELD_KEY, { provider: legacy.provider, at: Number(legacy.at) });
+  } else if (legacy.uid === null && typeof legacy.provider === 'string' && !readJson('session', HELD_KEY)) {
+    writeJson('session', HELD_KEY, { provider: legacy.provider, at: Number(legacy.at), nonce: newNonce() });
   }
 }
 
 // Bound acceptances by UID, without expired or malformed entries.
 function boundSlots(now = Date.now()) {
-  const stored = readJson(BOUND_KEY);
+  const stored = readJson('local', BOUND_KEY);
   const bound = Object.create(null);
   let pruned = stored !== null && (typeof stored !== 'object' || Array.isArray(stored));
   if (!pruned && stored) {
@@ -107,7 +135,7 @@ function boundSlots(now = Date.now()) {
 }
 
 function writeBound(bound) {
-  writeJson(BOUND_KEY, Object.keys(bound).length ? { ...bound } : null);
+  writeJson('local', BOUND_KEY, Object.keys(bound).length ? { ...bound } : null);
 }
 
 function readBound(now = Date.now()) {
@@ -115,25 +143,31 @@ function readBound(now = Date.now()) {
   return boundSlots(now);
 }
 
+// This tab's held acceptance, if it is well formed and recent.
 function readHeld(now = Date.now()) {
   migrateLegacy();
-  const held = readJson(HELD_KEY);
+  const held = readJson('session', HELD_KEY);
   if (!held) return null;
-  if (typeof held !== 'object' || typeof held.provider !== 'string' || !fresh(held.at, HELD_TTL_MS, now)) {
-    writeJson(HELD_KEY, null);
+  if (typeof held !== 'object' || typeof held.provider !== 'string' || typeof held.nonce !== 'string' ||
+      !fresh(held.at, HELD_TTL_MS, now)) {
+    writeJson('session', HELD_KEY, null);
     return null;
   }
   return held;
 }
 
-// Tie the acceptance to this account: the held one if any (it was given by
-// the flow that signed this account in), or a new one.
+// Tie a new acceptance to this account. Its 7 days start now, also when an
+// older unconfirmed entry for the account is still on the device.
 function bind(uid, now) {
-  const held = readHeld(now);
   const bound = readBound(now);
-  if (!bound[uid]) bound[uid] = { at: held ? Number(held.at) : now };
+  bound[uid] = { at: now };
   writeBound(bound);
-  if (held) writeJson(HELD_KEY, null);
+}
+
+// Remove this tab's held acceptance, but only the one this flow wrote.
+function dropHeld(nonce) {
+  const held = readJson('session', HELD_KEY);
+  if (held && typeof nonce === 'string' && held.nonce === nonce) writeJson('session', HELD_KEY, null);
 }
 
 function decodeClaims(token) {
@@ -156,28 +190,37 @@ function storedTokenFor(uid) {
   return { token, claims };
 }
 
-function signInProviders(user) {
-  const providers = new Set();
-  if (Array.isArray(user?.providerData)) {
-    for (const entry of user.providerData) if (entry?.providerId) providers.add(entry.providerId);
-  }
-  // A session restored from stored LinkedIn tokens can be a plain object; its
-  // token names the provider.
-  const provider = storedTokenFor(user?.uid)?.claims?.firebase?.sign_in_provider;
-  if (provider) providers.add(provider);
-  return providers;
+// The sign in method and time from a Firebase IdTokenResult.
+function resultClaims(result) {
+  const claims = result?.claims || {};
+  const authTime = claims.auth_time ?? (Date.parse(result?.authTime || '') / 1000);
+  const provider = claims.firebase?.sign_in_provider ?? result?.signInProvider;
+  return { auth_time: authTime, firebase: { sign_in_provider: provider } };
 }
 
 function createdSince(user, at) {
   const created = Date.parse(user?.metadata?.creationTime || '');
-  return Number.isFinite(created) && created >= Number(at) - CREATION_SKEW_MS;
+  return Number.isFinite(created) && created >= Number(at) - CLOCK_SKEW_MS;
 }
 
-function heldBelongsTo(held, user) {
-  if (!signInProviders(user).has(held.provider)) return false;
-  // Only signup shows the checkbox: a later password sign in to an older
-  // account never claims it.
+// A held acceptance belongs to the sign in its flow started: the same method,
+// at or after the hold. Only signup shows the checkbox, so an email and
+// password hold also needs an account created after it.
+function heldMatches(held, user, claims) {
+  if (!held || !claims) return false;
+  if (claims.firebase?.sign_in_provider !== held.provider) return false;
+  const signedInAt = Number(claims.auth_time) * 1000;
+  if (!Number.isFinite(signedInAt) || signedInAt < Number(held.at) - CLOCK_SKEW_MS) return false;
   return held.provider !== SIGNUP_PROVIDER || createdSince(user, held.at);
+}
+
+// Bind this tab's held acceptance to the account when the sign in matches it.
+function claimHeld(user, claims, now = Date.now()) {
+  const held = readHeld(now);
+  if (!heldMatches(held, user, claims)) return false;
+  bind(user.uid, now);
+  dropHeld(held.nonce);
+  return true;
 }
 
 async function idTokenFor(user) {
@@ -227,38 +270,71 @@ function send(user) {
   return request;
 }
 
-/** Keep an acceptance given before the account is known ('password', 'google.com', 'oidc.linkedin.com'). */
-export function holdTermsAcceptance(provider) {
-  if (typeof provider !== 'string' || !provider) return;
-  writeJson(HELD_KEY, { provider, at: Date.now() });
-}
-
-/** Drop a held acceptance when the sign in it belonged to did not happen. Bound ones stay. */
-export function releaseHeldTermsAcceptance() {
-  writeJson(HELD_KEY, null);
+// Read the sign in claims from the SDK user in the background (the cached
+// token, no refresh), then bind a matching held acceptance and send whatever is
+// bound for the account. Resolves null when nothing was sent. Nobody waits for
+// this, and a failure binds nothing.
+function checkHeldLater(user) {
+  const uid = user.uid;
+  if (claimChecks.has(uid)) return claimChecks.get(uid);
+  const check = (async () => {
+    const claims = resultClaims(await user.getIdTokenResult());
+    claimHeld(user, claims);
+    return readBound()[uid] ? send(user) : null;
+  })().catch(() => (readBound()[uid] ? send(user) : null));
+  claimChecks.set(uid, check);
+  return check;
 }
 
 /**
- * Record the acceptance for the account the calling flow just signed in. It is
- * stored on the device first, then sent; do not await the returned promise.
+ * Keep an acceptance given before the account is known ('password',
+ * 'google.com', 'oidc.linkedin.com') in this tab. Returns the flow's nonce for
+ * releaseHeldTermsAcceptance and recordTermsAcceptance.
  */
-export function recordTermsAcceptance(user) {
+export function holdTermsAcceptance(provider) {
+  if (typeof provider !== 'string' || !provider) return null;
+  const nonce = newNonce();
+  writeJson('session', HELD_KEY, { provider, at: Date.now(), nonce });
+  return nonce;
+}
+
+/** Drop the held acceptance this flow wrote when its sign in did not happen. Bound ones stay. */
+export function releaseHeldTermsAcceptance(nonce) {
+  dropHeld(nonce);
+}
+
+/** A sign in that accepts nothing (email login) drops any earlier hold in this tab. */
+export function clearHeldTermsAcceptance() {
+  writeJson('session', HELD_KEY, null);
+}
+
+/**
+ * Record the acceptance for the account the calling flow just signed in, in
+ * this tab. It is stored on the device first (and the flow's hold, identified
+ * by its nonce, is used up), then sent; do not await the returned promise.
+ */
+export function recordTermsAcceptance(user, nonce) {
   if (!validUid(user?.uid)) return Promise.resolve(false);
   bind(user.uid, Date.now());
+  dropHeld(nonce);
   return send(user);
 }
 
 /**
  * Send the acceptance this device still holds for this signed in account, if
  * any. Returns null when nothing is pending, so most pages send no request.
+ * A held acceptance in this tab binds only when the ID token claims show this
+ * sign in belongs to its flow; when those claims are not available at once,
+ * they are read in the background and the returned promise resolves null if
+ * nothing was sent.
  */
 export function retryPendingTermsAcceptance(user) {
   if (!validUid(user?.uid)) return null;
   const now = Date.now();
-  if (!readBound(now)[user.uid]) {
-    const held = readHeld(now);
-    if (!held || !heldBelongsTo(held, user)) return null;
-    bind(user.uid, now);
-  }
-  return send(user);
+  if (!readHeld(now)) return readBound(now)[user.uid] ? send(user) : null;
+  const stored = storedTokenFor(user.uid);
+  if (stored) claimHeld(user, stored.claims, now);
+  else if (typeof user.getIdTokenResult === 'function') return checkHeldLater(user);
+  // Otherwise there are no claims to read: the hold stays until it expires.
+  return readBound(now)[user.uid] ? send(user) : null;
 }

@@ -23,7 +23,8 @@ function setup(t, { terms = true } = {}) {
   return {
     db, statements, env: { JOBHACKAI_DB: recorded, FIREBASE_PROJECT_ID: 'fixture' },
     user: uid => db.prepare('SELECT * FROM users WHERE auth_id = ?').bind(uid).first(),
-    count: () => db.prepare('SELECT COUNT(*) AS n FROM users').first('n')
+    count: () => db.prepare('SELECT COUNT(*) AS n FROM users').first('n'),
+    claim: uid => db.prepare('SELECT state FROM account_operation_claims WHERE auth_id = ? ORDER BY rowid DESC LIMIT 1').bind(uid).first('state')
   };
 }
 
@@ -109,7 +110,7 @@ test('a repeated acceptance keeps the first time; a new version is recorded anew
   assert.equal(row.privacy_accepted_at, first, 'an unchanged privacy version keeps its time');
 });
 
-test('anything that cannot be recorded is a 503', async t => {
+test('a thrown database error or a missing binding is a 503', async t => {
   const accept = await acceptTerms();
   signIn('owner');
   const noDatabase = await accept({ request: termsRequest(), env: { FIREBASE_PROJECT_ID: 'fixture' } });
@@ -152,8 +153,8 @@ test('a first acceptance is recorded on the record the middleware creates; the h
   // created here, and the client keeps the acceptance for the next page.
   signIn('no-record');
   const noRecord = await accept({ request: termsRequest(), env: f.env });
-  assert.equal(noRecord.status, 503);
-  assert.equal((await noRecord.json()).ok, false);
+  assert.equal(noRecord.status, 409);
+  assert.deepEqual(await noRecord.json(), { ok: false, error: 'terms_not_recorded' });
   assert.equal(await f.user('no-record'), null);
   assert.equal(await f.count(), 1);
 });
@@ -181,11 +182,56 @@ test('accounts being or already deleted are never recorded, even with a leftover
   for (const uid of ['tombstoned', 'completed', 'leaving']) {
     signIn(uid, 'changed@example.test');
     const response = await accept({ request: termsRequest(), env: f.env });
-    assert.equal(response.status, 503, uid);
+    assert.equal(response.status, 409, uid);
+    assert.deepEqual(await response.json(), { ok: false, error: 'terms_not_recorded' }, uid);
     const row = await f.user(uid);
     assert.equal(row.terms_accepted_at, null, uid);
     assert.equal(row.terms_version, null, uid);
     assert.equal(row.last_login_at, null, uid);
     assert.notEqual(row.email, 'changed@example.test', uid);
   }
+});
+
+// The middleware settles the account operation claim as uncertain for any 5xx,
+// and uncertain claims hold account deletion until an operator reconciles
+// them. Nothing recorded, for certain, must not leave one.
+test('nothing recorded for certain is a 409 and settles the account operation claim as finished', async t => {
+  const f = setup(t);
+  const [middleware, accept] = await Promise.all([loadEndpoint('../../api/_middleware.js'), acceptTerms()]);
+  const through = (env, uid) => {
+    signIn(uid);
+    const request = termsRequest();
+    return middleware({ env, data: {}, waitUntil() {}, request, next: () => accept({ request, env }) });
+  };
+
+  // The middleware could not create the record (a passing storage failure), so
+  // the handler's UPDATE finds no row.
+  const creationFails = { prepare: sql => {
+    if (/^\s*INSERT INTO users\b/.test(sql)) throw new Error('D1_ERROR: storage unavailable');
+    return f.db.prepare(sql);
+  }, batch: statements => f.db.batch(statements) };
+  const env = { JOBHACKAI_DB: creationFails, FIREBASE_PROJECT_ID: 'fixture' };
+  const missing = await through(env, 'no-record');
+  assert.equal(missing.status, 409);
+  assert.deepEqual(await missing.json(), { ok: false, error: 'terms_not_recorded' });
+  assert.equal(await f.user('no-record'), null);
+  assert.equal(await f.claim('no-record'), 'finished');
+
+  // A tombstoned account with a leftover record is admitted, and the handler's
+  // fence refuses it.
+  f.db.exec("INSERT INTO users (auth_id, email) VALUES ('tombstoned', 't@example.test')");
+  f.db.exec("INSERT INTO deleted_auth_ids (auth_id) VALUES ('tombstoned')");
+  const fenced = await through(f.env, 'tombstoned');
+  assert.equal(fenced.status, 409);
+  assert.equal((await f.user('tombstoned')).terms_accepted_at, null);
+  assert.equal(await f.claim('tombstoned'), 'finished');
+
+  // A thrown database error keeps the 503: its outcome is not known.
+  const updateFails = { prepare: sql => {
+    if (/terms_version = \?/.test(sql)) throw new Error('D1_ERROR: storage unavailable');
+    return f.db.prepare(sql);
+  }, batch: statements => f.db.batch(statements) };
+  const thrown = await through({ JOBHACKAI_DB: updateFails, FIREBASE_PROJECT_ID: 'fixture' }, 'thrown');
+  assert.equal(thrown.status, 503);
+  assert.equal(await f.claim('thrown'), 'uncertain');
 });
