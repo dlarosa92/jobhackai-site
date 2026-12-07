@@ -1,4 +1,4 @@
-import authManager from './firebase-auth.js';
+import authManager from './firebase-auth.js?v=20261207-3';
 import { createAuthToolReturn } from './auth-tool-return.js';
 import { runClaimedSignupFollowUp } from './signup-follow-up.js';
 import { sendHeldSignup } from './signup-receipt.js';
