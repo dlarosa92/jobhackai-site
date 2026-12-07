@@ -7,16 +7,20 @@
 //   node app/scripts/release-parity.mjs content --from=REF --to=REF [--allow=FILE]
 //   node app/scripts/release-parity.mjs served --env=ENV (--against-env=ENV | --commit=REF)
 //       [--site=app|marketing|both] [--allow=FILE] [--paths-from=REF,REF] [--concurrency=N] [--html=strict|report]
+//   node app/scripts/release-parity.mjs workers --env=ENV [--commit=REF]
 //
 // Prints one JSON report on stdout. Exit 0 only when nothing differs beyond
 // the allowlist (app/scripts/release-parity-allowlist.json unless --allow
 // names another file), 1 when something differs, 2 when the check could not
 // complete. The schema command sends only fixed SELECT statements through
 // d1Query (the operator's local wrangler authentication, as for the other D1
-// scripts here) and prints schema metadata only, never row data. Usage:
-// docs/release-parity.md.
+// scripts here) and prints schema metadata only, never row data. The workers
+// command builds each Worker of this checkout without deploying it (wrangler
+// deploy --dry-run) and reads the deployed modules with CLOUDFLARE_API_TOKEN;
+// it prints module names and hashes only. Usage: docs/release-parity.md.
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { d1Query } from './deletion-execution-reconcile.mjs';
@@ -25,6 +29,10 @@ import {
   compareServed, expectedObservation, hashServedFiles, parityError, parseAllowlist, parseNameStatus, readSchema,
   schemaReport, servedFilesForTree, sha256, siteBuildConfig
 } from './lib/release-parity-core.mjs';
+import {
+  WORKERS, WORKER_SOURCE_PATHS, builtModules, compareWorkerModules, servedModules
+} from './lib/worker-parity-core.mjs';
+import { CLOUDFLARE_ACCOUNT_ID, runWrangler } from './lib/wrangler-exec.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = resolve(HERE, '..', '..');
@@ -33,7 +41,8 @@ export const DEFAULT_ALLOWLIST = join(HERE, 'release-parity-allowlist.json');
 const COMMANDS = Object.freeze({
   schema: { values: ['envs', 'allow'], flags: ['pragma-fallback'] },
   content: { values: ['from', 'to', 'allow'], flags: [] },
-  served: { values: ['env', 'against-env', 'commit', 'site', 'allow', 'paths-from', 'concurrency', 'html'], flags: [] }
+  served: { values: ['env', 'against-env', 'commit', 'site', 'allow', 'paths-from', 'concurrency', 'html'], flags: [] },
+  workers: { values: ['env', 'commit'], flags: [] }
 });
 
 // Refs reach git as single argv entries (no shell). A leading dash, a range,
@@ -70,6 +79,9 @@ export function parseArgs(argv) {
     if (!raw.from || !raw.to) throw parityError('release_parity_refs_required');
     options.from = assertRef(raw.from);
     options.to = assertRef(raw.to);
+  } else if (command === 'workers') {
+    options.env = assertEnvironment(raw.env);
+    if (raw.commit) options.commit = assertRef(raw.commit);
   } else {
     options.env = assertEnvironment(raw.env);
     if (Boolean(raw['against-env']) === Boolean(raw.commit)) throw parityError('release_parity_comparison_required');
@@ -272,9 +284,74 @@ export async function runServed(options, { cwd = REPO_ROOT, fetchImpl, sleep, to
   return report;
 }
 
+// ---------------------------------------------------------------- workers
+
+// Builds one Worker exactly as a deploy would bundle it, without uploading
+// anything: `--dry-run` makes wrangler stop after writing the modules to
+// `--outdir`. Returns [name, bytes] pairs of that directory.
+export function buildWorker({ worker, env, cwd = REPO_ROOT, wrangler = runWrangler }) {
+  const outdir = mkdtempSync(join(tmpdir(), 'jobhackai-worker-parity-'));
+  try {
+    wrangler(['deploy', '--dry-run', '--env', worker.sections[env], '--outdir', outdir],
+      { cwd: join(cwd, worker.dir), timeout: 180000 });
+    return readdirSync(outdir, { withFileTypes: true }).filter(entry => entry.isFile())
+      .map(entry => [entry.name, readFileSync(join(outdir, entry.name))]);
+  } finally {
+    rmSync(outdir, { recursive: true, force: true });
+  }
+}
+
+// The modules an environment's Worker serves now: one GET of the script
+// content, read only. The token is sent to the Cloudflare API host only and
+// is never part of a report or an error.
+export async function fetchWorkerModules({ script, token = process.env.CLOUDFLARE_API_TOKEN, fetchImpl = fetch }) {
+  if (!token) throw parityError('release_parity_token_required');
+  let response;
+  try {
+    response = await fetchImpl(`https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/workers/scripts/${script}/content/v2`,
+      { headers: { authorization: `Bearer ${token}` }, redirect: 'error', signal: AbortSignal.timeout(30000) });
+  } catch {
+    throw parityError('release_parity_worker_request_failed');
+  }
+  if (!response.ok) throw parityError('release_parity_worker_request_failed', { status: response.status });
+  return servedModules(response.headers.get('content-type'), Buffer.from(await response.arrayBuffer()));
+}
+
+// Compares, for one environment, the modules each Worker serves with the
+// modules this checkout builds. The checkout is the thing compared, so it
+// must hold no uncommitted change to the Worker sources, and with --commit it
+// must be that commit.
+export async function runWorkers(options, { cwd = REPO_ROOT, build = buildWorker, fetchServed = fetchWorkerModules } = {}) {
+  const head = resolveRef('HEAD', { cwd });
+  if (options.commit && resolveRef(options.commit, { cwd }).commit !== head.commit) {
+    throw parityError('release_parity_checkout_mismatch', { head: head.commit });
+  }
+  if (git(['status', '--porcelain', '--untracked-files=no', '--', ...WORKER_SOURCE_PATHS], { cwd }).trim()) {
+    throw parityError('release_parity_checkout_dirty');
+  }
+  const report = { command: 'workers', ok: true, env: options.env, commit: head.commit, committedAt: head.committedAt,
+    workers: [], counts: { workers: WORKERS.length, identical: 0, different: 0, errors: 0 } };
+  for (const worker of WORKERS) {
+    const entry = { worker: worker.id, script: worker.scripts[options.env] };
+    try {
+      const built = builtModules(await build({ worker, env: options.env, cwd }));
+      Object.assign(entry, compareWorkerModules(built, await fetchServed({ script: entry.script })));
+      report.counts[entry.equal ? 'identical' : 'different'] += 1;
+    } catch (error) {
+      const known = /^release_parity_|^wrangler_/.test(error?.message || '');
+      entry.error = known ? error.message : 'release_parity_worker_failed';
+      report.counts.errors += 1;
+    }
+    report.ok &&= entry.equal === true;
+    report.workers.push(entry);
+  }
+  return report;
+}
+
 export async function run(options, dependencies = {}) {
   if (options.command === 'schema') return runSchema(options, dependencies);
   if (options.command === 'content') return runContent(options, dependencies);
+  if (options.command === 'workers') return runWorkers(options, dependencies);
   return runServed(options, dependencies);
 }
 
