@@ -8,7 +8,7 @@ import {admitAccountOperation,settleAccountOperation,beginDeletionAdmission,asse
 import {inspectionSql,inspectReport,planReconciliation,receiptSql} from '../../../scripts/lib/account-operation-reconcile-core.mjs';
 import * as jobs from '../../../scripts/lib/deletion-execution-reconcile-core.mjs';
 import {calls as voiceCalls,legacy as voiceLegacy} from '../../../scripts/lib/voice-closure-reconcile-core.mjs';
-import {run,parseArgs} from '../../../scripts/deletion-execution-reconcile.mjs';
+import {run,parseArgs,PRODUCTION_RELEASES} from '../../../scripts/deletion-execution-reconcile.mjs';
 const NOW=Date.parse('2026-09-20T12:00:00Z');
 function setup(t) {
   const db=sqliteD1();t.after(()=>db.close());
@@ -142,8 +142,11 @@ test('purpose and operation kind cannot be mislabeled to evade reconciliation po
   assert.equal(await f.db.prepare('SELECT COUNT(*) n FROM account_operation_claims').first('n'),0);
 });
 
-// Production application: the one approved retention claim, and nothing else.
+// Production application: only an operation on the allowlist, and nothing
+// else. The list itself is empty; RELEASES is the entry it held on 2026-12-07,
+// injected here so the admission path stays tested.
 const APPROVED='2ef87063-5a64-42e2-82a1-6655a06b988f',APPROVAL='owner-approval-2026-12-07-retention-claim';
+const RELEASES={[APPROVED]:{kind:'maintenance',purpose:'retention',disposition:'retry_storage',approval:APPROVAL}};
 const PROD_NOW=Date.parse('2026-12-07T12:00:00Z'),KEY='a'.repeat(64);
 const isHeld=error=>error.message==='production_reconciliation_held';
 function approvedRow(patch={}) {
@@ -167,22 +170,34 @@ function privateDir(t) {
 }
 // Runs one production apply against rows served by a fake executor and
 // returns the refusal, every statement it was sent and the report's content.
-async function heldApply(t,args,row,review) {
+async function heldApply(t,args,row,review,listed={releases:RELEASES}) {
   const dir=privateDir(t),reviewPath=join(dir,'review.json'),report=join(dir,'apply.json'),sent=[];
   writeFileSync(reviewPath,JSON.stringify(review));
   let error;
-  try {await run({...args,env:'prod',apply:true,review:reviewPath,report},{now:()=>PROD_NOW,query:async(env,sql)=>{sent.push(sql);return [row];}});}
+  try {await run({...args,env:'prod',apply:true,review:reviewPath,report},{...listed,now:()=>PROD_NOW,query:async(env,sql)=>{sent.push(sql);return [row];}});}
   catch(caught) {error=caught;}
   return {error,sent,report:readFileSync(report,'utf8')};
 }
-test('production apply passes argument parsing only for the approved operation, never for a job or voice target',()=>{
+test('the production allowlist is empty: every production apply is held, the released operation included',async t=>{
+  assert.deepEqual(PRODUCTION_RELEASES,{});assert.ok(Object.isFrozen(PRODUCTION_RELEASES));
   const tail=['--review=/tmp/review.json','--report=/tmp/report.json','--apply'];
-  assert.equal(parseArgs(['--env=prod','--operation='+APPROVED,...tail]).operation,APPROVED);
+  for(const target of ['--operation='+APPROVED,'--operation=3f1d2c4b-1111-4111-8111-111111111111','--job='+APPROVED,'--voice-call='+APPROVED,'--voice-legacy='+APPROVED])
+    assert.throws(()=>parseArgs(['--env=prod',target,...tail]),isHeld,target);
+  // run() holds it too, before any write, even with a review that was valid for the approved release.
+  const row=approvedRow(),held=await heldApply(t,{operation:APPROVED},row,productionReview(row),{});
+  assert.ok(held.error && isHeld(held.error));assert.equal(held.report,'');assert.deepEqual(held.sent,[inspectionSql(APPROVED)]);
+  // Inspection, preview and receipt lookup stay available.
+  for(const mode of [[],['--review=/tmp/review.json'],['--receipt=receipt-1']])
+    assert.equal(parseArgs(['--env=prod','--operation='+APPROVED,'--report=/tmp/report.json',...mode]).apply,false);
+});
+test('production apply passes argument parsing only for an operation on the allowlist, never for a job or voice target',()=>{
+  const tail=['--review=/tmp/review.json','--report=/tmp/report.json','--apply'],listed={releases:RELEASES};
+  assert.equal(parseArgs(['--env=prod','--operation='+APPROVED,...tail],listed).operation,APPROVED);
   for(const target of ['--operation=3f1d2c4b-1111-4111-8111-111111111111','--operation=2EF87063-5A64-42E2-82A1-6655A06B988F',
     '--operation=constructor','--operation=hasOwnProperty','--job='+APPROVED,'--voice-call='+APPROVED,'--voice-legacy='+APPROVED,
     '--job=job','--voice-call=attempt','--voice-legacy=session'])
-    assert.throws(()=>parseArgs(['--env=prod',target,...tail]),isHeld,target);
-  assert.throws(()=>parseArgs(['--env=prod','--operation='+APPROVED,'--job=job',...tail]),isHeld);
+    assert.throws(()=>parseArgs(['--env=prod',target,...tail],listed),isHeld,target);
+  assert.throws(()=>parseArgs(['--env=prod','--operation='+APPROVED,'--job=job',...tail],listed),isHeld);
   // Inspection, preview and receipt lookup stay available for every production target.
   for(const target of ['--job=job','--operation=other','--voice-call=attempt','--operation='+APPROVED])
     for(const mode of [[],['--review=/tmp/review.json'],['--receipt=receipt-1']])
@@ -219,8 +234,8 @@ test('production apply of a job or voice target is held in run() even with a val
     assert.ok(held.error && isHeld(held.error),arg);assert.equal(held.report,'');assert.deepEqual(held.sent,[core.inspectionSql(APPROVED)]);
   }
 });
-test('the approved operation is held in run() when its disposition, kind, purpose or approval reference differs',async t=>{
-  const args=parseArgs(['--env=prod','--operation='+APPROVED,'--review=/tmp/review.json','--report=/tmp/report.json','--apply']);
+test('a listed operation is held in run() when its disposition, kind, purpose or approval reference differs',async t=>{
+  const args=parseArgs(['--env=prod','--operation='+APPROVED,'--review=/tmp/review.json','--report=/tmp/report.json','--apply'],{releases:RELEASES});
   const cases=[
     ['verified disposition',approvedRow(),{disposition:'verified'}],
     ['generic maintenance purpose',approvedRow({purpose:'maintenance'}),{disposition:'verified'}],
@@ -245,10 +260,10 @@ test('the approved operation is held in run() when its disposition, kind, purpos
     assert.match(held.error?.message,code,name);assert.equal(held.report,'',name);assert.deepEqual(held.sent,[inspectionSql(APPROVED)],name);
   }
 });
-test('the approved retention claim applies on production through an injected executor: the planned SQL once, then its receipt',async t=>{
+test('a listed retention claim applies on production through an injected executor: the planned SQL once, then its receipt',async t=>{
   const dir=privateDir(t),row=approvedRow(),review=productionReview(row),reviewPath=join(dir,'review.json'),reportPath=join(dir,'apply.json');
   writeFileSync(reviewPath,JSON.stringify(review));
-  const args=parseArgs(['--env=prod','--operation='+APPROVED,'--review='+reviewPath,'--report='+reportPath,'--apply']);
+  const args=parseArgs(['--env=prod','--operation='+APPROVED,'--review='+reviewPath,'--report='+reportPath,'--apply'],{releases:RELEASES});
   const sent=[];let pending;
   const query=async(env,sql)=>{
     assert.equal(env,'prod');sent.push(sql);
@@ -260,7 +275,7 @@ test('the approved retention claim applies on production through an injected exe
     assert.equal(sql,receiptSql(pending.id,APPROVED));
     return [{id:pending.id,operation_id:APPROVED,disposition:'retry_storage',evidence_sha256:pending.evidenceHash,created_at:'2026-12-07 12:00:00'}];
   };
-  const result=await run(args,{query,now:()=>PROD_NOW});
+  const result=await run(args,{query,now:()=>PROD_NOW,releases:RELEASES});
   assert.deepEqual(result,{mode:'applied',id:pending.id,operationId:APPROVED,report:reportPath});
   assert.deepEqual(sent,[inspectionSql(APPROVED),pending.sql,receiptSql(pending.id,APPROVED)]);
   // The same plan the operations core builds from this review, apart from its new receipt ID.
@@ -273,10 +288,10 @@ test('the approved retention claim applies on production through an injected exe
   assert.equal(statSync(reportPath).mode & 0o777,0o600);
   // An unconfirmed receipt still fails, and the apply_pending report remains for lookup.
   const lost=join(dir,'lost.json');
-  await assert.rejects(run({...args,report:lost},{now:()=>PROD_NOW,query:async(env,sql)=>sql.startsWith('SELECT c.id')?[row]:[]}),/receipt_unconfirmed/);
+  await assert.rejects(run({...args,report:lost},{releases:RELEASES,now:()=>PROD_NOW,query:async(env,sql)=>sql.startsWith('SELECT c.id')?[row]:[]}),/receipt_unconfirmed/);
   assert.equal(JSON.parse(readFileSync(lost,'utf8')).mode,'apply_pending');
 });
-test('on real SQLite the approved production release settles only that retention claim and leaves every other claim untouched',async t=>{
+test('on real SQLite a listed production release settles only that retention claim and leaves every other claim untouched',async t=>{
   const f=setup(t),dir=privateDir(t);
   f.db.exec(`INSERT INTO users(id,auth_id,email) VALUES(2,'other-owner','other@example.test');
     INSERT INTO account_operation_claims(id,auth_id,kind,purpose,state,created_at,updated_at) VALUES
@@ -298,7 +313,8 @@ test('on real SQLite the approved production release settles only that retention
   await run(parseArgs(['--env=prod','--operation='+APPROVED,'--review='+path('review.json'),'--report='+path('plan.json')]),{query,now:()=>PROD_NOW});
   const plan=JSON.parse(readFileSync(path('plan.json'),'utf8'));assert.equal(plan.mode,'plan');
   assert.equal((await f.read(APPROVED)).state,'active');assert.equal((await f.audits()).length,0);
-  const result=await run(parseArgs(['--env=prod','--operation='+APPROVED,'--review='+path('review.json'),'--report='+path('apply.json'),'--apply']),{query,now:()=>PROD_NOW});
+  const listed={releases:RELEASES};
+  const result=await run(parseArgs(['--env=prod','--operation='+APPROVED,'--review='+path('review.json'),'--report='+path('apply.json'),'--apply'],listed),{query,now:()=>PROD_NOW,...listed});
   assert.equal(result.mode,'applied');assert.equal(sent.filter(sql=>sql.startsWith('INSERT')).length,1);
   const receipt=await run(parseArgs(['--env=prod','--operation='+APPROVED,'--receipt='+result.id,'--report='+path('receipt.json')]),{query});
   assert.equal(receipt.found,true);
@@ -312,7 +328,7 @@ test('on real SQLite the approved production release settles only that retention
       hash:JSON.parse(readFileSync(path('apply.json'),'utf8')).evidenceHash});
   // The account's signed in calls are admitted again, and a replay cannot apply twice.
   const ordinary=await admitAccountOperation(f.env,'owner');await settleAccountOperation(f.env,ordinary,'finished');
-  await assert.rejects(run(parseArgs(['--env=prod','--operation='+APPROVED,'--review='+path('review.json'),'--report='+path('replay.json'),'--apply']),{query,now:()=>PROD_NOW}),/snapshot_changed/);
+  await assert.rejects(run(parseArgs(['--env=prod','--operation='+APPROVED,'--review='+path('review.json'),'--report='+path('replay.json'),'--apply'],listed),{query,now:()=>PROD_NOW,...listed}),/snapshot_changed/);
   assert.equal((await f.audits()).length,1);
 });
 test('nonproduction application is unchanged: any releasable operation and any operator reference',async t=>{
