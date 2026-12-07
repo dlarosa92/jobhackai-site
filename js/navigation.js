@@ -1358,8 +1358,11 @@ async function logout(e) {
     // clears it once Firebase reports no session there. If the sign out above
     // failed or had not taken effect yet, the auth script on the next page
     // finishes it instead of restoring the session.
-    console.log('[LOGOUT] Redirecting to /login.html');
-    location.replace('/login.html');
+    // The host answers "/login.html" with a redirect to "/login": ask for
+    // that directly. A local static server only knows the file name.
+    const loginAddress = /^(localhost|127\.0\.0\.1)$|\.local$/.test(location.hostname || '') ? '/login.html' : '/login';
+    console.log('[LOGOUT] Redirecting to ' + loginAddress);
+    location.replace(loginAddress);
   } finally {
     // EDGE CASE FIX: Reset flag after a delay in case redirect fails
     setTimeout(() => {
