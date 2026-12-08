@@ -38,7 +38,7 @@ function pending(subscription, invoice = { id: 'in_upgrade', status: 'open', hos
     pending_update: { expires_at: 1788080000, subscription_items: [{ id: 'si_owner', price: { id: 'price_monthly' } }] } };
 }
 
-function routeHarness({ subscription = weeklySubscription(), others = [], answer, metadataAnswer = null }) {
+function routeHarness({ subscription = weeklySubscription(), others = [], answer, metadataAnswer = null, invoiceAnswer = null }) {
   const env = { ENVIRONMENT: 'qa', FIREBASE_PROJECT_ID: 'fixture', STRIPE_SECRET_KEY: 'sk_test_fixture',
     FRONTEND_URL: 'https://qa.jobhackai.io', STRIPE_PRICE_WEEKLY: 'price_weekly', STRIPE_PRICE_MONTHLY: 'price_monthly',
     STRIPE_PRICE_ESSENTIAL: 'price_essential', JOBHACKAI_KV: { get: async () => 'cus_owner', put: async () => {} } };
@@ -74,6 +74,12 @@ function routeHarness({ subscription = weeklySubscription(), others = [], answer
         return Response.json(result);
       }
       if (options.method === 'DELETE') return Response.json({ id: path.split('/').pop(), status: 'canceled' });
+      if (path.startsWith('/invoices/') && !options.method) {
+        // The invoice of an earlier pending change, read before a retry.
+        if (invoiceAnswer) return invoiceAnswer(path.split('/').pop());
+        const latest = state.subscription.latest_invoice;
+        return Response.json({ id: path.split('/').pop(), status: (latest && typeof latest === 'object' && latest.status) || 'open' });
+      }
       throw Error('Unexpected Stripe operation: ' + path);
     }
   });
@@ -255,26 +261,99 @@ test('a pending change whose invoice is already paid is reported as processing, 
   assert.equal(h.calls.filter(call => call.method === 'DELETE').length, 0);
 });
 
+test('a request the page described as free of charge is refused when Stripe would charge for it', async () => {
+  // The page showed "not charged today" or "nothing is charged" from a plan
+  // it had stored; Stripe says this is an upgrade that bills now.
+  for (const confirmedDirection of ['down', 'same']) {
+    const h = routeHarness({ answer: () => { throw Error('nothing may be sent to Stripe'); } });
+    const response = await h.run({ targetPlan: 'monthly', confirmedDirection });
+    assert.equal(response.status, 409, confirmedDirection);
+    assert.deepEqual(await response.json(), { ok: false, code: 'PLAN_OUT_OF_DATE', plan: 'weekly', targetPlan: 'monthly' });
+    assert.equal(h.calls.length, 0, 'no Stripe call at all');
+    assert.equal(h.planWrites.length, 0); assert.equal(h.usageResets.length, 0);
+  }
+  // A trial conversion bills now as well, whatever the page had stored.
+  const trial = routeHarness({ subscription: trialSubscription(), answer: () => { throw Error('nothing may be sent to Stripe'); } });
+  const refused = await trial.run({ targetPlan: 'essential', confirmedDirection: 'same' });
+  assert.equal(refused.status, 409);
+  assert.equal((await refused.json()).code, 'PLAN_OUT_OF_DATE');
+  assert.equal(trial.calls.length, 0);
+});
+
+test('a request whose dialog announced a charge, or that sent no direction, goes through as before', async () => {
+  for (const confirmedDirection of ['up', 'trial', 'unknown', 'checkout', '', 7, null, undefined]) {
+    const h = routeHarness({ answer: sub => applied(sub) });
+    const response = await h.run({ targetPlan: 'monthly', confirmedDirection });
+    assert.equal(response.status, 200, String(confirmedDirection));
+    assert.equal(h.priceChanges().length, 1);
+    assert.equal(h.planWrites[0].plan, 'monthly');
+  }
+});
+
+test('a retry while the earlier pending change is already paid waits for Stripe instead of replacing it', async () => {
+  // What the subscription list shows after an attempt whose payment settled later.
+  const waiting = () => pending(weeklySubscription(), 'in_upgrade');
+  const paid = routeHarness({ subscription: waiting(), answer: () => { throw Error('the pending change must not be replaced'); },
+    invoiceAnswer: id => Response.json({ id, status: 'paid' }) });
+  const response = await paid.run();
+  assert.equal(response.status, 409);
+  assert.deepEqual(await response.json(), { ok: false, code: 'PAYMENT_PROCESSING', action: 'payment_processing', plan: 'weekly', targetPlan: 'monthly' });
+  assert.deepEqual(paid.calls.map(call => [call.method, call.path]), [['GET', '/invoices/in_upgrade']]);
+  assert.equal(paid.planWrites.length, 0);
+
+  // When that invoice cannot be read, nothing is sent either.
+  for (const invoiceAnswer of [
+    () => Response.json({ error: { message: 'fixture outage' } }, { status: 500 }),
+    () => { throw Error('fixture network failure'); },
+    id => Response.json({ id })
+  ]) {
+    const h = routeHarness({ subscription: waiting(), answer: () => { throw Error('nothing may be sent'); }, invoiceAnswer });
+    const res = await h.run();
+    assert.equal(res.status, 503);
+    assert.deepEqual(await res.json(), { ok: false, code: 'BILLING_STATE_UNAVAILABLE', plan: 'weekly' });
+    assert.equal(h.priceChanges().length, 0); assert.equal(h.planWrites.length, 0);
+  }
+
+  // An unpaid pending change is replaced by the retry, as designed.
+  for (const status of ['open', 'void', 'draft', 'uncollectible']) {
+    const h = routeHarness({ subscription: waiting(), answer: sub => applied(sub), invoiceAnswer: id => Response.json({ id, status }) });
+    const res = await h.run();
+    assert.equal(res.status, 200, status);
+    assert.equal(h.priceChanges().length, 1);
+  }
+
+  // Without a pending change no invoice is read.
+  const plain = routeHarness({ answer: sub => applied(sub), invoiceAnswer: () => { throw Error('no invoice read expected'); } });
+  assert.equal((await plain.run()).status, 200);
+});
+
 // ----- The shared click handler -----
-function clientHarness(answer) {
-  const stored = new Map([['user-plan', 'weekly']]);
-  const events = [], toasts = [], banners = [], navigations = [], fetches = [];
+function clientHarness(answer, { storedPlan = 'weekly' } = {}) {
+  const stored = new Map([['user-plan', storedPlan]]);
+  const events = [], toasts = [], banners = [], navigations = [], fetches = [], bodies = [];
   const element = () => ({ style: {}, children: [], appendChild(child) { this.children.push(child); }, addEventListener() {}, remove() {} });
   const document = { getElementById: () => null, createElement: () => element(), body: element() };
   const ctx = vm.createContext({ console: quiet, URL, CustomEvent: class { constructor(type, init) { this.type = type; this.detail = init?.detail; } },
     localStorage: { getItem: key => stored.get(key) ?? null, setItem: (key, value) => stored.set(key, value) },
     requestUpgradeConfirmation: async () => true, document,
     createInlineToast: (message, variant) => toasts.push({ message, variant }),
-    window: { location: { href: 'https://qa.jobhackai.io/pricing' }, dispatchEvent: event => events.push(event),
+    window: { location: { href: 'https://qa.jobhackai.io/pricing?plan=monthly#plans', pathname: '/pricing', search: '?plan=monthly' }, dispatchEvent: event => events.push(event),
       FirebaseAuthManager: { getCurrentUser: () => ({ getIdToken: async () => 'fixture-token' }) },
       addEventListener() {}, removeEventListener() {}, setTimeout: () => 0, clearTimeout() {} },
-    fetch: async (url) => { fetches.push(url); return answer(url); }
+    fetch: async (url, init) => { fetches.push(url); bodies.push(init?.body ? JSON.parse(init.body) : null); return answer(url); }
   });
-  vm.runInContext(bannerFunction + '\n' + clientFunction, ctx);
+  vm.runInContext(directionHelpers() + '\n' + bannerFunction + '\n' + clientFunction, ctx);
   const realBanner = ctx.showUpgradeInfoBanner;
   ctx.showUpgradeInfoBanner = (...args) => { banners.push(args); return realBanner(...args); };
-  return { ctx, stored, events, toasts, banners, navigations, fetches, document,
-    run: button => ctx.upgradePlan('monthly', { source: 'pricing-page', skipConfirmation: true, button }) };
+  return { ctx, stored, events, toasts, banners, navigations, fetches, bodies, document,
+    run: button => ctx.upgradePlan('monthly', { source: 'pricing-page', skipConfirmation: true, button }),
+    runWithDialog: (plan = 'monthly') => ctx.upgradePlan(plan, { source: 'pricing-page' }) };
+}
+function directionHelpers() {
+  const start = clientSource.indexOf('const IN_PLACE_UPGRADE_PLANS');
+  const end = clientSource.indexOf('function upgradeConfirmationSubtitle(');
+  assert.ok(start > 0 && end > start);
+  return clientSource.slice(start, end);
 }
 
 test('the page keeps the old plan and offers the payment page when the upgrade charge is incomplete', async () => {
@@ -291,7 +370,7 @@ test('the page keeps the old plan and offers the payment page when the upgrade c
   assert.match(message, /plan has not changed/i);
   assert.equal(href, INVOICE_URL); assert.equal(linkText, 'Complete payment');
   assert.equal(h.toasts.length, 0, 'the specific message replaces the generic failure toast');
-  assert.equal(h.ctx.window.location.href, 'https://qa.jobhackai.io/pricing', 'the page does not navigate by itself');
+  assert.equal(h.ctx.window.location.href, 'https://qa.jobhackai.io/pricing?plan=monthly#plans', 'the page does not navigate by itself');
   assert.equal(button.disabled, false); assert.equal(button.textContent, 'Upgrade to Monthly');
   const banner = h.document.body.children[0];
   assert.equal(banner.children[1].href, INVOICE_URL); assert.equal(banner.children[1].textContent, 'Complete payment');
@@ -324,6 +403,41 @@ test('the existing banners keep their link label', async () => {
   const banner = h.document.body.children[0];
   assert.equal(banner.children[1].textContent, 'Open billing portal');
   assert.equal(banner.children[1].href, 'account-setting.html');
+});
+
+test('the page tells the server what its dialog said about the charge', async () => {
+  const answer = () => Response.json({ ok: false, code: 'PAYMENT_PROCESSING', plan: 'weekly' }, { status: 409 });
+  for (const [storedPlan, target, expected] of [['weekly', 'monthly', 'up'], ['monthly', 'weekly', 'down'], ['monthly', 'monthly', 'same'], ['trial', 'weekly', 'trial'], ['free', 'monthly', 'checkout']]) {
+    const h = clientHarness(answer, { storedPlan });
+    await h.runWithDialog(target);
+    assert.equal(h.bodies[0].confirmedDirection, expected, `${storedPlan} to ${target}`);
+    assert.equal(h.bodies[0].targetPlan, target);
+  }
+  // No dialog, no statement about the charge.
+  const silent = clientHarness(answer);
+  await silent.run();
+  assert.equal('confirmedDirection' in silent.bodies[0], false);
+});
+
+test('when the server finds the page plan out of date nothing is stored and the page asks for a reload', async () => {
+  const h = clientHarness(url => url === '/api/upgrade-plan'
+    ? Response.json({ ok: false, code: 'PLAN_OUT_OF_DATE', plan: 'weekly', targetPlan: 'monthly' }, { status: 409 })
+    : Response.json({ ok: true }), { storedPlan: 'monthly' });
+  await h.runWithDialog('monthly');
+  assert.equal(h.stored.get('user-plan'), 'monthly', 'the page stores nothing itself');
+  assert.equal(h.stored.has('dev-plan'), false);
+  assert.equal(h.events.length, 0);
+  assert.deepEqual(h.fetches, ['/api/upgrade-plan', '/api/sync-stripe-plan'], 'the stored plan is brought back in line with billing');
+  assert.equal(h.banners.length, 1);
+  const [message, href, linkText] = h.banners[0];
+  assert.match(message, /out of date/i); assert.match(message, /nothing was charged/i);
+  assert.equal(href, '/pricing?plan=monthly'); assert.equal(linkText, 'Reload page');
+  assert.equal(h.toasts.length, 0);
+
+  // A failed sync changes nothing about the message.
+  const offline = clientHarness(url => { if (url === '/api/upgrade-plan') return Response.json({ ok: false, code: 'PLAN_OUT_OF_DATE' }, { status: 409 }); throw Error('offline'); }, { storedPlan: 'monthly' });
+  await offline.runWithDialog('monthly');
+  assert.equal(offline.banners.length, 1); assert.equal(offline.toasts.length, 0);
 });
 
 // ----- The confirmation dialog says what will happen to the customer's money -----

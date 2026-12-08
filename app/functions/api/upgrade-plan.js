@@ -223,14 +223,56 @@ export async function onRequest(context) {
       Object.assign(updateBody, metadataBody);
     }
 
+    // The page told the customer what this request does to their card. When
+    // it promised no charge (it showed a downgrade or "already on this plan",
+    // from a plan it had stored) but Stripe's state means a charge, nothing is
+    // sent: the page's plan is out of date and the customer has not agreed to
+    // pay. Pages that send no direction are unaffected.
+    const shownDirection = typeof body?.confirmedDirection === 'string' ? body.confirmedDirection : '';
+    if (chargesNow && (shownDirection === 'down' || shownDirection === 'same')) {
+      console.log('[BILLING-UPGRADE] Page plan out of date; no charge sent', {
+        uid: redactId(uid),
+        subId: redactId(bestSub.id),
+        currentPlan,
+        targetPlan,
+        shownDirection
+      });
+      return json({ ok: false, code: 'PLAN_OUT_OF_DATE', plan: currentPlan, targetPlan }, 409, origin, env);
+    }
+
+    const latestInvoiceId = typeof bestSub.latest_invoice === 'string'
+      ? bestSub.latest_invoice
+      : (bestSub.latest_invoice?.id || '');
+
+    // An earlier attempt may have left a pending change whose invoice has been
+    // paid since (a payment that settles later). A new request would ask
+    // Stripe to replace that change, so wait for it instead. When its invoice
+    // cannot be read, nothing is sent either.
+    if (chargesNow && bestSub.pending_update) {
+      const pendingInvoiceStatus = await readInvoiceStatus(env, latestInvoiceId);
+      if (pendingInvoiceStatus === 'paid') {
+        console.log('[BILLING-UPGRADE] Pending change already paid; waiting for Stripe to apply it', {
+          uid: redactId(uid),
+          subId: redactId(bestSub.id),
+          currentPlan,
+          targetPlan
+        });
+        return json({ ok: false, code: 'PAYMENT_PROCESSING', action: 'payment_processing', plan: currentPlan, targetPlan }, 409, origin, env);
+      }
+      if (!pendingInvoiceStatus) {
+        console.error('[BILLING-UPGRADE] Pending change invoice unreadable; nothing sent', {
+          uid: redactId(uid),
+          subId: redactId(bestSub.id)
+        });
+        return json({ ok: false, code: 'BILLING_STATE_UNAVAILABLE', plan: currentPlan }, 503, origin, env);
+      }
+    }
+
     // The key covers one attempt against one billing state. A failed attempt
     // leaves a new invoice and a pending change on the subscription, so the
     // next attempt (for example after the card was replaced) reaches Stripe
     // again and replaces that pending change. Only requests that start from
     // the same billing state, such as a double click, share a key.
-    const latestInvoiceId = typeof bestSub.latest_invoice === 'string'
-      ? bestSub.latest_invoice
-      : (bestSub.latest_invoice?.id || '');
     const billingState = `${latestInvoiceId}:${bestSub.pending_update?.expires_at || ''}`;
     const idem = await makeUpgradeIdemKey(uid, `${bestSub.id}:${targetPlan}:${billingState}`);
 
@@ -394,6 +436,19 @@ export async function onRequest(context) {
       stack: error?.stack ? String(error.stack).substring(0, 200) : ''
     });
     return json({ ok: false, code: 'SERVER_ERROR' }, 500, origin, env);
+  }
+}
+
+// Status of one invoice, or null when it cannot be read.
+async function readInvoiceStatus(env, invoiceId) {
+  if (!invoiceId) return null;
+  try {
+    const res = await stripe(env, `/invoices/${encodeURIComponent(invoiceId)}`);
+    if (!res.ok) return null;
+    const invoice = await res.json();
+    return typeof invoice?.status === 'string' ? invoice.status : null;
+  } catch (_) {
+    return null;
   }
 }
 

@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { onRequest } from '../../api/stripe-webhook.js';
 import { pendingUpdateApplied } from '../billing-ownership.js';
+import { cacheCustomerId } from '../billing-utils.js';
 import {
   createFakeD1, createFakeKV, makeEnv, makeEvent, makeSubscription,
   postWebhook, stubStripeFetch
@@ -38,7 +39,7 @@ const weeklyItems = { data: [{ id: 'si_1', price: { id: 'price_weekly_test' } }]
 
 // Runs one subscription.updated event through the shipped webhook against a
 // fixture Stripe that holds `live` as the customer's subscriptions.
-async function deliver({ object, previous, live, users = [user()], deleteStatus = 200, created }) {
+async function deliver({ object, previous, live, users = [user()], deleteStatus = 200, created, before }) {
   const db = createFakeD1({ users });
   const env = devEnv({ DB: db, JOBHACKAI_KV: createFakeKV() });
   const deleted = [], lists = [];
@@ -51,7 +52,10 @@ async function deliver({ object, previous, live, users = [user()], deleteStatus 
   const event = makeEvent('customer.subscription.updated', object, { livemode: false, created });
   if (previous) event.data.previous_attributes = previous;
   let res;
-  try { res = await postWebhook(onRequest, env, event); } finally { stub.restore(); }
+  try {
+    if (before) await before(env, db);
+    res = await postWebhook(onRequest, env, event);
+  } finally { stub.restore(); }
   return { res, row: db.usersByAuthId('uid_D'), deleted, lists, ledger: db.ledgerRow(event.id) };
 }
 
@@ -147,6 +151,28 @@ test('an event older than the stored plan state cancels nothing', async () => {
   assert.deepEqual(r.deleted, []);
 });
 
+test('choosing the plan again while the paid upgrade is on its way does not make the webhook skip it', async () => {
+  // Every click on a plan caches the customer id. The event of the paid
+  // upgrade was created before that click and is processed after it.
+  const upgraded = sub('sub_up', 'price_monthly_test', { extra: { pending_update: null } });
+  let stampAfterClick, customerAfterClick;
+  const r = await deliver({
+    object: upgraded,
+    previous: { pending_update: pendingMonthly, items: weeklyItems },
+    live: [upgraded, sub('sub_dup', 'price_weekly_test')],
+    users: [user({ stripe_customer_id: null })],
+    before: async (env, db) => {
+      await cacheCustomerId(env, 'uid_D', 'cus_D');
+      ({ plan_updated_at: stampAfterClick, stripe_customer_id: customerAfterClick } = db.usersByAuthId('uid_D'));
+    }
+  });
+  assert.equal(customerAfterClick, 'cus_D', 'the customer id is still cached');
+  assert.equal(stampAfterClick, '2020-01-01T00:00:00.000Z', 'caching the customer id is not a plan change');
+  assert.equal(r.res.status, 200);
+  assert.equal(r.row.plan, 'monthly', 'the paid upgrade is granted');
+  assert.deepEqual(r.deleted, ['sub_dup']);
+});
+
 test('a pending trial end counts as applied only when the trial is over', () => {
   const ev = (object, previous) => ({ type: 'customer.subscription.updated', data: { object, previous_attributes: previous } });
   const trialEnd = { expires_at: 1, subscription_items: null, trial_end: 1 };
@@ -179,7 +205,7 @@ async function failInvoice({ subscription, billingReason, row = user({ plan: 'tr
 const pendingTrialEnd = { expires_at: START + 82800, subscription_items: null, trial_end: START };
 
 test('a declined trial upgrade sends no "past due" email and leaves the trial as it is', async () => {
-  const trial = sub('sub_up', 'price_weekly_test', { status: 'trialing', trialEnd: END, metadata: { firebaseUid: 'uid_D', original_plan: 'trial' }, extra: { pending_update: pendingTrialEnd } });
+  const trial = sub('sub_up', 'price_weekly_test', { status: 'trialing', trialEnd: END, metadata: { firebaseUid: 'uid_D', original_plan: 'trial' }, extra: { pending_update: pendingTrialEnd, latest_invoice: 'in_failed' } });
   const r = await failInvoice({ subscription: trial, billingReason: 'subscription_update' });
   assert.equal(r.res.status, 200);
   assert.deepEqual(r.emails, []);
@@ -188,14 +214,14 @@ test('a declined trial upgrade sends no "past due" email and leaves the trial as
 });
 
 test('a declined upgrade of a past due subscription sends no second warning either', async () => {
-  const pastDue = sub('sub_up', 'price_weekly_test', { status: 'past_due', extra: { pending_update: pendingMonthly } });
+  const pastDue = sub('sub_up', 'price_weekly_test', { status: 'past_due', extra: { pending_update: pendingMonthly, latest_invoice: { id: 'in_failed', status: 'open' } } });
   const r = await failInvoice({ subscription: pastDue, billingReason: 'subscription_update', row: user({ subscription_status: 'past_due' }) });
   assert.equal(r.res.status, 200);
   assert.deepEqual(r.emails, []);
 });
 
 test('a failed renewal is still recorded and still emailed, pending update or not', async () => {
-  for (const extra of [{}, { pending_update: pendingMonthly }]) {
+  for (const extra of [{}, { pending_update: pendingMonthly }, { pending_update: pendingMonthly, latest_invoice: 'in_failed' }]) {
     const pastDue = sub('sub_up', 'price_weekly_test', { status: 'past_due', extra });
     const r = await failInvoice({ subscription: pastDue, billingReason: 'subscription_cycle', row: user() });
     assert.equal(r.res.status, 200);
@@ -205,4 +231,28 @@ test('a failed renewal is still recorded and still emailed, pending update or no
   // A failed charge with no pending update behind it keeps today's behaviour.
   const plain = await failInvoice({ subscription: sub('sub_up', 'price_weekly_test', { status: 'past_due' }), billingReason: 'subscription_update', row: user() });
   assert.equal(plain.emails.length, 1);
+});
+
+test('only the pending upgrade\'s own invoice is skipped: another failed invoice is still recorded and emailed', async () => {
+  // The subscription has a pending upgrade (latest invoice in_pending), and a
+  // different, older invoice fails: that one is a real failed payment.
+  for (const latest of ['in_pending', { id: 'in_pending', status: 'open' }, null, undefined]) {
+    const pastDue = sub('sub_up', 'price_weekly_test', { status: 'past_due', extra: { pending_update: pendingMonthly, latest_invoice: latest } });
+    const r = await failInvoice({ subscription: pastDue, billingReason: 'subscription_update', row: user() });
+    assert.equal(r.res.status, 200);
+    assert.equal(r.row.subscription_status, 'past_due', JSON.stringify(latest));
+    assert.equal(r.emails.length, 1, JSON.stringify(latest));
+  }
+});
+
+test('a failed upgrade charge during a trial never says "past due", even after the pending upgrade expired', async () => {
+  // Processed late: the pending update is gone, the trial simply continues.
+  for (const billingReason of ['subscription_update', 'manual']) {
+    const trial = sub('sub_up', 'price_weekly_test', { status: 'trialing', trialEnd: END, metadata: { firebaseUid: 'uid_D', original_plan: 'trial' }, extra: { pending_update: null, latest_invoice: 'in_later' } });
+    const r = await failInvoice({ subscription: trial, billingReason });
+    assert.equal(r.res.status, 200);
+    assert.deepEqual(r.emails, [], billingReason);
+    assert.equal(r.row.plan, 'trial'); assert.equal(r.row.subscription_status, 'trialing');
+    assert.equal(r.ledger?.status, 'processed');
+  }
 });
