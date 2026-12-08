@@ -21,6 +21,28 @@ export function selectSubscriptionsToCancel(subs, keepSubId) {
   );
 }
 
+// Did this subscription event carry a pending update that Stripe has just
+// applied? An upgrade sent with payment_behavior=pending_if_incomplete waits
+// under pending_update until its invoice is paid; the event of that moment
+// shows the field going from an object to null together with what the
+// pending update asked for. An expired pending update clears the field too,
+// but changes neither the price nor the trial, so it does not count.
+export function pendingUpdateApplied(event) {
+  const sub = event?.data?.object;
+  const previous = event?.data?.previous_attributes;
+  if (!sub || typeof sub !== 'object' || !previous || typeof previous !== 'object') return false;
+  const asked = previous.pending_update;
+  if (!asked || typeof asked !== 'object' || sub.pending_update) return false;
+  if (sub.status !== 'active') return false;
+  const currentPriceId = sub.items?.data?.[0]?.price?.id || null;
+  const askedPriceIds = (Array.isArray(asked.subscription_items) ? asked.subscription_items : [])
+    .map((item) => (typeof item?.price === 'string' ? item.price : item?.price?.id))
+    .filter(Boolean);
+  if (askedPriceIds.length > 0) return !!currentPriceId && askedPriceIds.includes(currentPriceId);
+  // A pending trial end with no price change: applied when the trial is over.
+  return previous.status === 'trialing';
+}
+
 // Email-search customer resolution for checkout.
 //
 // Rules (hotfix R2-5 + PR #851 review round):

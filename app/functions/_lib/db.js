@@ -374,6 +374,11 @@ export async function updateUserPlan(env, authId, {
   scheduledPlan = undefined,
   scheduledAt = undefined,
   planEventTimestamp = undefined, // ISO 8601 datetime string from Stripe event.created
+  // A write that says nothing about the plan (the customer id cache) must not
+  // move plan_updated_at: the webhook orders Stripe events against it, and a
+  // later timestamp there makes it skip a real plan event that is still on
+  // its way.
+  keepPlanTimestamp = false,
   hasEverPaid = undefined,
   has_ever_paid = undefined
 }) {
@@ -481,15 +486,18 @@ export async function updateUserPlan(env, authId, {
 
     // Always update timestamps
     // Use planEventTimestamp if provided (from Stripe event.created), otherwise use current time
+    let timestampUpdates = 1;
     if (planEventTimestamp !== undefined) {
       updates.push('plan_updated_at = ?');
       binds.push(planEventTimestamp);
-    } else {
+      timestampUpdates += 1;
+    } else if (!keepPlanTimestamp) {
       updates.push('plan_updated_at = datetime(\'now\')');
+      timestampUpdates += 1;
     }
     updates.push('updated_at = datetime(\'now\')');
 
-    if (updates.length === 2) {
+    if (updates.length === timestampUpdates) {
       // Only timestamps to update - nothing to do
       return true;
     }

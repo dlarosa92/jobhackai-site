@@ -724,7 +724,7 @@ class JobHackAIStripe {
   }
 }
 
-function showUpgradeInfoBanner(message, linkHref) {
+function showUpgradeInfoBanner(message, linkHref, linkText) {
   const existing = document.getElementById('jh-upgrade-info-banner');
   if (existing) {
     existing.remove();
@@ -752,7 +752,7 @@ function showUpgradeInfoBanner(message, linkHref) {
   text.textContent = message;
   const link = document.createElement('a');
   link.href = linkHref;
-  link.textContent = 'Open billing portal';
+  link.textContent = linkText || 'Open billing portal';
   link.style.cssText = 'color: #38BDF8; text-decoration: underline; white-space: nowrap;';
   const close = document.createElement('button');
   close.type = 'button';
@@ -828,6 +828,48 @@ function getPlanCopy(plan) {
   return PLAN_COPY[plan] || { label: plan ? plan.charAt(0).toUpperCase() + plan.slice(1) : 'Plan', price: '', benefit: 'Unlock more JobHackAI features.' };
 }
 
+// A customer who already has a subscription is not sent to checkout: the
+// server changes the subscription in place. A higher plan is charged to the
+// saved payment method at once, a lower plan is scheduled for the end of the
+// billing period, and the same plan changes nothing. The dialog must say
+// which of these happens before the customer confirms. The ranks mirror
+// planRank in app/functions/_lib/billing-utils.js.
+const IN_PLACE_UPGRADE_PLANS = ['weekly', 'monthly', 'essential', 'pro', 'premium'];
+const UPGRADE_PLAN_RANKS = { trial: 0, essential: 1, weekly: 2, monthly: 3, pro: 4, premium: 5 };
+
+function upgradePlanDirection(currentPlan, targetPlan) {
+  const current = String(currentPlan || '').trim().toLowerCase();
+  const target = String(targetPlan || '').trim().toLowerCase();
+  if (current === 'trial') return 'trial';
+  if (!IN_PLACE_UPGRADE_PLANS.includes(current)) return 'checkout';
+  const currentRank = UPGRADE_PLAN_RANKS[current];
+  const targetRank = UPGRADE_PLAN_RANKS[target];
+  if (targetRank === undefined) return 'unknown';
+  if (targetRank > currentRank) return 'up';
+  if (targetRank < currentRank) return 'down';
+  return 'same';
+}
+
+function upgradeConfirmationSubtitle(mode, currentPlan, targetPlan) {
+  if (mode !== 'checkout') {
+    return 'Your plan will update and your new benefits will unlock right away.';
+  }
+  switch (upgradePlanDirection(currentPlan, targetPlan)) {
+    case 'trial':
+      return 'Your trial ends today and your saved payment method is charged for the new plan. Your plan changes as soon as the payment goes through.';
+    case 'up':
+      return 'Your saved payment method is charged the prorated difference today. Your plan changes as soon as the payment goes through.';
+    case 'down':
+      return 'Your plan changes at the end of your current billing period. You are not charged today.';
+    case 'same':
+      return 'You are already on this plan. Nothing changes and nothing is charged.';
+    case 'unknown':
+      return 'Your subscription will be updated. Any amount due is charged to your saved payment method.';
+    default:
+      return 'You will be redirected to secure checkout to complete your upgrade.';
+  }
+}
+
 function showUpgradeConfirmation(plan, options = {}) {
   const {
     context = 'upgrade',
@@ -842,10 +884,9 @@ function showUpgradeConfirmation(plan, options = {}) {
     if (existing) existing.remove();
 
     const copy = getPlanCopy(plan);
-    const heading = options.title || `Upgrade to ${copy.label}?`;
-    const sub = options.subtitle || (mode === 'checkout'
-      ? 'You will be redirected to secure checkout to complete your upgrade.'
-      : 'Your plan will update and your new benefits will unlock right away.');
+    const direction = mode === 'checkout' ? upgradePlanDirection(currentPlan, plan) : 'checkout';
+    const heading = options.title || (direction === 'down' ? `Switch to ${copy.label}?` : `Upgrade to ${copy.label}?`);
+    const sub = options.subtitle || upgradeConfirmationSubtitle(mode, currentPlan, plan);
     const benefitLine = options.benefit || copy.benefit;
 
     const overlay = document.createElement('div');
@@ -975,10 +1016,17 @@ async function upgradePlan(targetPlan, options = {}) {
     originalText = button.textContent;
   }
 
+  const confirmationMode = options.confirmationMode || 'checkout';
+  const shownPlan = localStorage.getItem('user-plan') || 'free';
+  // What the dialog told the customer about their card. The server refuses a
+  // request that would charge after the dialog said it would not.
+  const confirmedDirection = (confirmationMode === 'checkout' && !options.skipConfirmation)
+    ? upgradePlanDirection(shownPlan, plan)
+    : null;
   const confirmed = await requestUpgradeConfirmation(plan, {
     context: options.context || source,
-    mode: options.confirmationMode || 'checkout',
-    currentPlan: localStorage.getItem('user-plan') || 'free',
+    mode: confirmationMode,
+    currentPlan: shownPlan,
     skipConfirmation: options.skipConfirmation
   });
 
@@ -1039,10 +1087,36 @@ async function upgradePlan(targetPlan, options = {}) {
         'Content-Type': 'application/json',
         'Authorization': `Bearer ${idToken}`
       },
-      body: JSON.stringify({ targetPlan: plan, source, returnUrl, ...(analytics ? { analytics } : {}) })
+      body: JSON.stringify({
+        targetPlan: plan,
+        source,
+        returnUrl,
+        ...(confirmedDirection ? { confirmedDirection } : {}),
+        ...(analytics ? { analytics } : {})
+      })
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
+      if (data?.code === 'PLAN_OUT_OF_DATE') {
+        // The plan this page had stored no longer matches the subscription,
+        // so the dialog described the wrong change. Nothing was sent to
+        // billing. Bring the stored plan back in line, then ask again.
+        try {
+          await fetch('/api/sync-stripe-plan', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'Authorization': `Bearer ${idToken}`
+            }
+          });
+        } catch (_) { /* The reload below still reads the server's plan. */ }
+        showUpgradeInfoBanner(
+          'Your plan details on this page were out of date, so nothing was changed and nothing was charged. Reload this page and choose the plan again. If you see this message again, manage your subscription from your account settings.',
+          window.location.pathname + window.location.search,
+          'Reload page'
+        );
+        return;
+      }
       if (data?.code === 'ALREADY_ON_PLAN' || data?.code === 'ALREADY_SUBSCRIBED') {
         const existingPlan = data?.plan || plan;
         try {
@@ -1057,6 +1131,27 @@ async function upgradePlan(targetPlan, options = {}) {
           }
         } catch (_) {}
         showUpgradeInfoBanner('You already have an active subscription for this plan.', 'account-setting.html');
+        return;
+      }
+      if (data?.code === 'PAYMENT_REQUIRED') {
+        // The charge for the upgrade did not complete, so the plan is
+        // unchanged: store nothing, and point at the page where the payment
+        // can be completed (or at billing management when there is none).
+        const paymentUrl = stripeHostedPageUrl(data?.paymentUrl);
+        showUpgradeInfoBanner(
+          'We could not complete the payment for this upgrade, so your plan has not changed. Complete the payment to upgrade, or update your card in billing management and try again.',
+          paymentUrl || 'account-setting.html',
+          paymentUrl ? 'Complete payment' : 'Open billing portal'
+        );
+        return;
+      }
+      if (data?.code === 'PAYMENT_PROCESSING') {
+        // The payment went through but Stripe has not switched the plan yet.
+        // Store nothing here: the plan arrives from the server.
+        showUpgradeInfoBanner(
+          'Your payment is being processed. Your plan changes as soon as it is confirmed. Reload this page in a moment to see it.',
+          'account-setting.html'
+        );
         return;
       }
       if (data?.code === 'DOWNGRADE_NOT_ALLOWED') {
@@ -1135,6 +1230,19 @@ async function upgradePlan(targetPlan, options = {}) {
   } finally {
     if (hideLoading) hideLoading();
     if (restoreButton && !navigationStarted) restoreButton();
+  }
+}
+
+// Only an https address on stripe.com is ever used as a payment link.
+function stripeHostedPageUrl(value) {
+  if (typeof value !== 'string') return null;
+  try {
+    const url = new URL(value);
+    if (url.protocol !== 'https:') return null;
+    if (url.hostname !== 'stripe.com' && !url.hostname.endsWith('.stripe.com')) return null;
+    return url.toString();
+  } catch (_) {
+    return null;
   }
 }
 
