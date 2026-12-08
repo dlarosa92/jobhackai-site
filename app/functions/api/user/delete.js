@@ -16,8 +16,7 @@ const renewalNotes={
   stopped_checkout_open:'Subscription renewal has been turned off. '+checkoutNote,
   checkout_open:checkoutNote,
   unconfirmed:unconfirmedNote,
-  unverifiable:unconfirmedNote,
-  busy:'If you have a subscription, its renewal has not been changed yet because earlier account activity is very recent. Check the deletion status again in a minute.'
+  unverifiable:unconfirmedNote
 };
 
 export async function onRequest(context) {
@@ -35,18 +34,30 @@ export async function onRequest(context) {
   // disconnects while this request waits or is part way through the deletion.
   let release=()=>{};
   if(typeof context.waitUntil==='function') context.waitUntil(new Promise(resolve=>{release=resolve;}));
+  const identity={uid:verified.uid,email:verified.payload?.email || null};
+  // The request is saved but held with sign-in intact, so in-app cancellation
+  // is refused. Renewals are stopped for the verified caller. The stop checks
+  // for itself that a request of the owner is saved and billing not verified.
+  const held=result=>result.status!=='complete' && result.identityRemoved===false;
+  const stopRenewals=()=>stopRenewalsForPendingDeletion(env,identity).catch(()=>'unconfirmed');
   try {
-    const result=await processAccountDeletion(env,{uid:verified.uid,email:verified.payload?.email || null,requestedByUser:true,
-      waitForOperationsMs:OPERATIONS_WAIT_MS});
-    if(result.status!=='complete' && result.identityRemoved===false) {
-      // The request is saved but held with sign-in intact, so in-app
-      // cancellation is refused. Stop renewals for the verified caller.
-      result.renewals=await stopRenewalsForPendingDeletion(env,{uid:verified.uid,email:verified.payload?.email || null}).catch(()=>'unconfirmed');
-      const note=renewalNotes[result.renewals];
+    // The stop runs as soon as the request is saved and before any wait or
+    // deletion work, for every request: whatever then ends this invocation
+    // (a closed page during the wait, a run cut off before it cancels
+    // anything), renewal is already off and nothing later is relied on.
+    let renewals;
+    const result=await processAccountDeletion(env,{...identity,requestedByUser:true,waitForOperationsMs:OPERATIONS_WAIT_MS,
+      afterAdmission:async()=>{renewals=await stopRenewals();}});
+    if(held(result)) {
+      if(renewals===undefined) renewals=await stopRenewals();
+      result.renewals=renewals;
+      const note=renewalNotes[renewals];
       if(note) result.message=result.message.replace(' Contact privacy@',' '+note+' Contact privacy@');
     }
     return Response.json(result,{status:result.status==='complete'?200:202,headers});
   } catch(_) {
+    // A failure after the request was saved must not leave renewal on.
+    await stopRenewals();
     // Configuration/database/provider details and identifiers never escape.
     return Response.json({ok:false,error:'Account deletion could not be confirmed. Please retry or contact privacy@jobhackai.io.'},
       {status:503,headers});
