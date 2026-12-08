@@ -16,8 +16,7 @@ const renewalNotes={
   stopped_checkout_open:'Subscription renewal has been turned off. '+checkoutNote,
   checkout_open:checkoutNote,
   unconfirmed:unconfirmedNote,
-  unverifiable:unconfirmedNote,
-  busy:'If you have a subscription, its renewal has not been changed yet because earlier account activity is very recent. Check the deletion status again in a minute.'
+  unverifiable:unconfirmedNote
 };
 
 export async function onRequest(context) {
