@@ -65,7 +65,9 @@ async function operationsFinished(env,uid,waitMs) {
 //
 // Returns 'stopped', 'stopped_checkout_open' (stopped, but an open checkout
 // could still start a new subscription), 'none' (nothing renews),
-// 'unconfirmed', 'busy' (recent work; nothing was changed), 'deleting' (a
+// 'checkout_open' (nothing renews now, same caveat), 'unconfirmed' (a later
+// try may settle it), 'unverifiable' (ownership or data cannot be proven; no
+// retry can settle it), 'busy' (recent work; nothing was changed), 'deleting' (a
 // deletion run is at work and settles billing itself) or
 // 'not_applicable' (no held request of the owner before billing is verified).
 const RECENT_WORK_SECONDS=60;
@@ -73,7 +75,7 @@ export async function stopRenewalsForPendingDeletion(env, {uid,email=null}) {
   if (typeof uid!=='string' || !uid || uid.length>128) throw new Error('deletion_identity_invalid');
   const db=getDb(env);
   if (!db) throw new Error('deletion_configuration_unavailable');
-  const state=await db.prepare(`SELECT a.origin,a.state,j.phase,j.email AS job_email,
+  const state=await db.prepare(`SELECT a.origin,a.state,j.phase,COALESCE(j.email,a.email) AS job_email,
       (j.execution_token IS NOT NULL AND j.execution_started_at>datetime('now',?2)) AS running,
       (SELECT COUNT(*) FROM account_operation_claims c WHERE c.auth_id=a.auth_id AND c.state='active'
         AND c.created_at>datetime('now',?2)) AS recent
@@ -87,8 +89,10 @@ export async function stopRenewalsForPendingDeletion(env, {uid,email=null}) {
     const user=await db.prepare('SELECT id,auth_id,email,stripe_customer_id FROM users WHERE auth_id=?').bind(uid).first();
     const outcome=await stopRenewalsWhileDeletionPending(env,{uid,user,email:state.job_email || email});
     if (outcome.unconfirmed) return 'unconfirmed';
-    if (outcome.openCheckouts) return 'stopped_checkout_open';
-    return outcome.stopped+outcome.already?'stopped':'none';
+    if (outcome.unprovable) return 'unverifiable';
+    const stopped=outcome.stopped+outcome.already>0;
+    if (outcome.openCheckouts) return stopped?'stopped_checkout_open':'checkout_open';
+    return stopped?'stopped':'none';
   } catch (_) {
     return 'unconfirmed';
   }
@@ -113,6 +117,9 @@ export async function reassertRenewalStopForWebhook(env, uid, {settleMs=WEBHOOK_
   const deadline=Date.now()+settleMs;
   for (;;) {
     const renewals=await stopRenewalsForPendingDeletion(env,{uid}).catch(()=>'unconfirmed');
+    // What no retry can settle is not asked for again: it is logged for an
+    // operator (no identifiers) and the owner is told on each status check.
+    if (renewals==='unverifiable') console.error('[ACCOUNT-DELETION] renewal stop for a held deletion cannot be verified; operator review needed');
     if (renewals!=='deleting') return {retry:renewals==='busy' || renewals==='unconfirmed',renewals};
     const left=deadline-Date.now();
     if (left<=0) return {retry:true,renewals};

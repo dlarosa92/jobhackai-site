@@ -114,11 +114,12 @@ export function createFakeD1(seed = {}) {
       if (row) { state.writes++; row.state = binds[0]; }
       return { first: null, results: [], changes: row ? 1 : 0 };
     }
-    // Held deletion lookup of the renewal stop. These fixtures hold no jobs,
-    // so a seeded request reads as saved by its owner with no recent work.
+    // Held deletion lookup of the renewal stop. These fixtures hold no jobs:
+    // a seeded request reads as saved by its owner with no recent work unless
+    // the seeded row says otherwise.
     if (s.startsWith('SELECT a.origin,a.state,j.phase') && s.includes('FROM account_deletion_admissions a LEFT JOIN account_deletion_jobs j')) {
       const row = state.tables.account_deletion_admissions.find(row => row.auth_id === binds[0]);
-      const first = row ? { origin: row.origin || 'user_request', state: row.state || 'requested', phase: null, job_email: null, running: 0, recent: 0 } : null;
+      const first = row ? { origin: row.origin || 'user_request', state: row.state || 'requested', phase: row.phase ?? null, job_email: row.email ?? null, running: row.running ?? 0, recent: row.recent ?? 0 } : null;
       return { first, results: first ? [first] : [] };
     }
     if (s.startsWith('SELECT state FROM account_operation_claims')) {

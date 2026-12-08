@@ -80,12 +80,14 @@ function setup(t) {
         if(init.method==='POST' && path.endsWith('/release')){fixture.sub.schedule=null;return {json:{id:path.split('/')[3],status:'released'}};}
         if(init.method==='POST') {
           assert.equal(String(init.body),'cancel_at_period_end=true');
+          if(fixture.writeFails)return {status:503,json:{error:'private billing diagnostic'}};
           if(target.schedule)return {status:400,json:{error:{message:'managed by the subscription schedule'}}};
           if(fixture.writeLeaves)Object.assign(target,fixture.writeLeaves);else target.cancel_at_period_end=true;
           return {json:target};
         }
         if(target)return {json:target};
-        if(path==='/v1/subscriptions')return {json:{data:subs,has_more:false}};
+        const forCustomer=new URL(url).searchParams.get('customer');
+        if(path==='/v1/subscriptions')return {json:{data:fixture.otherSubs?.[forCustomer] || subs,has_more:false}};
         if(path==='/v1/checkout/sessions')return {json:{data:fixture.checkouts || [],has_more:false}};
       } else {
         const job=await row();assert.ok(job?.execution_token,'manifest and execution claim precede billing');
@@ -95,7 +97,7 @@ function setup(t) {
       if(init.method==='DELETE'){fixture.sub.status='canceled';return {json:fixture.sub};}
       const customer={id:'cus_owner',metadata:{firebaseUid:fixture.customerOwner || 'owner'}};
       if(path==='/v1/customers/cus_owner')return {json:customer};
-      if(path==='/v1/customers')return {json:{data:[customer],has_more:false}};
+      if(path==='/v1/customers')return {json:{data:[customer,...(fixture.extraCustomers || [])],has_more:false}};
       if(path==='/v1/subscriptions')return {json:{data:[fixture.sub],has_more:false}};
       return {json:{data:[],has_more:false}};
     }}
@@ -395,7 +397,8 @@ test('Firebase activity distinguishes missing identity, missing timestamps, and 
 });
 
 test('actual request handler uses only verified UID, returns 202 for pending and hides failures',async t=>{
-  const f=setup(t);f.fixture.billingFails=true;
+  // Billing is down for the deletion run and for the renewal stop alike.
+  const f=setup(t);f.fixture.renewalStop=true;f.fixture.renewalFails=true;
   const source=readFileSync(new URL('../../api/user/delete.js',import.meta.url),'utf8');
   const sandbox={Response,processAccountDeletion,stopRenewalsForPendingDeletion,getBearer:request=>request.headers.get('authorization'),
     verifyFirebaseIdToken:async token=>{if(token!=='valid')throw Error('private auth');return {uid:'owner',payload:{email:'owner@example.test'}};}};
@@ -455,7 +458,7 @@ test('a late writer cannot undo the renewal stop: the next billing event for the
   // owned checkout that was already open completes into a new subscription.
   const f=await savedRequest(t,{state:'active'});
   f.db.exec("UPDATE account_operation_claims SET created_at=datetime('now','-10 minutes')");
-  f.fixture.checkouts=[{id:'cs_test_open',customer:'cus_owner',status:'open',mode:'subscription',payment_status:'unpaid'}];
+  f.fixture.checkouts=[{id:'cs_test_open',customer:'cus_owner',status:'open',mode:'subscription',payment_status:'unpaid',metadata:{firebaseUid:'owner',environment:'qa'}}];
   assert.equal(await stop(f),'stopped_checkout_open','an open checkout is reported, not hidden');
   f.fixture.sub.cancel_at_period_end=false;
   f.fixture.lateSubs=[{id:'sub_late',customer:'cus_owner',status:'active',metadata:{firebaseUid:'owner',environment:'qa'}}];
@@ -512,22 +515,46 @@ test('only a cancellation at or before the next billing boundary counts as renew
     ['a cancellation exactly at the boundary',{current_period_end:now+30*day,cancel_at:now+30*day},'kept'],
     ['an earlier cancellation is preserved',{items:{data:[{current_period_end:now+30*day}]},cancel_at:now+10*day},'kept'],
     ['several items: the earliest boundary decides',{items:{data:[{current_period_end:now+30*day},{current_period_end:now+365*day}]},cancel_at:now+60*day},'written'],
-    ['no period data: a cancellation date proves nothing and is not overwritten',{cancel_at:now+10*day},'unconfirmed'],
-    ['an item without a period is incomplete data',{items:{data:[{current_period_end:now+30*day},{}]},cancel_at:now+10*day},'unconfirmed'],
-    ['a truncated item list is incomplete data',{items:{data:[{current_period_end:now+30*day}],has_more:true},cancel_at:now+10*day},'unconfirmed'],
-    ['a malformed cancellation date',{current_period_end:now+30*day,cancel_at:'soon'},'unconfirmed'],
+    ['no period data: a cancellation date proves nothing and is not overwritten',{cancel_at:now+10*day},'unverifiable'],
+    ['an item without a period is incomplete data',{items:{data:[{current_period_end:now+30*day},{}]},cancel_at:now+10*day},'unverifiable'],
+    ['a truncated item list is incomplete data',{items:{data:[{current_period_end:now+30*day}],has_more:true},cancel_at:now+10*day},'unverifiable'],
+    ['a malformed cancellation date',{current_period_end:now+30*day,cancel_at:'soon'},'unverifiable'],
     ['no period data and no cancellation',{},'written'],
   ];
   for(const [name,fields,expect] of cases) {
     const f=await savedRequest(t);Object.assign(f.fixture.sub,{cancel_at_period_end:false},fields);
     const result=await stop(f),writes=stripeWrites(f);
     if(expect==='written'){assert.equal(result,'stopped',name);assert.deepEqual(writes,['stripe:POST:/v1/subscriptions/sub_owner'],name);assert.equal(f.fixture.sub.cancel_at_period_end,true,name);}
-    else {assert.equal(result,expect==='kept'?'stopped':'unconfirmed',name);assert.equal(writes.length,0,name);assert.equal(f.fixture.sub.cancel_at_period_end,false,name);}
+    else {assert.equal(result,expect==='kept'?'stopped':'unverifiable',name);assert.equal(writes.length,0,name);assert.equal(f.fixture.sub.cancel_at_period_end,false,name);}
   }
   // A write that Stripe answers with only a later cancellation date is not a stop.
   const late=await savedRequest(t);Object.assign(late.fixture.sub,{current_period_end:now+30*day});
   late.fixture.writeLeaves={cancel_at_period_end:false,cancel_at:now+90*day};
   assert.equal(await stop(late),'unconfirmed');
+});
+
+test('what cannot be proven or is merely open is reported exactly, never as a stop',async t=>{
+  const live={id:'sub_legacy',customer:'cus_legacy',status:'active',metadata:{}};
+  // A customer sharing the email with no owner stamp and a live subscription:
+  // never written, but the owner is not told that renewal is off.
+  const a=await savedRequest(t);a.fixture.extraCustomers=[{id:'cus_legacy',metadata:{}}];a.fixture.otherSubs={cus_legacy:[live]};
+  assert.equal(await stop(a),'unverifiable');assert.deepEqual(stripeWrites(a),['stripe:POST:/v1/subscriptions/sub_owner'],'only the owned subscription is written');
+  assert.deepEqual(await reassertRenewalStopForWebhook(a.env,'owner'),{retry:false,renewals:'unverifiable'},'no endless redelivery for what a retry cannot settle');
+  // The same customer with nothing renewing, or stamped with another account, changes nothing.
+  const b=await savedRequest(t);b.fixture.extraCustomers=[{id:'cus_legacy',metadata:{}},{id:'cus_other',metadata:{firebaseUid:'someone-else'}}];
+  b.fixture.otherSubs={cus_legacy:[{...live,status:'canceled'}],cus_other:[{...live,id:'sub_other',customer:'cus_other'}]};
+  assert.equal(await stop(b),'stopped');
+  // An open checkout with nothing to stop is not called a stop; one of another
+  // account or environment is not this account's to report.
+  const c=await savedRequest(t);c.fixture.sub.status='canceled';
+  c.fixture.checkouts=[{id:'cs_test_open',customer:'cus_owner',status:'open',mode:'subscription',payment_status:'unpaid',metadata:{firebaseUid:'owner',environment:'qa'}}];
+  assert.equal(await stop(c),'checkout_open');assert.equal(stripeWrites(c).length,0);
+  c.fixture.checkouts[0].metadata={firebaseUid:'owner',environment:'dev'};assert.equal(await stop(c),'none');
+  c.fixture.checkouts[0].metadata={firebaseUid:'someone-else',environment:'qa'};assert.equal(await stop(c),'none');
+  // An outage is not a schedule refusal: the scheduled change is kept.
+  const d=await savedRequest(t);d.fixture.sub.schedule='sub_sched_owner';d.fixture.writeFails=true;
+  assert.equal(await stop(d),'unconfirmed');assert.equal(d.fixture.sub.schedule,'sub_sched_owner');
+  assert.ok(!d.events.some(e=>e.includes('/release')),'no release without a refusal');
 });
 
 test('stopping renewals releases a scheduled plan change first and reports what it cannot confirm',async t=>{
@@ -542,11 +569,11 @@ test('stopping renewals releases a scheduled plan change first and reports what 
 
 test('renewals are never touched for another owner, an automatic cleanup, an unsaved request or verified billing',async t=>{
   const a=await savedRequest(t);a.fixture.customerOwner='someone-else';
-  assert.equal(await stop(a),'unconfirmed');assert.equal(stripeWrites(a).length,0,'a customer owned by another account is never written');
+  assert.equal(await stop(a),'unverifiable');assert.equal(stripeWrites(a).length,0,'a customer owned by another account is never written');
   const b=await savedRequest(t);b.fixture.sub.metadata.firebaseUid='someone-else';
-  assert.equal(await stop(b),'unconfirmed');assert.equal(stripeWrites(b).length,0);
+  assert.equal(await stop(b),'unverifiable');assert.equal(stripeWrites(b).length,0);
   const c=await savedRequest(t);c.db.exec("INSERT INTO users(id,auth_id,email,stripe_subscription_id) VALUES(2,'other','other@example.test','sub_owner')");
-  assert.equal(await stop(c),'unconfirmed');assert.equal(stripeWrites(c).length,0,'a subscription recorded on another account is never written');
+  assert.equal(await stop(c),'unverifiable');assert.equal(stripeWrites(c).length,0,'a subscription recorded on another account is never written');
   const d=setup(t);d.fixture.renewalStop=true;
   assert.equal(await stop(d),'not_applicable');assert.equal(d.stub.calls.length,0,'no saved request, no billing call');
   const e=setup(t);await seedInactive(e);e.fixture.sub.status='active';e.fixture.renewalStop=true;

@@ -9,11 +9,15 @@ const OPERATIONS_WAIT_MS=8000;
 
 // Only what was confirmed is stated. Nothing here promises the future: a
 // later billing change is answered by reasserting the stop, not by wording.
+const checkoutNote='A checkout that was already started is still open. If it is completed it starts a subscription, and we will try to turn its renewal off.';
+const unconfirmedNote='We could not confirm that subscription renewal is turned off.';
 const renewalNotes={
   stopped:'Subscription renewal has been turned off.',
-  stopped_checkout_open:'Subscription renewal has been turned off. A checkout that was already started is still open; if it is completed, that subscription is set not to renew as well.',
-  unconfirmed:'We could not confirm that subscription renewal is turned off.',
-  busy:'Subscription renewal has not been changed yet because earlier account activity is very recent. Check the deletion status again in a minute.'
+  stopped_checkout_open:'Subscription renewal has been turned off. '+checkoutNote,
+  checkout_open:checkoutNote,
+  unconfirmed:unconfirmedNote,
+  unverifiable:unconfirmedNote,
+  busy:'If you have a subscription, its renewal has not been changed yet because earlier account activity is very recent. Check the deletion status again in a minute.'
 };
 
 export async function onRequest(context) {
