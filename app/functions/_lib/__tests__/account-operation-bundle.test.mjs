@@ -93,8 +93,9 @@ test('compiled deletion route verifies JWT and runs durable cleanup without admi
   const response=await worker.fetch(new Request('https://qa.jobhackai.io/api/user/delete',{
     method:'POST',headers:{Authorization:'Bearer '+token},body:JSON.stringify({uid:'other'})
   }),env,context);
-  assert.equal(response.status,200,await response.clone().text());assert.equal((await response.json()).status,'complete');
   await Promise.resolve();assert.equal(holds.length,1);assert.equal(held,0,'Deletion must persist before answering');
+  assert.equal(await db.prepare('SELECT COUNT(*) AS n FROM users').first('n'),0,'erased before the answer');
+  assert.equal(response.status,200,await response.clone().text());assert.equal((await response.json()).status,'complete');
   assert.equal(response.headers.get('x-qa-mw'),'hit');assert.match(response.headers.get('cache-control'),/no-store/);
   assert.equal(await db.prepare('SELECT COUNT(*) AS n FROM users').first('n'),0);
   assert.equal(await db.prepare('SELECT COUNT(*) AS n FROM account_operation_claims').first('n'),0);

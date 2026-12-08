@@ -1,9 +1,11 @@
 import { getBearer, verifyFirebaseIdToken } from '../../_lib/firebase-auth.js';
 import { processAccountDeletion } from '../../_lib/account-deletion-process.js';
 
-// How long one request waits for requests that started before it. The page
-// asks again by itself, so this stays well inside the 30 second hold limit.
-const OPERATIONS_WAIT_MS=20000;
+// How long one request waits for requests that started before it. Kept short
+// because the page asks again by itself, and because after a browser
+// disconnect the hold below lasts at most 30 seconds: the deletion that
+// follows the wait needs most of that.
+const OPERATIONS_WAIT_MS=8000;
 
 export async function onRequest(context) {
   const { request, env } = context;
@@ -15,9 +17,9 @@ export async function onRequest(context) {
   let verified;
   try { verified=await verifyFirebaseIdToken(token,env.FIREBASE_PROJECT_ID); }
   catch(_) { return Response.json({error:'Invalid token'},{status:401,headers}); }
-  // All deletion work still happens before the answer. The hold only keeps the
-  // invocation alive if the browser disconnects while this request waits for
-  // earlier account activity or is part way through the deletion.
+  // All deletion work still happens before the answer. The hold only gives
+  // the invocation its remaining allowance (up to 30 seconds) if the browser
+  // disconnects while this request waits or is part way through the deletion.
   let release=()=>{};
   if(typeof context.waitUntil==='function') context.waitUntil(new Promise(resolve=>{release=resolve;}));
   try {
