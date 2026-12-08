@@ -99,9 +99,25 @@ export async function stopRenewalsForPendingDeletion(env, {uid,email=null}) {
 // changed in billing after the stop, so the stop is applied again. When that
 // cannot be done or confirmed now, the caller answers so that the event is
 // delivered again later.
-export async function reassertRenewalStopForWebhook(env, uid) {
-  const renewals=await stopRenewalsForPendingDeletion(env,{uid}).catch(()=>'unconfirmed');
-  return {retry:renewals==='busy' || renewals==='unconfirmed',renewals};
+//
+// A deletion run at work settles billing itself, but only if it survives. So
+// this waits briefly for that run: when it completes, the event is moot;
+// when it is still marked as running, the event is asked for again. A run
+// that was killed stops counting as running after RECENT_WORK_SECONDS, and
+// the redelivered event then applies the stop. Nothing here releases a claim
+// or touches the deletion job.
+const WEBHOOK_SETTLE_MS=5000;
+const MAX_WEBHOOK_SETTLE_MS=10000;
+export async function reassertRenewalStopForWebhook(env, uid, {settleMs=WEBHOOK_SETTLE_MS,pauseMs=500}={}) {
+  if (!Number.isInteger(settleMs) || settleMs<0 || settleMs>MAX_WEBHOOK_SETTLE_MS) throw new Error('deletion_wait_invalid');
+  const deadline=Date.now()+settleMs;
+  for (;;) {
+    const renewals=await stopRenewalsForPendingDeletion(env,{uid}).catch(()=>'unconfirmed');
+    if (renewals!=='deleting') return {retry:renewals==='busy' || renewals==='unconfirmed',renewals};
+    const left=deadline-Date.now();
+    if (left<=0) return {retry:true,renewals};
+    await new Promise(resolve=>setTimeout(resolve,Math.min(Math.max(pauseMs,1),left)));
+  }
 }
 
 // Invoked only with a verified request UID, or by a future authenticated runner

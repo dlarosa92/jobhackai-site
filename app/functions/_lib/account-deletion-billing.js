@@ -207,7 +207,32 @@ export async function cancelBillingBeforeDeletion(env, { uid, user, email }) {
 }
 
 const renewing = new Set(['active', 'trialing', 'past_due', 'unpaid', 'paused']);
-const renewalStopped = sub => sub?.cancel_at_period_end === true || Number.isFinite(sub?.cancel_at);
+// The end of the period already paid for: the next moment Stripe would bill.
+// Read from the subscription itself (older API versions) or from its items
+// (newer ones); with several items the earliest end counts. Null when any
+// part is missing, so that nothing is concluded from incomplete data.
+function nextBillingBoundary(sub) {
+  const seconds = value => (Number.isFinite(value) && value > 0 ? value : null);
+  const root = seconds(sub?.current_period_end);
+  if (root) return root;
+  const items = Array.isArray(sub?.items?.data) ? sub.items.data : [];
+  if (!items.length || sub?.items?.has_more === true) return null;
+  const ends = items.map(item => seconds(item?.current_period_end));
+  return ends.includes(null) ? null : Math.min(...ends);
+}
+
+// 'stopped': proven to end before the next charge. 'renews': proven to bill
+// again (no cancellation, or one dated after the next billing boundary).
+// 'unknown': a cancellation date exists but the boundary cannot be read.
+function renewalState(sub) {
+  if (sub?.cancel_at_period_end === true) return 'stopped';
+  if (sub?.cancel_at === null || sub?.cancel_at === undefined) return 'renews';
+  if (!Number.isFinite(sub.cancel_at) || sub.cancel_at <= 0) return 'unknown';
+  const boundary = nextBillingBoundary(sub);
+  if (boundary === null) return 'unknown';
+  return sub.cancel_at <= boundary ? 'stopped' : 'renews';
+}
+const renewalStopped = sub => renewalState(sub) === 'stopped';
 
 /** Stop renewals for a saved, user requested deletion that cannot run yet.
  * This is deliberately much less than cancelBillingBeforeDeletion: it only
@@ -249,7 +274,11 @@ export async function stopRenewalsWhileDeletionPending(env, { uid, user, email }
     for (const sub of subscriptions) {
       if (!sub?.id || !knownStatuses.has(sub.status) || objectId(sub.customer) !== customer.id) { result.unconfirmed++; continue; }
       if (!renewing.has(sub.status)) continue;
-      if (renewalStopped(sub)) { result.already++; continue; }
+      const state = renewalState(sub);
+      if (state === 'stopped') { result.already++; continue; }
+      // A cancellation date that cannot be compared with the billing boundary
+      // may be an earlier one; it is reported, not overwritten.
+      if (state === 'unknown') { result.unconfirmed++; continue; }
       const stamp = sub.metadata?.environment;
       if (isForeignEnvironmentStamp(env, stamp) ||
           (canonicalEnvironmentName(env) !== 'prod' && !canonicalizeEnvironmentStamp(stamp)) ||
