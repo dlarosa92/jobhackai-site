@@ -59,32 +59,31 @@ async function operationsFinished(env,uid,waitMs) {
 // however old it is, and can change billing afterwards (turn renewal back on,
 // or complete a checkout into a new subscription). So the stop is not trusted
 // to last by itself: every later billing event for the held account reasserts
-// it (reassertRenewalStopForWebhook), and each status check does too. The
-// short pause below only avoids writing into the first moments of ordinary
-// work that is about to finish; it is not evidence that work has ended.
+// it (reassertRenewalStopForWebhook), and each status check does too.
+//
+// For the same reason the stop is never put off. It is applied on the very
+// request that saves the held deletion, whatever else is still at work: the
+// owner may close the page and no billing event may come before the next
+// charge, so nothing later can be relied on to apply it. Running next to
+// other work is safe because the stop only sets one flag that every other
+// billing path tolerates: a cancellation still cancels, and a write that
+// turns renewal back on produces a billing event, which reasserts the stop.
 //
 // Returns 'stopped', 'stopped_checkout_open' (stopped, but an open checkout
 // could still start a new subscription), 'none' (nothing renews),
 // 'checkout_open' (nothing renews now, same caveat), 'unconfirmed' (a later
 // try may settle it), 'unverifiable' (ownership or data cannot be proven; no
-// retry can settle it), 'busy' (recent work; nothing was changed), 'deleting' (a
-// deletion run is at work and settles billing itself) or
-// 'not_applicable' (no held request of the owner before billing is verified).
-const RECENT_WORK_SECONDS=60;
+// retry can settle it) or 'not_applicable' (no held request of the owner
+// before billing is verified).
 export async function stopRenewalsForPendingDeletion(env, {uid,email=null}) {
   if (typeof uid!=='string' || !uid || uid.length>128) throw new Error('deletion_identity_invalid');
   const db=getDb(env);
   if (!db) throw new Error('deletion_configuration_unavailable');
-  const state=await db.prepare(`SELECT a.origin,a.state,j.phase,COALESCE(j.email,a.email) AS job_email,
-      (j.execution_token IS NOT NULL AND j.execution_started_at>datetime('now',?2)) AS running,
-      (SELECT COUNT(*) FROM account_operation_claims c WHERE c.auth_id=a.auth_id AND c.state='active'
-        AND c.created_at>datetime('now',?2)) AS recent
+  const state=await db.prepare(`SELECT a.origin,a.state,j.phase,COALESCE(j.email,a.email) AS job_email
     FROM account_deletion_admissions a LEFT JOIN account_deletion_jobs j ON j.auth_id=a.auth_id
-    WHERE a.auth_id=?1`).bind(uid,`-${RECENT_WORK_SECONDS} seconds`).first();
+    WHERE a.auth_id=?1`).bind(uid).first();
   if (!state || state.origin!=='user_request' || state.state!=='requested') return 'not_applicable';
   if (state.phase && state.phase!=='prepared') return 'not_applicable';
-  if (state.running) return 'deleting';
-  if (state.recent) return 'busy';
   try {
     const user=await db.prepare('SELECT id,auth_id,email,stripe_customer_id FROM users WHERE auth_id=?').bind(uid).first();
     const outcome=await stopRenewalsWhileDeletionPending(env,{uid,user,email:state.job_email || email});
@@ -104,27 +103,15 @@ export async function stopRenewalsForPendingDeletion(env, {uid,email=null}) {
 // cannot be done or confirmed now, the caller answers so that the event is
 // delivered again later.
 //
-// A deletion run at work settles billing itself, but only if it survives. So
-// this waits briefly for that run: when it completes, the event is moot;
-// when it is still marked as running, the event is asked for again. A run
-// that was killed stops counting as running after RECENT_WORK_SECONDS, and
-// the redelivered event then applies the stop. Nothing here releases a claim
-// or touches the deletion job.
-const WEBHOOK_SETTLE_MS=5000;
-const MAX_WEBHOOK_SETTLE_MS=10000;
-export async function reassertRenewalStopForWebhook(env, uid, {settleMs=WEBHOOK_SETTLE_MS,pauseMs=500}={}) {
-  if (!Number.isInteger(settleMs) || settleMs<0 || settleMs>MAX_WEBHOOK_SETTLE_MS) throw new Error('deletion_wait_invalid');
-  const deadline=Date.now()+settleMs;
-  for (;;) {
-    const renewals=await stopRenewalsForPendingDeletion(env,{uid}).catch(()=>'unconfirmed');
-    // What no retry can settle is not asked for again: it is logged for an
-    // operator (no identifiers) and the owner is told on each status check.
-    if (renewals==='unverifiable') console.error('[ACCOUNT-DELETION] renewal stop for a held deletion cannot be verified; operator review needed');
-    if (renewals!=='deleting') return {retry:renewals==='busy' || renewals==='unconfirmed',renewals};
-    const left=deadline-Date.now();
-    if (left<=0) return {retry:true,renewals};
-    await new Promise(resolve=>setTimeout(resolve,Math.min(Math.max(pauseMs,1),left)));
-  }
+// A deletion run that is at work at that moment does not put the stop off
+// either: if that run is killed, nothing else would apply it. For an ordinary
+// deletion the event finds nothing left to stop.
+export async function reassertRenewalStopForWebhook(env, uid) {
+  const renewals=await stopRenewalsForPendingDeletion(env,{uid}).catch(()=>'unconfirmed');
+  // What no retry can settle is not asked for again: it is logged for an
+  // operator (no identifiers) and the owner is told on each status check.
+  if (renewals==='unverifiable') console.error('[ACCOUNT-DELETION] renewal stop for a held deletion cannot be verified; operator review needed');
+  return {retry:renewals==='unconfirmed',renewals};
 }
 
 // Invoked only with a verified request UID, or by a future authenticated runner
