@@ -224,9 +224,10 @@ export async function onRequest(context) {
     }
 
     // The key covers one attempt against one billing state. A failed attempt
-    // leaves a new invoice and a pending change on the subscription, so a
-    // retry (for example after the card was replaced) reaches Stripe again,
-    // while a repeat of the same click does not.
+    // leaves a new invoice and a pending change on the subscription, so the
+    // next attempt (for example after the card was replaced) reaches Stripe
+    // again and replaces that pending change. Only requests that start from
+    // the same billing state, such as a double click, share a key.
     const latestInvoiceId = typeof bestSub.latest_invoice === 'string'
       ? bestSub.latest_invoice
       : (bestSub.latest_invoice?.id || '');
@@ -262,14 +263,20 @@ export async function onRequest(context) {
       if (outcome !== 'applied') {
         // Nothing below may run: no plan write, no duplicate consolidation,
         // no usage reset. The subscription is still on its previous plan.
-        console.log('[BILLING-UPGRADE] Upgrade not applied', {
+        const invoiceStatus = (updatedSub?.latest_invoice && typeof updatedSub.latest_invoice === 'object')
+          ? (updatedSub.latest_invoice.status || 'none')
+          : 'not_expanded';
+        const notApplied = {
           uid: redactId(uid),
           subId: redactId(bestSub.id),
           currentPlan,
           targetPlan,
-          outcome
-        });
+          outcome,
+          subscriptionStatus: updatedSub?.status || null,
+          invoiceStatus
+        };
         if (outcome === 'pending') {
+          console.log('[BILLING-UPGRADE] Upgrade not applied', notApplied);
           return json({
             ok: false,
             code: 'PAYMENT_REQUIRED',
@@ -279,6 +286,13 @@ export async function onRequest(context) {
             paymentUrl: openInvoiceUrl(updatedSub?.latest_invoice)
           }, 402, origin, env);
         }
+        if (outcome === 'processing') {
+          // The invoice is paid but Stripe has not applied the change yet.
+          // The webhook grants the plan when it does.
+          console.log('[BILLING-UPGRADE] Upgrade not applied', notApplied);
+          return json({ ok: false, code: 'PAYMENT_PROCESSING', action: 'payment_processing', plan: currentPlan, targetPlan }, 409, origin, env);
+        }
+        console.error('[BILLING-UPGRADE] Upgrade outcome unclear; nothing granted by this request', notApplied);
         return json({ ok: false, code: 'UPDATE_NOT_APPLIED', plan: currentPlan }, 502, origin, env);
       }
 
@@ -384,12 +398,17 @@ export async function onRequest(context) {
 }
 
 // What Stripe did with a change that bills now. 'applied' needs positive
-// evidence: no pending change, and the subscription shows what was asked for.
+// evidence: no pending change, the subscription shows what was asked for,
+// and the invoice the change produced is paid. A pending change whose
+// invoice is already paid is 'processing' (Stripe applies it shortly); any
+// other pending change is waiting for the customer's payment.
 function upgradeOutcome(sub, { needsPriceChange, targetPriceId, wasTrialing }) {
   if (!sub || typeof sub !== 'object') return 'unknown';
-  if (sub.pending_update) return 'pending';
+  const invoice = (sub.latest_invoice && typeof sub.latest_invoice === 'object') ? sub.latest_invoice : null;
+  if (sub.pending_update) return invoice?.status === 'paid' ? 'processing' : 'pending';
   if (needsPriceChange && sub.items?.data?.[0]?.price?.id !== targetPriceId) return 'unknown';
   if (wasTrialing && sub.status === 'trialing') return 'unknown';
+  if (invoice?.status !== 'paid') return 'unknown';
   return 'applied';
 }
 

@@ -1078,6 +1078,16 @@ async function handleInvoicePaymentFailed(env, event, ctx) {
     return noop('user_row_missing');
   }
 
+  // A failed invoice that belongs to a pending update (an upgrade sent with
+  // payment_behavior=pending_if_incomplete) leaves the subscription exactly
+  // as it was: nothing is past due and nothing will be cancelled, so neither
+  // the status write nor the payment failed email applies. The customer was
+  // told on the page. A failed renewal is never skipped here.
+  if (subData.pending_update && invoice.billing_reason !== 'subscription_cycle') {
+    console.log(`⏭️ [WEBHOOK] invoice.payment_failed: invoice ${redactId(invoice.id)} belongs to a pending update; subscription unchanged`);
+    return noop('pending_update_invoice');
+  }
+
   // Skip if subscription is still active (retries pending) or in a terminal
   // state handled by other webhook events (e.g. customer.subscription.deleted).
   const terminalStatuses = new Set(['active', 'canceled', 'incomplete_expired']);
