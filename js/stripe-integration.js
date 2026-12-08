@@ -1016,10 +1016,17 @@ async function upgradePlan(targetPlan, options = {}) {
     originalText = button.textContent;
   }
 
+  const confirmationMode = options.confirmationMode || 'checkout';
+  const shownPlan = localStorage.getItem('user-plan') || 'free';
+  // What the dialog told the customer about their card. The server refuses a
+  // request that would charge after the dialog said it would not.
+  const confirmedDirection = (confirmationMode === 'checkout' && !options.skipConfirmation)
+    ? upgradePlanDirection(shownPlan, plan)
+    : null;
   const confirmed = await requestUpgradeConfirmation(plan, {
     context: options.context || source,
-    mode: options.confirmationMode || 'checkout',
-    currentPlan: localStorage.getItem('user-plan') || 'free',
+    mode: confirmationMode,
+    currentPlan: shownPlan,
     skipConfirmation: options.skipConfirmation
   });
 
@@ -1080,10 +1087,36 @@ async function upgradePlan(targetPlan, options = {}) {
         'Content-Type': 'application/json',
         'Authorization': `Bearer ${idToken}`
       },
-      body: JSON.stringify({ targetPlan: plan, source, returnUrl, ...(analytics ? { analytics } : {}) })
+      body: JSON.stringify({
+        targetPlan: plan,
+        source,
+        returnUrl,
+        ...(confirmedDirection ? { confirmedDirection } : {}),
+        ...(analytics ? { analytics } : {})
+      })
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
+      if (data?.code === 'PLAN_OUT_OF_DATE') {
+        // The plan this page had stored no longer matches the subscription,
+        // so the dialog described the wrong change. Nothing was sent to
+        // billing. Bring the stored plan back in line, then ask again.
+        try {
+          await fetch('/api/sync-stripe-plan', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'Authorization': `Bearer ${idToken}`
+            }
+          });
+        } catch (_) { /* The reload below still reads the server's plan. */ }
+        showUpgradeInfoBanner(
+          'Your plan details on this page were out of date, so nothing was changed and nothing was charged. Reload this page and choose the plan again.',
+          window.location.pathname + window.location.search,
+          'Reload page'
+        );
+        return;
+      }
       if (data?.code === 'ALREADY_ON_PLAN' || data?.code === 'ALREADY_SUBSCRIBED') {
         const existingPlan = data?.plan || plan;
         try {

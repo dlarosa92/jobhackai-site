@@ -47,6 +47,31 @@ const baseUser = () => ({
   assert.strictEqual(db.usersByAuthId('uid_A').current_period_start, null, 'undefined must not touch the column');
 }
 
+// 2b. plan_updated_at orders Stripe events in the webhook. A write that asks
+//     to keep it (the customer id cache) leaves it alone; any other write
+//     without an event time moves it to now, as before.
+{
+  const db = createFakeD1({ users: [baseUser()] });
+  const env = { DB: db };
+  assert.strictEqual(await updateUserPlan(env, 'uid_A', { stripeCustomerId: 'cus_keep', keepPlanTimestamp: true }), true);
+  let row = db.usersByAuthId('uid_A');
+  assert.strictEqual(row.stripe_customer_id, 'cus_keep');
+  assert.strictEqual(row.plan_updated_at, '2026-01-01T00:00:00.000Z', 'kept');
+
+  // Nothing but the request to keep the timestamp: no write at all.
+  assert.strictEqual(await updateUserPlan(env, 'uid_A', { keepPlanTimestamp: true }), true);
+  assert.strictEqual(db.usersByAuthId('uid_A').plan_updated_at, '2026-01-01T00:00:00.000Z');
+
+  // An event time always wins, with or without the flag.
+  await updateUserPlan(env, 'uid_A', { plan: 'weekly', planEventTimestamp: '2026-03-01T00:00:00.000Z', keepPlanTimestamp: true });
+  assert.strictEqual(db.usersByAuthId('uid_A').plan_updated_at, '2026-03-01T00:00:00.000Z');
+
+  await updateUserPlan(env, 'uid_A', { stripeCustomerId: 'cus_move' });
+  row = db.usersByAuthId('uid_A');
+  assert.strictEqual(row.stripe_customer_id, 'cus_move');
+  assert.notStrictEqual(row.plan_updated_at, '2026-03-01T00:00:00.000Z', 'an ordinary write still moves it');
+}
+
 // 3. Pre-migration compatibility: when the probe reports no such column,
 //    the write proceeds without current_period_start instead of failing.
 {

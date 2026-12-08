@@ -195,7 +195,9 @@ export async function cacheCustomerId(env, uid, customerId) {
   } catch (_) {}
 
   try {
-    await updateUserPlan(env, uid, { stripeCustomerId: customerId });
+    // Caching the id is not a plan change: leave plan_updated_at alone so a
+    // click on a plan never makes the webhook skip a plan event in flight.
+    await updateUserPlan(env, uid, { stripeCustomerId: customerId, keepPlanTimestamp: true });
   } catch (_) {}
 }
 

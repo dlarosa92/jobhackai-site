@@ -1082,10 +1082,23 @@ async function handleInvoicePaymentFailed(env, event, ctx) {
   // payment_behavior=pending_if_incomplete) leaves the subscription exactly
   // as it was: nothing is past due and nothing will be cancelled, so neither
   // the status write nor the payment failed email applies. The customer was
-  // told on the page. A failed renewal is never skipped here.
-  if (subData.pending_update && invoice.billing_reason !== 'subscription_cycle') {
+  // told on the page. Only the pending update's own invoice (the
+  // subscription's latest) is skipped, and a failed renewal never is.
+  const isRenewalInvoice = invoice.billing_reason === 'subscription_cycle';
+  const subLatestInvoiceId = typeof subData.latest_invoice === 'string'
+    ? subData.latest_invoice
+    : (subData.latest_invoice?.id || null);
+  if (!isRenewalInvoice && subData.pending_update && invoice.id && invoice.id === subLatestInvoiceId) {
     console.log(`⏭️ [WEBHOOK] invoice.payment_failed: invoice ${redactId(invoice.id)} belongs to a pending update; subscription unchanged`);
     return noop('pending_update_invoice');
+  }
+  // A subscription still in its trial is not past due whatever this invoice
+  // was: the only charge attempted during a trial is an early upgrade, and
+  // when that fails (even if its pending update has expired since) the trial
+  // simply continues.
+  if (!isRenewalInvoice && subStatus === 'trialing') {
+    console.log(`⏭️ [WEBHOOK] invoice.payment_failed: subscription ${redactId(subscriptionId)} is still trialing; nothing is past due`);
+    return noop('trialing_subscription_unchanged');
   }
 
   // Skip if subscription is still active (retries pending) or in a terminal

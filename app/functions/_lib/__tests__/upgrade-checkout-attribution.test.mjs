@@ -14,6 +14,8 @@ import { buildUpgradeCheckoutSessionBody, selectSubscriptionsToCancel, ENTITLED_
 const root = new URL('../../../../', import.meta.url);
 const clientSource = readFileSync(new URL('js/stripe-integration.js', root), 'utf8');
 const clientFunction = clientSource.slice(clientSource.indexOf('async function upgradePlan('), clientSource.indexOf('\nwindow.upgradePlan ='));
+// The click handler names the direction its dialog showed; those helpers sit before the dialog.
+const directionHelpers = clientSource.slice(clientSource.indexOf('const IN_PLACE_UPGRADE_PLANS'), clientSource.indexOf('function upgradeConfirmationSubtitle('));
 const routeSource = readFileSync(new URL('../../api/upgrade-plan.js', import.meta.url), 'utf8');
 const migration = readFileSync(new URL('../../../db/migrations/025_checkout_attribution.sql', import.meta.url), 'utf8');
 const clientId = '7bbba230-b755-4d31-b475-e20cf6d00ed9';
@@ -38,7 +40,7 @@ function clientHarness({ context = analytics(), missing = false, throws = false,
     fetch: async (url, options) => { calls.push({ url, body: JSON.parse(options.body) }); return Response.json({ ok: true, action: 'redirect', url: 'https://checkout.example.test/fixture' }); },
     createInlineToast: message => { throw Error('Billing unexpectedly failed: ' + message); }
   });
-  vm.runInContext(clientFunction, ctx);
+  vm.runInContext(directionHelpers + '\n' + clientFunction, ctx);
   return { ctx, calls, events, lookups, run: () => ctx.upgradePlan('monthly', { source: 'pricing-page' }) };
 }
 
@@ -61,7 +63,8 @@ test('shared upgrade flow forwards consented campaign context once without a sec
   const context = analytics(), h = clientHarness({ context }); await h.run();
   assert.equal(h.lookups.length, 1); assert.equal(h.calls.length, 1);
   assert.deepEqual(h.calls[0], { url: '/api/upgrade-plan', body: {
-    targetPlan: 'monthly', source: 'pricing-page', returnUrl: 'https://qa.jobhackai.io/pricing', analytics: context
+    targetPlan: 'monthly', source: 'pricing-page', returnUrl: 'https://qa.jobhackai.io/pricing',
+    confirmedDirection: 'up', analytics: context
   } });
   assert.equal(h.events.length, 0);
   assert.equal(h.ctx.window.location.href, 'https://checkout.example.test/fixture');
