@@ -224,12 +224,13 @@ export async function onRequest(context) {
     }
 
     // The page told the customer what this request does to their card. When
-    // it promised no charge (it showed a downgrade or "already on this plan",
-    // from a plan it had stored) but Stripe's state means a charge, nothing is
+    // it did not announce a charge to the saved payment method (it showed a
+    // downgrade, "already on this plan" or a redirect to checkout, from a
+    // plan it had stored) but Stripe's state means that charge, nothing is
     // sent: the page's plan is out of date and the customer has not agreed to
-    // pay. Pages that send no direction are unaffected.
+    // it. Pages that send no direction are unaffected.
     const shownDirection = typeof body?.confirmedDirection === 'string' ? body.confirmedDirection : '';
-    if (chargesNow && (shownDirection === 'down' || shownDirection === 'same')) {
+    if (chargesNow && ['down', 'same', 'checkout'].includes(shownDirection)) {
       console.log('[BILLING-UPGRADE] Page plan out of date; no charge sent', {
         uid: redactId(uid),
         subId: redactId(bestSub.id),

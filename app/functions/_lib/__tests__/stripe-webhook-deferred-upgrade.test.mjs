@@ -153,7 +153,8 @@ test('an event older than the stored plan state cancels nothing', async () => {
 
 test('choosing the plan again while the paid upgrade is on its way does not make the webhook skip it', async () => {
   // Every click on a plan caches the customer id. The event of the paid
-  // upgrade was created before that click and is processed after it.
+  // upgrade was created before that click (here five seconds) and is
+  // processed after it, so a timestamp moved by the click would outrank it.
   const upgraded = sub('sub_up', 'price_monthly_test', { extra: { pending_update: null } });
   let stampAfterClick, customerAfterClick;
   const r = await deliver({
@@ -161,6 +162,7 @@ test('choosing the plan again while the paid upgrade is on its way does not make
     previous: { pending_update: pendingMonthly, items: weeklyItems },
     live: [upgraded, sub('sub_dup', 'price_weekly_test')],
     users: [user({ stripe_customer_id: null })],
+    created: Math.floor(Date.now() / 1000) - 5,
     before: async (env, db) => {
       await cacheCustomerId(env, 'uid_D', 'cus_D');
       ({ plan_updated_at: stampAfterClick, stripe_customer_id: customerAfterClick } = db.usersByAuthId('uid_D'));
