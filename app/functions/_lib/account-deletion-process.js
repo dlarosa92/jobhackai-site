@@ -118,9 +118,13 @@ export async function reassertRenewalStopForWebhook(env, uid) {
 
 // Invoked only with a verified request UID, or by a future authenticated runner
 // using a stored intent. Never accept an arbitrary UID from an HTTP request body.
-export async function processAccountDeletion(env, {uid,email=null,requestedByUser=false,waitForOperationsMs=0}) {
+// `afterAdmission` (owner requests only) runs once the request is saved and
+// before any wait or deletion work, so that what must not depend on this
+// invocation surviving (the renewal stop) is done first.
+export async function processAccountDeletion(env, {uid,email=null,requestedByUser=false,waitForOperationsMs=0,afterAdmission=null}) {
   if (typeof uid!=='string' || !uid || uid.length>128) throw new Error('deletion_identity_invalid');
   if (typeof requestedByUser!=='boolean') throw new Error('deletion_request_invalid');
+  if (afterAdmission!==null && (typeof afterAdmission!=='function' || !requestedByUser)) throw new Error('deletion_request_invalid');
   if (!Number.isInteger(waitForOperationsMs) || waitForOperationsMs<0 || waitForOperationsMs>MAX_OPERATIONS_WAIT_MS) throw new Error('deletion_request_invalid');
   const db=getDb(env);
   if (!db || typeof db.batch!=='function') throw new Error('deletion_configuration_unavailable');
@@ -139,6 +143,7 @@ export async function processAccountDeletion(env, {uid,email=null,requestedByUse
   if (requestedByUser) admission=await beginDeletionAdmission(env,{uid,email,origin:'user_request'});
   if (!['user_request','inactivity'].includes(admission?.origin)) throw new Error('deletion_origin_invalid');
   const inactivity=admission.origin==='inactivity';
+  if (afterAdmission) await afterAdmission();
   const operations=await operationsFinished(env,uid,waitForOperationsMs);
   if(operations!=='finished') return pending(admission.id,operations==='review'?'operations_need_review':'waiting_for_operations',knownIdentityState(job));
   job=await prepareDeletionRecovery(env,{uid,email});
