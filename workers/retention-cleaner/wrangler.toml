@@ -32,7 +32,8 @@ kv_namespaces = [
 [env.dev.vars]
 ENVIRONMENT = "dev"
 DEV_CUTOVER_PAUSED = "false"
-RETENTION_MODE = "audit"
+# Deletion on (owner decision 2026-12-08): history older than 90 days is removed hourly. See README, "Activation".
+RETENTION_MODE = "delete"
 
 [env.qa]
 name = "jobhackai-retention-cleaner-qa"
@@ -45,7 +46,8 @@ kv_namespaces = [
 
 [env.qa.vars]
 ENVIRONMENT = "qa"
-RETENTION_MODE = "audit"
+# Deletion on (owner decision 2026-12-08), after dev showed a clean scheduled run. See README, "Activation".
+RETENTION_MODE = "delete"
 
 [env.production]
 name = "jobhackai-retention-cleaner-prod"
@@ -58,4 +60,5 @@ kv_namespaces = [
 
 [env.production.vars]
 ENVIRONMENT = "production"
+# Stays audit until the production release go ahead decides retention deletion there.
 RETENTION_MODE = "audit"
