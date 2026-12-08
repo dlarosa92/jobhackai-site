@@ -37,8 +37,17 @@ function setup(t) {
   const stub = stubStripeFetch([
     { match:url => { fixture.fetched(url); return false; } },
     { match:'/v1/customers/', reply:() => ({json:fixture.customer}) },
-    { match:'/v1/subscriptions?', reply:() => ({json:{data:[],has_more:false}}) },
-    { match:'/v1/subscriptions/', reply:() => ({json:fixture.sub}) },
+    { match:'/v1/customers?', reply:() => ({json:{data:[fixture.customer],has_more:false}}) },
+    { match:'/v1/subscriptions?', reply:() => ({json:{data:fixture.listed || [],has_more:false}}) },
+    { match:'/v1/subscriptions/', reply:(url,init) => {
+      if (init.method === 'POST') {
+        fixture.writes = (fixture.writes || 0) + 1;
+        if (fixture.writeFails) return {status:503,json:{error:'private billing diagnostic'}};
+        assert.equal(String(init.body),'cancel_at_period_end=true');
+        fixture.sub.cancel_at_period_end = true;
+      }
+      return {json:fixture.sub};
+    } },
     { match:'/v1/checkout/sessions?', reply:() => ({json:{data:[fixture.session],has_more:false}}) },
     { match:'/v1/checkout/sessions/', reply:() => ({json:fixture.session}) },
     { match:'/v1/charges/', reply:() => ({json:fixture.charge}) },
@@ -87,6 +96,37 @@ test('every entitlement/dunning handler skips existing-account writes after dele
   assert.deepEqual(await f.db.prepare('SELECT plan,voice_sessions_remaining FROM users WHERE auth_id=?').bind('owner').first(),
     {plan:'monthly',voice_sessions_remaining:0});
   assert.equal(f.stub.calls.filter(call => call.url.includes('api.resend.com')).length,0);
+});
+
+test('a billing event for an account with a held deletion reasserts the renewal stop and is redelivered until confirmed', async t => {
+  const f=setup(t); await beginDeletionAdmission(f.env,{origin:'user_request',uid:'owner'});
+  // A subscription that appeared after the deletion was requested, for
+  // example from a checkout that was already open.
+  f.fixture.listed=[f.fixture.sub]; f.fixture.writeFails=true;
+  const failed=await f.send('customer.subscription.created');
+  assert.equal(failed.response.status,503,'an unconfirmed stop asks Stripe to deliver again');
+  assert.ok(!(await failed.response.text()).includes('private'));
+  assert.equal(await f.db.prepare('SELECT status FROM stripe_event_ledger WHERE event_id=?').bind(failed.event.id).first('status'),'failed');
+  assert.notEqual(f.fixture.sub.cancel_at_period_end,true);
+  f.fixture.writeFails=false;
+  const {response,event}=await f.send('customer.subscription.updated');
+  assert.equal(response.status,200);assert.equal(f.fixture.sub.cancel_at_period_end,true,'the late subscription is set not to renew');
+  assert.equal(await f.db.prepare('SELECT status FROM stripe_event_ledger WHERE event_id=?').bind(event.id).first('status'),'processed');
+  const writes=f.fixture.writes;
+  assert.equal((await f.send('invoice.payment_failed')).response.status,200);assert.equal(f.fixture.writes,writes,'a confirmed stop is not written again');
+  assert.equal(f.stub.calls.filter(call => call.init?.method==='DELETE').length,0,'nothing is cancelled');
+  assert.equal(await f.count('account_operation_claims'),0,'the account stays fenced: no claim is admitted');
+  assert.deepEqual(await f.db.prepare('SELECT plan,voice_sessions_remaining FROM users WHERE auth_id=?').bind('owner').first(),
+    {plan:'monthly',voice_sessions_remaining:0});
+  assert.equal(await f.count('account_deletion_admissions'),1);assert.equal(await f.count('account_deletion_jobs'),0);
+});
+
+test('a completed deletion leaves billing events as plain no-ops with no billing call', async t => {
+  const f=setup(t); await f.erase(); f.fixture.listed=[f.fixture.sub];
+  const before=f.stub.calls.length;
+  assert.equal((await f.send('customer.subscription.updated')).response.status,200);
+  assert.equal(f.stub.calls.slice(before).filter(call => call.init?.method==='POST').length,0);
+  assert.notEqual(f.fixture.sub.cancel_at_period_end,true);
 });
 
 test('legacy D1 tombstone also protects an existing row and completes its harmless claim', async t => {

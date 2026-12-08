@@ -205,3 +205,91 @@ export async function cancelBillingBeforeDeletion(env, { uid, user, email }) {
   }
   return { canceledSubscriptions: pending.size, expiredCheckouts: openCheckouts.size };
 }
+
+const renewing = new Set(['active', 'trialing', 'past_due', 'unpaid', 'paused']);
+const renewalStopped = sub => sub?.cancel_at_period_end === true || Number.isFinite(sub?.cancel_at);
+
+/** Stop renewals for a saved, user requested deletion that cannot run yet.
+ * This is deliberately much less than cancelBillingBeforeDeletion: it only
+ * sets cancel at period end (releasing a scheduled plan change when Stripe
+ * requires that first). It never cancels a subscription, expires a checkout,
+ * touches an invoice or payment, or writes to an object whose ownership by
+ * this account is not proven. It is safe to repeat. The caller decides when
+ * it may run; anything this cannot prove is reported, never guessed. */
+export async function stopRenewalsWhileDeletionPending(env, { uid, user, email }) {
+  if (!assertStripeKeyMatchesEnvironment(env).ok) throw new Error('Billing environment configuration invalid');
+  if (typeof env.JOBHACKAI_KV?.get !== 'function') throw new Error('Billing cache unavailable');
+  const result = { stopped: 0, already: 0, unconfirmed: 0, openCheckouts: 0 };
+  const mapped = new Set([user?.stripe_customer_id].filter(Boolean));
+  const cached = await env.JOBHACKAI_KV.get(kvCusKey(uid));
+  if (cached) mapped.add(cached);
+  const customers = new Map();
+  for (const id of mapped) {
+    const res = await stripe(env, `/customers/${encodeURIComponent(id)}`);
+    if (!res.ok) throw new Error('Mapped billing customer unavailable');
+    const customer = await res.json();
+    if (customer.id !== id) throw new Error('Billing customer mismatch');
+    if (customer.deleted !== true) customers.set(id, customer);
+  }
+  for (const address of new Set([email, user?.email].filter(Boolean))) {
+    for (const customer of await listAll(env, `/customers?email=${encodeURIComponent(address)}`)) {
+      if (customer?.id && customer.deleted !== true && !customers.has(customer.id)) customers.set(customer.id, customer);
+    }
+  }
+  for (const customer of customers.values()) {
+    // Only a customer explicitly stamped with this account is ever written.
+    if (customer.metadata?.firebaseUid !== uid ||
+        !(await assertNoCrossUserStripeIds(env, { uid, stripeCustomerId: customer.id })).ok) {
+      // A customer this account points at but does not provably own may still
+      // renew; one merely sharing the email belongs to someone else.
+      if (mapped.has(customer.id)) result.unconfirmed++;
+      continue;
+    }
+    const subscriptions = await listAll(env, `/subscriptions?customer=${encodeURIComponent(customer.id)}&status=all`);
+    for (const sub of subscriptions) {
+      if (!sub?.id || !knownStatuses.has(sub.status) || objectId(sub.customer) !== customer.id) { result.unconfirmed++; continue; }
+      if (!renewing.has(sub.status)) continue;
+      if (renewalStopped(sub)) { result.already++; continue; }
+      const stamp = sub.metadata?.environment;
+      if (isForeignEnvironmentStamp(env, stamp) ||
+          (canonicalEnvironmentName(env) !== 'prod' && !canonicalizeEnvironmentStamp(stamp)) ||
+          (sub.metadata?.firebaseUid && sub.metadata.firebaseUid !== uid) ||
+          !(await assertNoCrossUserStripeIds(env, { uid, stripeSubscriptionId: sub.id })).ok) {
+        result.unconfirmed++; continue;
+      }
+      if (await setCancelAtPeriodEnd(env, sub, customer.id)) result.stopped++;
+      else result.unconfirmed++;
+    }
+    // An open subscription checkout is left alone (expiring it can race with
+    // its payment) but reported: if it completes, its subscription is new.
+    for (const session of await listAll(env, `/checkout/sessions?customer=${encodeURIComponent(customer.id)}`)) {
+      if (session?.status === 'open' && session.mode === 'subscription') result.openCheckouts++;
+    }
+  }
+  return result;
+}
+
+async function setCancelAtPeriodEnd(env, sub, customerId) {
+  const path = `/subscriptions/${encodeURIComponent(sub.id)}`;
+  const confirmed = body => body?.id === sub.id && objectId(body.customer) === customerId && renewalStopped(body);
+  const request = () => stripe(env, path, { method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: 'cancel_at_period_end=true' });
+  let res = await request();
+  if (res.ok) return confirmed(await res.json());
+  // Stripe refuses this flag while a schedule manages the subscription.
+  // Releasing keeps the subscription exactly as it is now and only drops the
+  // scheduled future change, which a deletion request makes moot.
+  const schedule = objectId(sub.schedule);
+  if (schedule) {
+    const released = await stripe(env, `/subscription_schedules/${encodeURIComponent(schedule)}/release`, { method: 'POST' });
+    if (released.ok && (await released.json())?.id === schedule) {
+      res = await request();
+      if (res.ok) return confirmed(await res.json());
+    }
+  }
+  // A concurrent run may have settled it: accept only what a fresh read proves.
+  const read = await stripe(env, path);
+  if (!read.ok) return false;
+  const current = await read.json();
+  return current?.id === sub.id && objectId(current.customer) === customerId && (terminal.has(current.status) || renewalStopped(current));
+}
