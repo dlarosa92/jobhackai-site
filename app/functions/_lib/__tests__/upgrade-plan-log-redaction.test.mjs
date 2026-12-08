@@ -46,6 +46,7 @@ function harness(t, { subscription = null, checkoutStatus = 200 } = {}) {
         // Stripe answers a paid change with the subscription on its new price.
         const price = new URLSearchParams(options.body || '').get('items[0][price]');
         return Response.json({ ...subscription, status: 'active', pending_update: null,
+          latest_invoice: { id: 'in_fixture', status: 'paid' },
           items: price ? { data: [{ ...subscription.items.data[0], price: { id: price } }] } : subscription.items });
       }
       if (path === '/subscription_schedules') return Response.json({ id: 'sched_fixture' });

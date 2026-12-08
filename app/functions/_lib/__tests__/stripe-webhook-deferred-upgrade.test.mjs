@@ -157,3 +157,52 @@ test('a pending trial end counts as applied only when the trial is over', () => 
     assert.equal(pendingUpdateApplied(bad), false);
   }
 });
+
+// ----- The failed invoice of a pending upgrade -----
+// Sends one invoice.payment_failed event; `subscription` is what Stripe
+// returns for the invoice's subscription. Reports whether an email was sent.
+async function failInvoice({ subscription, billingReason, row = user({ plan: 'trial', subscription_status: 'trialing' }) }) {
+  const db = createFakeD1({ users: [row] });
+  const env = devEnv({ DB: db, JOBHACKAI_KV: createFakeKV(), RESEND_API_KEY: 're_fixture' });
+  const emails = [];
+  const stub = stubStripeFetch([
+    { match: (u) => u.includes('api.resend.com'), reply: (u, init) => { emails.push(JSON.parse(init.body).subject); return { json: { id: 'email_fixture' } }; } },
+    { match: '/v1/subscriptions/sub_up', reply: { json: subscription } },
+    { match: '/v1/customers/cus_D', reply: { json: { id: 'cus_D', email: 'd@example.com', metadata: { firebaseUid: 'uid_D' } } } }
+  ]);
+  const invoice = { id: 'in_failed', object: 'invoice', customer: 'cus_D', subscription: 'sub_up', billing_reason: billingReason };
+  const event = makeEvent('invoice.payment_failed', invoice, { livemode: false });
+  let res;
+  try { res = await postWebhook(onRequest, env, event); } finally { stub.restore(); }
+  return { res, row: db.usersByAuthId('uid_D'), emails, ledger: db.ledgerRow(event.id) };
+}
+const pendingTrialEnd = { expires_at: START + 82800, subscription_items: null, trial_end: START };
+
+test('a declined trial upgrade sends no "past due" email and leaves the trial as it is', async () => {
+  const trial = sub('sub_up', 'price_weekly_test', { status: 'trialing', trialEnd: END, metadata: { firebaseUid: 'uid_D', original_plan: 'trial' }, extra: { pending_update: pendingTrialEnd } });
+  const r = await failInvoice({ subscription: trial, billingReason: 'subscription_update' });
+  assert.equal(r.res.status, 200);
+  assert.deepEqual(r.emails, []);
+  assert.equal(r.row.plan, 'trial'); assert.equal(r.row.subscription_status, 'trialing');
+  assert.equal(r.ledger?.status, 'processed');
+});
+
+test('a declined upgrade of a past due subscription sends no second warning either', async () => {
+  const pastDue = sub('sub_up', 'price_weekly_test', { status: 'past_due', extra: { pending_update: pendingMonthly } });
+  const r = await failInvoice({ subscription: pastDue, billingReason: 'subscription_update', row: user({ subscription_status: 'past_due' }) });
+  assert.equal(r.res.status, 200);
+  assert.deepEqual(r.emails, []);
+});
+
+test('a failed renewal is still recorded and still emailed, pending update or not', async () => {
+  for (const extra of [{}, { pending_update: pendingMonthly }]) {
+    const pastDue = sub('sub_up', 'price_weekly_test', { status: 'past_due', extra });
+    const r = await failInvoice({ subscription: pastDue, billingReason: 'subscription_cycle', row: user() });
+    assert.equal(r.res.status, 200);
+    assert.equal(r.row.subscription_status, 'past_due');
+    assert.equal(r.emails.length, 1);
+  }
+  // A failed charge with no pending update behind it keeps today's behaviour.
+  const plain = await failInvoice({ subscription: sub('sub_up', 'price_weekly_test', { status: 'past_due' }), billingReason: 'subscription_update', row: user() });
+  assert.equal(plain.emails.length, 1);
+});

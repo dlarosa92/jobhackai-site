@@ -116,6 +116,7 @@ function routeHarness(t, { subscription = null, beforeSave = async () => {} } = 
         // Stripe answers a paid change with the subscription on its new price.
         const price = new URLSearchParams(options.body || '').get('items[0][price]');
         return Response.json({ ...subscription, status: 'active', pending_update: null,
+          latest_invoice: { id: 'in_fixture', status: 'paid' },
           items: price ? { data: [{ id: 'si_owner', price: { id: price } }] } : subscription.items });
       }
       if (path === '/subscription_schedules' || path === '/subscription_schedules/sched_owner') return Response.json({ id: 'sched_owner' });

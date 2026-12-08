@@ -829,22 +829,45 @@ function getPlanCopy(plan) {
 }
 
 // A customer who already has a subscription is not sent to checkout: the
-// server changes the subscription in place and charges the saved payment
-// method. The dialog must say so before the customer confirms.
+// server changes the subscription in place. A higher plan is charged to the
+// saved payment method at once, a lower plan is scheduled for the end of the
+// billing period, and the same plan changes nothing. The dialog must say
+// which of these happens before the customer confirms. The ranks mirror
+// planRank in app/functions/_lib/billing-utils.js.
 const IN_PLACE_UPGRADE_PLANS = ['weekly', 'monthly', 'essential', 'pro', 'premium'];
+const UPGRADE_PLAN_RANKS = { trial: 0, essential: 1, weekly: 2, monthly: 3, pro: 4, premium: 5 };
 
-function upgradeConfirmationSubtitle(mode, currentPlan) {
+function upgradePlanDirection(currentPlan, targetPlan) {
+  const current = String(currentPlan || '').trim().toLowerCase();
+  const target = String(targetPlan || '').trim().toLowerCase();
+  if (current === 'trial') return 'trial';
+  if (!IN_PLACE_UPGRADE_PLANS.includes(current)) return 'checkout';
+  const currentRank = UPGRADE_PLAN_RANKS[current];
+  const targetRank = UPGRADE_PLAN_RANKS[target];
+  if (targetRank === undefined) return 'unknown';
+  if (targetRank > currentRank) return 'up';
+  if (targetRank < currentRank) return 'down';
+  return 'same';
+}
+
+function upgradeConfirmationSubtitle(mode, currentPlan, targetPlan) {
   if (mode !== 'checkout') {
     return 'Your plan will update and your new benefits will unlock right away.';
   }
-  const current = String(currentPlan || '').trim().toLowerCase();
-  if (current === 'trial') {
-    return 'Your trial ends today and your saved payment method is charged for the new plan. Your plan changes as soon as the payment goes through.';
+  switch (upgradePlanDirection(currentPlan, targetPlan)) {
+    case 'trial':
+      return 'Your trial ends today and your saved payment method is charged for the new plan. Your plan changes as soon as the payment goes through.';
+    case 'up':
+      return 'Your saved payment method is charged the prorated difference today. Your plan changes as soon as the payment goes through.';
+    case 'down':
+      return 'Your plan changes at the end of your current billing period. You are not charged today.';
+    case 'same':
+      return 'You are already on this plan. Nothing changes and nothing is charged.';
+    case 'unknown':
+      return 'Your subscription will be updated. Any amount due is charged to your saved payment method.';
+    default:
+      return 'You will be redirected to secure checkout to complete your upgrade.';
   }
-  if (IN_PLACE_UPGRADE_PLANS.includes(current)) {
-    return 'Your saved payment method is charged the prorated difference today. Your plan changes as soon as the payment goes through.';
-  }
-  return 'You will be redirected to secure checkout to complete your upgrade.';
 }
 
 function showUpgradeConfirmation(plan, options = {}) {
@@ -861,8 +884,9 @@ function showUpgradeConfirmation(plan, options = {}) {
     if (existing) existing.remove();
 
     const copy = getPlanCopy(plan);
-    const heading = options.title || `Upgrade to ${copy.label}?`;
-    const sub = options.subtitle || upgradeConfirmationSubtitle(mode, currentPlan);
+    const direction = mode === 'checkout' ? upgradePlanDirection(currentPlan, plan) : 'checkout';
+    const heading = options.title || (direction === 'down' ? `Switch to ${copy.label}?` : `Upgrade to ${copy.label}?`);
+    const sub = options.subtitle || upgradeConfirmationSubtitle(mode, currentPlan, plan);
     const benefitLine = options.benefit || copy.benefit;
 
     const overlay = document.createElement('div');
@@ -1085,6 +1109,15 @@ async function upgradePlan(targetPlan, options = {}) {
           'We could not complete the payment for this upgrade, so your plan has not changed. Complete the payment to upgrade, or update your card in billing management and try again.',
           paymentUrl || 'account-setting.html',
           paymentUrl ? 'Complete payment' : 'Open billing portal'
+        );
+        return;
+      }
+      if (data?.code === 'PAYMENT_PROCESSING') {
+        // The payment went through but Stripe has not switched the plan yet.
+        // Store nothing here: the plan arrives from the server.
+        showUpgradeInfoBanner(
+          'Your payment is being processed. Your plan changes as soon as it is confirmed. Reload this page in a moment to see it.',
+          'account-setting.html'
         );
         return;
       }

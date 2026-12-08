@@ -205,6 +205,56 @@ test('a Stripe refusal of the change is still reported as a failed update withou
   assert.equal(h.planWrites.length, 0);
 });
 
+const trialSubscription = () => ({ id: 'sub_owner', customer: 'cus_owner', status: 'trialing', metadata: { plan: 'trial', original_plan: 'trial' },
+  latest_invoice: 'in_trial', pending_update: null, trial_end: 1788200000,
+  current_period_start: 1788000000, current_period_end: 1788200000,
+  items: { data: [{ id: 'si_owner', price: { id: 'price_essential' } }] } });
+
+test('a trial conversion whose charge succeeds grants the plan, resets trial usage and stamps metadata', async () => {
+  const h = routeHarness({ subscription: trialSubscription(), answer: sub => ({ ...sub, status: 'active', trial_end: 1788000100,
+    latest_invoice: { id: 'in_convert', status: 'paid' } }) });
+  const response = await h.run({ targetPlan: 'essential' });
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).action, 'updated');
+  assert.equal(h.planWrites.length, 1);
+  assert.equal(h.planWrites[0].plan, 'essential'); assert.equal(h.planWrites[0].subscriptionStatus, 'active');
+  assert.deepEqual(h.usageResets.sort(), ['interview_questions', 'resume_feedback']);
+  const posts = h.calls.filter(call => call.method === 'POST');
+  assert.equal(posts.length, 2);
+  assert.equal(posts[0].form.get('trial_end'), 'now'); assert.equal(posts[0].form.has('metadata[plan]'), false);
+  assert.equal(posts[1].form.get('metadata[plan]'), 'essential');
+});
+
+test('a trial that Stripe reports as still running is not a conversion', async () => {
+  const h = routeHarness({ subscription: trialSubscription(), answer: sub => ({ ...sub, latest_invoice: { id: 'in_convert', status: 'paid' } }) });
+  const response = await h.run({ targetPlan: 'essential' });
+  assert.equal(response.status, 502);
+  assert.equal((await response.json()).code, 'UPDATE_NOT_APPLIED');
+  assert.equal(h.planWrites.length, 0); assert.equal(h.usageResets.length, 0);
+});
+
+test('the new price alone is not enough: the invoice of the change must be paid', async () => {
+  for (const invoice of [{ id: 'in_upgrade', status: 'open', hosted_invoice_url: INVOICE_URL }, { id: 'in_upgrade', status: 'draft' }, 'in_upgrade', null, undefined]) {
+    const duplicate = { id: 'sub_other', customer: 'cus_owner', status: 'active', metadata: {}, items: { data: [{ id: 'si_other', price: { id: 'price_weekly' } }] } };
+    const h = routeHarness({ others: [duplicate], answer: sub => ({ ...applied(sub), status: 'past_due', latest_invoice: invoice }) });
+    const response = await h.run();
+    assert.equal(response.status, 502, JSON.stringify(invoice));
+    assert.deepEqual(await response.json(), { ok: false, code: 'UPDATE_NOT_APPLIED', plan: 'weekly' });
+    assert.equal(h.planWrites.length, 0);
+    assert.equal(h.calls.filter(call => call.method === 'DELETE').length, 0);
+    assert.equal(h.calls.filter(call => call.method === 'POST').length, 1, 'no metadata stamp');
+  }
+});
+
+test('a pending change whose invoice is already paid is reported as processing, never as a failed payment', async () => {
+  const h = routeHarness({ answer: sub => pending(sub, { id: 'in_upgrade', status: 'paid', hosted_invoice_url: INVOICE_URL }) });
+  const response = await h.run();
+  assert.equal(response.status, 409);
+  assert.deepEqual(await response.json(), { ok: false, code: 'PAYMENT_PROCESSING', action: 'payment_processing', plan: 'weekly', targetPlan: 'monthly' });
+  assert.equal(h.planWrites.length, 0);
+  assert.equal(h.calls.filter(call => call.method === 'DELETE').length, 0);
+});
+
 // ----- The shared click handler -----
 function clientHarness(answer) {
   const stored = new Map([['user-plan', 'weekly']]);
@@ -257,6 +307,17 @@ test('without a trustworthy payment page the banner points at billing management
   }
 });
 
+test('a payment that is still processing stores nothing and says the plan follows', async () => {
+  const h = clientHarness(() => Response.json({ ok: false, code: 'PAYMENT_PROCESSING', plan: 'weekly', targetPlan: 'monthly' }, { status: 409 }));
+  await h.run();
+  assert.equal(h.stored.get('user-plan'), 'weekly');
+  assert.equal(h.events.length, 0);
+  assert.equal(h.banners.length, 1);
+  assert.match(h.banners[0][0], /being processed/i);
+  assert.equal(h.banners[0][1], 'account-setting.html');
+  assert.equal(h.toasts.length, 0);
+});
+
 test('the existing banners keep their link label', async () => {
   const h = clientHarness(() => Response.json({ ok: false, code: 'ALREADY_ON_PLAN', plan: 'monthly' }, { status: 409 }));
   await h.run();
@@ -266,27 +327,49 @@ test('the existing banners keep their link label', async () => {
 });
 
 // ----- The confirmation dialog says what will happen to the customer's money -----
-function dialogSubtitle(mode, currentPlan) {
+function dialogContext() {
   const start = clientSource.indexOf('const IN_PLACE_UPGRADE_PLANS');
   const end = clientSource.indexOf('function showUpgradeConfirmation(');
-  assert.ok(start > 0 && end > start, 'the dialog wording helper sits before the dialog');
+  assert.ok(start > 0 && end > start, 'the dialog wording helpers sit before the dialog');
   const ctx = vm.createContext({});
   vm.runInContext(clientSource.slice(start, end), ctx);
-  return ctx.upgradeConfirmationSubtitle(mode, currentPlan);
+  return ctx;
 }
+const dialogSubtitle = (mode, currentPlan, targetPlan) => dialogContext().upgradeConfirmationSubtitle(mode, currentPlan, targetPlan);
+const CHECKOUT_TEXT = 'You will be redirected to secure checkout to complete your upgrade.';
 
-test('a subscriber is told the saved payment method is charged now, not that checkout will open', () => {
-  for (const plan of ['weekly', 'monthly', 'Weekly', 'essential', 'pro', 'premium']) {
-    const text = dialogSubtitle('checkout', plan);
-    assert.match(text, /saved payment method/i, plan);
-    assert.match(text, /prorated/i, plan);
-    assert.match(text, /payment goes through/i, plan);
-    assert.doesNotMatch(text, /redirected|checkout/i, plan);
+test('a subscriber moving to a higher plan is told the saved payment method is charged now', () => {
+  for (const [current, target] of [['weekly', 'monthly'], ['Weekly', 'Monthly'], ['essential', 'weekly'], ['essential', 'pro'], ['monthly', 'premium'], ['pro', 'premium']]) {
+    const text = dialogSubtitle('checkout', current, target);
+    assert.match(text, /saved payment method is charged the prorated difference today/i, `${current} to ${target}`);
+    assert.match(text, /payment goes through/i);
+    assert.doesNotMatch(text, /redirected|checkout/i);
+  }
+});
+
+test('a subscriber moving to a lower plan is told nothing is charged today', () => {
+  for (const [current, target] of [['monthly', 'weekly'], ['premium', 'monthly'], ['pro', 'essential'], ['weekly', 'essential']]) {
+    const text = dialogSubtitle('checkout', current, target);
+    assert.match(text, /end of your current billing period/i, `${current} to ${target}`);
+    assert.match(text, /not charged today/i);
+    assert.doesNotMatch(text, /prorated|redirected|checkout/i);
+  }
+});
+
+test('the same plan, or a plan the page does not know, never promises a charge', () => {
+  for (const plan of ['weekly', 'monthly']) {
+    const text = dialogSubtitle('checkout', plan, plan);
+    assert.match(text, /already on this plan/i); assert.match(text, /nothing is charged/i);
+  }
+  for (const target of ['pack', 'unknown', '', null, undefined]) {
+    const text = dialogSubtitle('checkout', 'weekly', target);
+    assert.doesNotMatch(text, /prorated difference today|redirected/i, String(target));
+    assert.match(text, /any amount due/i);
   }
 });
 
 test('a trial customer is told the trial ends and the new plan is charged now', () => {
-  const text = dialogSubtitle('checkout', 'trial');
+  const text = dialogSubtitle('checkout', 'trial', 'weekly');
   assert.match(text, /trial ends today/i);
   assert.match(text, /saved payment method/i);
   assert.doesNotMatch(text, /redirected|checkout/i);
@@ -294,13 +377,20 @@ test('a trial customer is told the trial ends and the new plan is charged now', 
 
 test('a customer without a subscription is still told that checkout opens', () => {
   for (const plan of ['free', 'pack', '', null, undefined, 'unknown']) {
-    assert.equal(dialogSubtitle('checkout', plan), 'You will be redirected to secure checkout to complete your upgrade.');
+    assert.equal(dialogSubtitle('checkout', plan, 'monthly'), CHECKOUT_TEXT);
   }
-  assert.equal(dialogSubtitle('update', 'free'), 'Your plan will update and your new benefits will unlock right away.');
+  assert.equal(dialogSubtitle('update', 'free', 'monthly'), 'Your plan will update and your new benefits will unlock right away.');
 });
 
-test('the dialog uses the wording helper with the plan it shows', () => {
+test('the page ranks plans exactly as the server does', () => {
+  const ranks = vm.runInContext('UPGRADE_PLAN_RANKS', dialogContext());
+  for (const plan of ['trial', 'essential', 'weekly', 'monthly', 'pro', 'premium']) assert.equal(ranks[plan], planRank(plan), plan);
+  assert.equal(Object.keys(ranks).length, 6);
+});
+
+test('the dialog words itself from the plan it shows and the plan that was chosen', () => {
   const dialog = clientSource.slice(clientSource.indexOf('function showUpgradeConfirmation('), clientSource.indexOf('async function requestUpgradeConfirmation('));
-  assert.match(dialog, /options\.subtitle \|\| upgradeConfirmationSubtitle\(mode, currentPlan\)/);
+  assert.match(dialog, /options\.subtitle \|\| upgradeConfirmationSubtitle\(mode, currentPlan, plan\)/);
+  assert.match(dialog, /direction === 'down' \? `Switch to \$\{copy\.label\}\?` : `Upgrade to \$\{copy\.label\}\?`/);
   assert.doesNotMatch(dialog, /You will be redirected/);
 });
