@@ -1304,12 +1304,17 @@
       document.body.appendChild(overlay);
 
       // Close on overlay click
+      // While a deletion request is running the dialog stays: closing it
+      // would not stop the request, and a second press would start another.
+      const deletionRunning = function() {
+        return document.getElementById('delete-modal-confirm')?.disabled === true;
+      };
       overlay.addEventListener('click', function(e) {
-        if (e.target === overlay) overlay.remove();
+        if (e.target === overlay && !deletionRunning()) overlay.remove();
       });
 
       document.getElementById('delete-modal-cancel').addEventListener('click', function() {
-        overlay.remove();
+        if (!deletionRunning()) overlay.remove();
       });
 
       document.getElementById('delete-modal-confirm').addEventListener('click', async function() {
@@ -1325,19 +1330,37 @@
             return;
           }
 
-          const idToken = await user.getIdToken();
-          const res = await fetch('/api/user/delete', {
-            method: 'POST',
-            headers: { 'Authorization': `Bearer ${idToken}` }
-          });
+          // A request that was still running when Delete was pressed has to
+          // finish first. The server waits for it; keep asking for a bounded
+          // time so the deletion completes without a second press.
+          const retryUntil = Date.now() + 120000;
+          let data, saved = null;
+          for (;;) {
+            let res;
+            try {
+              const idToken = await user.getIdToken();
+              res = await fetch('/api/user/delete', {
+                method: 'POST',
+                headers: { 'Authorization': `Bearer ${idToken}` }
+              });
+              data = await res.json().catch(() => ({}));
+            } catch (requestError) {
+              // The request is already saved: show it instead of a failure.
+              if (saved) { data = saved; break; }
+              throw requestError;
+            }
+            if (!res.ok) {
+              if (saved) { data = saved; break; }
+              throw new Error(data.error || 'Deletion failed');
+            }
 
-          const data = await res.json().catch(() => ({}));
-          if (!res.ok) {
-            throw new Error(data.error || 'Deletion failed');
-          }
-
-          if (data.status !== 'complete' && data.status !== 'pending') {
-            throw new Error('Deletion status could not be confirmed. Please retry or contact privacy@jobhackai.io.');
+            if (data.status !== 'complete' && data.status !== 'pending') {
+              throw new Error('Deletion status could not be confirmed. Please retry or contact privacy@jobhackai.io.');
+            }
+            if (data.status !== 'pending' || data.code !== 'waiting_for_operations' || Date.now() + 3000 > retryUntil) break;
+            saved = data;
+            btn.textContent = 'Finishing earlier activity...';
+            await new Promise(function(resolve) { setTimeout(resolve, 3000); });
           }
           if (data.status === 'pending') {
             alert((data.message || 'Your deletion request is saved, but cleanup is not yet complete.') +
