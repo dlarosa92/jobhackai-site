@@ -81,7 +81,8 @@ function setup(t) {
         if(init.method==='POST') {
           assert.equal(String(init.body),'cancel_at_period_end=true');
           if(target.schedule)return {status:400,json:{error:{message:'managed by the subscription schedule'}}};
-          target.cancel_at_period_end=true;return {json:target};
+          if(fixture.writeLeaves)Object.assign(target,fixture.writeLeaves);else target.cancel_at_period_end=true;
+          return {json:target};
         }
         if(target)return {json:target};
         if(path==='/v1/subscriptions')return {json:{data:subs,has_more:false}};
@@ -472,18 +473,61 @@ test('a late writer cannot undo the renewal stop: the next billing event for the
   f.fixture.renewalFails=false;
   assert.deepEqual(await reassertRenewalStopForWebhook(f.env,'owner'),{retry:false,renewals:'stopped'});
   assert.equal(f.fixture.lateSubs[1].cancel_at_period_end,true);
-  // A deletion run at work settles billing itself: no write, no redelivery.
-  const d=await savedRequest(t);
-  d.db.exec("INSERT INTO account_deletion_jobs(id,auth_id,email,phase,kv_keys_json,execution_token,execution_started_at) VALUES('job-run','owner','owner@example.test','prepared','[]','run',datetime('now'))");
-  assert.deepEqual(await reassertRenewalStopForWebhook(d.env,'owner'),{retry:false,renewals:'deleting'});assert.equal(d.stub.calls.length,0);
-  d.db.exec("UPDATE account_deletion_jobs SET execution_started_at=datetime('now','-10 minutes')");
-  assert.equal(await stop(d),'stopped','a run that was cut off no longer holds billing open');
   // An account with no held request stays an ordinary no-op.
   const g=setup(t);g.fixture.renewalStop=true;
   assert.deepEqual(await reassertRenewalStopForWebhook(g.env,'owner'),{retry:false,renewals:'not_applicable'});assert.equal(g.stub.calls.length,0);
   const source=readFileSync(new URL('../../api/stripe-webhook.js',import.meta.url),'utf8');
   assert.equal(source.split("return noop('account_deletion_pending_or_deleted')").length-1,0,'every fenced webhook path reasserts the stop');
   assert.equal(source.split('return fencedByDeletion(env, uid)').length-1,5);
+});
+
+test('a billing event during a deletion run is never acknowledged before that run settles or is seen to have died',async t=>{
+  const running="INSERT INTO account_deletion_jobs(id,auth_id,email,phase,kv_keys_json,execution_token,execution_started_at) VALUES('job-run','owner','owner@example.test','prepared','[]','run',datetime('now'))";
+  // The run is killed before it settles billing. While its token is fresh the
+  // event is refused, so Stripe delivers it again; nothing is written yet.
+  const d=await savedRequest(t);d.db.exec(running);
+  assert.deepEqual(await reassertRenewalStopForWebhook(d.env,'owner',{settleMs:40,pauseMs:10}),{retry:true,renewals:'deleting'});
+  assert.equal(d.stub.calls.length,0,'no billing call while the run may be at work');
+  // The redelivery arrives after the dead run stopped counting as running.
+  d.db.exec("UPDATE account_deletion_jobs SET execution_started_at=datetime('now','-10 minutes')");
+  assert.deepEqual(await reassertRenewalStopForWebhook(d.env,'owner',{settleMs:40,pauseMs:10}),{retry:false,renewals:'stopped'});
+  assert.equal(d.fixture.sub.cancel_at_period_end,true);assert.deepEqual(stripeWrites(d),['stripe:POST:/v1/subscriptions/sub_owner']);
+  assert.equal(await d.db.prepare("SELECT execution_token FROM account_deletion_jobs").first('execution_token'),'run','the dead run is not taken over or cleared');
+  assert.equal(await d.db.prepare("SELECT COUNT(*) AS n FROM account_operation_claims WHERE state='uncertain'").first('n'),1,'no claim is released');
+  assert.equal(await d.count('users'),1);assert.equal(d.fixture.exists,true);
+  // An ordinary deletion that finishes billing during the wait: the event is
+  // acknowledged with no billing call from here and no redelivery.
+  const n=await savedRequest(t);n.db.exec(running);
+  setTimeout(()=>n.db.exec("UPDATE account_deletion_jobs SET phase='billing_verified'"),15);
+  assert.deepEqual(await reassertRenewalStopForWebhook(n.env,'owner',{settleMs:2000,pauseMs:10}),{retry:false,renewals:'not_applicable'});
+  assert.equal(n.stub.calls.length,0);
+  await assert.rejects(reassertRenewalStopForWebhook(n.env,'owner',{settleMs:60000}),/deletion_wait_invalid/);
+});
+
+test('only a cancellation at or before the next billing boundary counts as renewal already stopped',async t=>{
+  const day=86400,now=Math.floor(Date.now()/1000);
+  const cases=[
+    ['a cancellation dated two periods out still renews',{current_period_end:now+30*day,cancel_at:now+90*day},'written'],
+    ['the same with the period on the item',{items:{data:[{current_period_end:now+30*day}]},cancel_at:now+90*day},'written'],
+    ['a cancellation exactly at the boundary',{current_period_end:now+30*day,cancel_at:now+30*day},'kept'],
+    ['an earlier cancellation is preserved',{items:{data:[{current_period_end:now+30*day}]},cancel_at:now+10*day},'kept'],
+    ['several items: the earliest boundary decides',{items:{data:[{current_period_end:now+30*day},{current_period_end:now+365*day}]},cancel_at:now+60*day},'written'],
+    ['no period data: a cancellation date proves nothing and is not overwritten',{cancel_at:now+10*day},'unconfirmed'],
+    ['an item without a period is incomplete data',{items:{data:[{current_period_end:now+30*day},{}]},cancel_at:now+10*day},'unconfirmed'],
+    ['a truncated item list is incomplete data',{items:{data:[{current_period_end:now+30*day}],has_more:true},cancel_at:now+10*day},'unconfirmed'],
+    ['a malformed cancellation date',{current_period_end:now+30*day,cancel_at:'soon'},'unconfirmed'],
+    ['no period data and no cancellation',{},'written'],
+  ];
+  for(const [name,fields,expect] of cases) {
+    const f=await savedRequest(t);Object.assign(f.fixture.sub,{cancel_at_period_end:false},fields);
+    const result=await stop(f),writes=stripeWrites(f);
+    if(expect==='written'){assert.equal(result,'stopped',name);assert.deepEqual(writes,['stripe:POST:/v1/subscriptions/sub_owner'],name);assert.equal(f.fixture.sub.cancel_at_period_end,true,name);}
+    else {assert.equal(result,expect==='kept'?'stopped':'unconfirmed',name);assert.equal(writes.length,0,name);assert.equal(f.fixture.sub.cancel_at_period_end,false,name);}
+  }
+  // A write that Stripe answers with only a later cancellation date is not a stop.
+  const late=await savedRequest(t);Object.assign(late.fixture.sub,{current_period_end:now+30*day});
+  late.fixture.writeLeaves={cancel_at_period_end:false,cancel_at:now+90*day};
+  assert.equal(await stop(late),'unconfirmed');
 });
 
 test('stopping renewals releases a scheduled plan change first and reports what it cannot confirm',async t=>{
