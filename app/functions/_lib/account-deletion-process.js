@@ -8,7 +8,8 @@ import { createFirebaseDeletionClient } from '../../../shared/firebase-deletion-
 import { closeOneVoiceCallForDeletion } from './voice-provider-calls.js';
 
 const messages = {
-  waiting_for_operations: 'Your deletion request is saved and is waiting for earlier account activity to finish. Sign-in has not been removed, and a paid subscription is canceled only when the deletion completes.',
+  waiting_for_operations: 'Your deletion request is saved and is waiting for earlier account activity to finish. Sign-in has not been removed and no subscription has been canceled yet.',
+  operations_need_review: 'Your deletion request is saved, but earlier account activity could not be confirmed finished and needs review before deletion can continue. Sign-in has not been removed and no subscription has been canceled yet.',
   waiting_for_voice: 'Your deletion request is saved, but a voice connection has not yet been confirmed closed. Account erasure is waiting for that confirmation.',
   execution_in_progress: 'Your deletion request is saved. Another cleanup attempt needs to finish or be reviewed before it can continue.',
   billing_unconfirmed: 'Your deletion request is saved, but billing is not yet confirmed settled. Sign-in has not been removed. Some subscriptions may already be canceled and open checkouts may have expired.',
@@ -27,14 +28,22 @@ const pending = (reference,code,identityRemoved=false) => ({ok:true,status:'pend
 // unfinished operations can only shrink. An interactive request may therefore
 // wait a bounded time for them instead of leaving the owner fenced until a
 // second press. Nothing is cancelled, removed or erased while waiting.
-const MAX_OPERATIONS_WAIT_MS=60000;
+// The wait is kept short: after a browser disconnect an invocation has at most
+// 30 seconds left, and the deletion itself must fit in what remains.
+const MAX_OPERATIONS_WAIT_MS=15000;
 async function operationsFinished(env,uid,waitMs) {
   const deadline=Date.now()+waitMs;
   for(let pause=250;;pause=Math.min(pause*2,2000)) {
-    try { await assertDeletionOperationsFinished(env,uid);return true; }
+    try { await assertDeletionOperationsFinished(env,uid);return 'finished'; }
     catch(error) { if(error.message!=='deletion_operations_pending') throw error; }
+    if(!waitMs) return 'waiting';
+    // Only an operation that is still running can finish by itself. One whose
+    // outcome is uncertain stays until it is reconciled, so do not wait for it.
+    const running=await getDb(env).prepare("SELECT COUNT(*) AS n FROM account_operation_claims WHERE auth_id=? AND state='active'")
+      .bind(uid).first('n');
+    if(running===0) return 'review';
     const left=deadline-Date.now();
-    if(left<=0) return false;
+    if(left<=0) return 'waiting';
     await new Promise(resolve=>setTimeout(resolve,Math.min(pause,left)));
   }
 }
@@ -62,7 +71,8 @@ export async function processAccountDeletion(env, {uid,email=null,requestedByUse
   if (requestedByUser) admission=await beginDeletionAdmission(env,{uid,email,origin:'user_request'});
   if (!['user_request','inactivity'].includes(admission?.origin)) throw new Error('deletion_origin_invalid');
   const inactivity=admission.origin==='inactivity';
-  if(!await operationsFinished(env,uid,waitForOperationsMs)) return pending(admission.id,'waiting_for_operations',knownIdentityState(job));
+  const operations=await operationsFinished(env,uid,waitForOperationsMs);
+  if(operations!=='finished') return pending(admission.id,operations==='review'?'operations_need_review':'waiting_for_operations',knownIdentityState(job));
   job=await prepareDeletionRecovery(env,{uid,email});
   if(job.phase==='complete') return complete(job);
   const execution=crypto.randomUUID();

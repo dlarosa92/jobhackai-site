@@ -14,6 +14,18 @@ if(!globalThis.crypto) globalThis.crypto=webcrypto;
 const privateKey=generateKeyPairSync('rsa',{modulusLength:2048}).privateKey.export({type:'pkcs8',format:'pem'});
 const credentials=JSON.stringify({project_id:'fixture-project',client_email:'fixture@fixture-project.iam.gserviceaccount.com',private_key:privateKey});
 const deferred=()=>{let resolve;const promise=new Promise(r=>{resolve=r;});return {promise,resolve};};
+// Finishes the earlier operation only after the deletion has seen it unfinished,
+// so a passing test proves the wait and not a lucky timer.
+function finishAfterFirstPoll(t,f,claim,onPoll=()=>{}) {
+  const prepare=f.db.prepare.bind(f.db);let armed=false,timer;t.after(()=>clearTimeout(timer));
+  f.db.prepare=sql=>{
+    if(!armed && /AS pending FROM account_deletion_admissions/.test(sql)) {
+      armed=true;timer=setTimeout(()=>{onPoll();void settleAccountOperation(f.env,claim,'finished');},50);
+    }
+    return prepare(sql);
+  };
+  return ()=>armed;
+}
 
 function setup(t) {
   const db=sqliteD1();t.after(()=>db.close());
@@ -202,9 +214,9 @@ test('earlier account operation saves only intent and prevents every billing/ide
 
 test('a bounded wait finishes the deletion in the same call once the earlier operation ends',async t=>{
   const f=setup(t),claim=await admitAccountOperation(f.env,'owner','billing');
-  const timer=setTimeout(()=>{void settleAccountOperation(f.env,claim,'finished');},100);t.after(()=>clearTimeout(timer));
+  const polled=finishAfterFirstPoll(t,f,claim);
   const result=await processAccountDeletion(f.env,{uid:'owner',email:'owner@example.test',requestedByUser:true,waitForOperationsMs:5000});
-  assert.equal(result.status,'complete');assert.equal(f.fixture.exists,false);assert.equal(await f.count('users'),0);
+  assert.ok(polled());assert.equal(result.status,'complete');assert.equal(f.fixture.exists,false);assert.equal(await f.count('users'),0);
 });
 
 test('a bounded wait gives up without any billing or identity call when the earlier operation never ends',async t=>{
@@ -213,9 +225,9 @@ test('a bounded wait gives up without any billing or identity call when the earl
   const result=await processAccountDeletion(f.env,{uid:'owner',email:'owner@example.test',requestedByUser:true,waitForOperationsMs:600});
   assert.ok(Date.now()-started>=500,'the wait was used');assert.ok(Date.now()-started<3000,'the wait is bounded');
   assert.equal(result.status,'pending');assert.equal(result.code,'waiting_for_operations');assert.equal(result.identityRemoved,false);
-  assert.match(result.message,/subscription/i);
+  assert.match(result.message,/no subscription has been canceled yet/i);
   assert.equal(f.stub.calls.length,0);assert.equal(await f.count('account_deletion_jobs'),0);assert.equal(await f.count('users'),1);
-  for(const bad of [-1,NaN,'5',60001]) await assert.rejects(
+  for(const bad of [-1,NaN,'5',15001]) await assert.rejects(
     processAccountDeletion(f.env,{uid:'owner',requestedByUser:true,waitForOperationsMs:bad}),/deletion_request_invalid/);
 });
 
@@ -377,6 +389,17 @@ test('actual request handler uses only verified UID, returns 202 for pending and
   const error=await run('valid');assert.equal(error.status,503);assert.ok(!(await error.text()).includes('private invalid'));
 });
 
+test('a bounded wait does not wait for an operation whose outcome is uncertain',async t=>{
+  const f=setup(t),claim=await admitAccountOperation(f.env,'owner','billing');
+  await settleAccountOperation(f.env,claim,'uncertain');
+  const started=Date.now();
+  const result=await processAccountDeletion(f.env,{uid:'owner',email:'owner@example.test',requestedByUser:true,waitForOperationsMs:15000});
+  assert.ok(Date.now()-started<3000,'answers at once');
+  assert.equal(result.status,'pending');assert.equal(result.code,'operations_need_review');assert.equal(result.identityRemoved,false);
+  assert.equal(f.stub.calls.length,0);assert.equal(await f.count('account_deletion_jobs'),0);assert.equal(await f.count('users'),1);
+  assert.equal((await f.run()).code,'waiting_for_operations','callers that do not wait keep the earlier answer');
+});
+
 test('actual request handler waits for an earlier operation, holds the invocation and answers complete',async t=>{
   const f=setup(t),claim=await admitAccountOperation(f.env,'owner','billing');
   const source=readFileSync(new URL('../../api/user/delete.js',import.meta.url),'utf8');
@@ -386,11 +409,12 @@ test('actual request handler waits for an earlier operation, holds the invocatio
   const holds=[];let held=0;
   const context={env:f.env,waitUntil(p){held++;holds.push(Promise.resolve(p).then(()=>{held--;}));},
     request:new Request('https://qa.jobhackai.io/api/user/delete',{method:'POST',headers:{authorization:'valid'}})};
-  const timer=setTimeout(()=>{assert.equal(held,1,'the invocation is held while waiting');void settleAccountOperation(f.env,claim,'finished');},100);
-  t.after(()=>clearTimeout(timer));
+  let heldWhileWaiting=null;const polled=finishAfterFirstPoll(t,f,claim,()=>{heldWhileWaiting=held;});
   const response=await sandbox.handler(context);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(holds.length,1);assert.equal(held,0,'the hold is released with the answer');
+  assert.ok(polled());assert.equal(heldWhileWaiting,1,'the invocation is held while waiting');
   assert.equal(response.status,200);assert.equal((await response.json()).status,'complete');
-  await Promise.all(holds);assert.equal(holds.length,1);assert.equal(held,0,'the hold is released with the answer');
   assert.equal(await f.count('users'),0);
 });
 
@@ -423,6 +447,11 @@ test('actual account UI keeps trying by itself while earlier activity finishes, 
   assert.equal(b.alerts.length,1);assert.match(b.alerts[0],/fixture-reference/);
   assert.equal(b.button.textContent,'Check Deletion Status');assert.equal(b.calls.filter(x=>x==='signout').length,0);
   assert.equal(b.sandbox.window.location.href,'unchanged');
+  const d=make([waiting,{status:'error'}]);
+  d.sandbox.fetch=(inner=>async()=>{const r=await inner();return d.calls.filter(x=>x==='fetch').length>1?Response.json({error:'private'},{status:503}):r;})(d.sandbox.fetch);
+  await d.sandbox.click.call(d.button);
+  assert.equal(d.alerts.length,1);assert.match(d.alerts[0],/Saved and waiting/);assert.match(d.alerts[0],/fixture-reference/);
+  assert.equal(d.button.textContent,'Check Deletion Status','a later failure still shows the saved request');
   const c=make([{status:'pending',code:'execution_in_progress',identityRemoved:false,message:'Review',reference:'fixture-reference'}]);
   await c.sandbox.click.call(c.button);
   assert.equal(c.calls.filter(x=>x==='fetch').length,1,'other pending reasons are not retried');assert.equal(c.alerts.length,1);
