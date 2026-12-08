@@ -8,7 +8,7 @@ import { createFirebaseDeletionClient } from '../../../shared/firebase-deletion-
 import { closeOneVoiceCallForDeletion } from './voice-provider-calls.js';
 
 const messages = {
-  waiting_for_operations: 'Your deletion request is saved and is waiting for earlier account activity to finish. Sign-in has not been removed.',
+  waiting_for_operations: 'Your deletion request is saved and is waiting for earlier account activity to finish. Sign-in has not been removed, and a paid subscription is canceled only when the deletion completes.',
   waiting_for_voice: 'Your deletion request is saved, but a voice connection has not yet been confirmed closed. Account erasure is waiting for that confirmation.',
   execution_in_progress: 'Your deletion request is saved. Another cleanup attempt needs to finish or be reviewed before it can continue.',
   billing_unconfirmed: 'Your deletion request is saved, but billing is not yet confirmed settled. Sign-in has not been removed. Some subscriptions may already be canceled and open checkouts may have expired.',
@@ -23,11 +23,28 @@ const knownIdentityState = job => job?.phase==='identity_removed'?true:job?.phas
 const pending = (reference,code,identityRemoved=false) => ({ok:true,status:'pending',reference,identityRemoved,code,
   message:messages[code]+' Contact privacy@jobhackai.io with this reference if you need help.'});
 
+// The saved intent already refuses every new account operation, so the set of
+// unfinished operations can only shrink. An interactive request may therefore
+// wait a bounded time for them instead of leaving the owner fenced until a
+// second press. Nothing is cancelled, removed or erased while waiting.
+const MAX_OPERATIONS_WAIT_MS=60000;
+async function operationsFinished(env,uid,waitMs) {
+  const deadline=Date.now()+waitMs;
+  for(let pause=250;;pause=Math.min(pause*2,2000)) {
+    try { await assertDeletionOperationsFinished(env,uid);return true; }
+    catch(error) { if(error.message!=='deletion_operations_pending') throw error; }
+    const left=deadline-Date.now();
+    if(left<=0) return false;
+    await new Promise(resolve=>setTimeout(resolve,Math.min(pause,left)));
+  }
+}
+
 // Invoked only with a verified request UID, or by a future authenticated runner
 // using a stored intent. Never accept an arbitrary UID from an HTTP request body.
-export async function processAccountDeletion(env, {uid,email=null,requestedByUser=false}) {
+export async function processAccountDeletion(env, {uid,email=null,requestedByUser=false,waitForOperationsMs=0}) {
   if (typeof uid!=='string' || !uid || uid.length>128) throw new Error('deletion_identity_invalid');
   if (typeof requestedByUser!=='boolean') throw new Error('deletion_request_invalid');
+  if (!Number.isInteger(waitForOperationsMs) || waitForOperationsMs<0 || waitForOperationsMs>MAX_OPERATIONS_WAIT_MS) throw new Error('deletion_request_invalid');
   const db=getDb(env);
   if (!db || typeof db.batch!=='function') throw new Error('deletion_configuration_unavailable');
   let job=await db.prepare('SELECT * FROM account_deletion_jobs WHERE auth_id=?').bind(uid).first();
@@ -45,11 +62,7 @@ export async function processAccountDeletion(env, {uid,email=null,requestedByUse
   if (requestedByUser) admission=await beginDeletionAdmission(env,{uid,email,origin:'user_request'});
   if (!['user_request','inactivity'].includes(admission?.origin)) throw new Error('deletion_origin_invalid');
   const inactivity=admission.origin==='inactivity';
-  try { await assertDeletionOperationsFinished(env,uid); }
-  catch(error) {
-    if(error.message==='deletion_operations_pending') return pending(admission.id,'waiting_for_operations',knownIdentityState(job));
-    throw error;
-  }
+  if(!await operationsFinished(env,uid,waitForOperationsMs)) return pending(admission.id,'waiting_for_operations',knownIdentityState(job));
   job=await prepareDeletionRecovery(env,{uid,email});
   if(job.phase==='complete') return complete(job);
   const execution=crypto.randomUUID();
