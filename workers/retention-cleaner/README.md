@@ -45,6 +45,19 @@ A fresh production query found 38 accounts, seven voice sessions and zero voice 
 
 Five snapshots and four role-history entries have clear ownership and no hold. Three other old role-history entries are held by seven unfinished `account/api` claims last updated October 15-18. Those claims require verified recovery evidence. Do not treat their age as permission to release them. `accounts_held` now exposes pre-existing exclusions in every batch receipt, in addition to admission races counted by `accounts_skipped`.
 
+## Activation on dev and QA, December 8, 2026
+
+On December 8, 2026 the owner decided to turn retention deletion on in development and QA. Production stays in `audit` until its release go ahead decides otherwise. Development is switched first; QA follows only after a scheduled development run in `delete` mode has completed with a receipt and matching before and after counts.
+
+Preflight in both environments:
+
+* Every hourly audit run of the previous 30 hours finished without an exception. The live audit at 23:00 UTC reported 25 accounts and none skipped.
+* A full audit by SQL across every account the worker does not hold, with the worker's own predicates: development 289 accounts (2 held), QA 198 (2 held). Due in development: 27 resumes, 16 feedback rows, 158 usage events, 124 role history entries, 25 other rows and 2 old voice sessions. Due in QA: 12, 15, 15, 8, 7 and 1. No pinned LinkedIn run exists.
+* Unmapped ownership: 37 rows owned by a Firebase UID with no account (development 11 LinkedIn runs, 3 cover letters and 22 role history entries; QA 1 role history entry). All were created between December 2025 and January 2026, none had a deletion job, tombstone, saved request or unfinished claim, and all were past 90 days and unpinned. They were removed with the worker's own predicates by one operator statement per table. Both environments now report 0 unmapped rows; the worker keeps counting them in every batch.
+* A retention claim left `uncertain` or `active` by a failed run holds that account until an operator applies the `retry_storage` disposition (`docs/account-operation-reconciliation.md`). A failed run is visible as a scheduled invocation that threw.
+
+Each deploy records the commit, the compiled bundle hash and the read back settings in the QA sign off ledger.
+
 ## Failure behavior and validation
 
 Missing bindings/schema and database failures fail the invocation rather than reporting successful cleanup. If deleting a resume payload from KV fails, the remaining database references are retained for retry; other categories already completed earlier in the run may have been deleted. Cleanup across KV and D1 is not a single transaction.
