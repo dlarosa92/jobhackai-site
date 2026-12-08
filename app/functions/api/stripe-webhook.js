@@ -76,6 +76,7 @@ import { stageCheckoutAttribution } from '../_lib/payment-attribution.js';
 import { sendEmail } from '../_lib/email.js';
 import { subscriptionCancelledEmail, paymentFailedEmail } from '../_lib/email-templates.js';
 import { withWebhookAccountScope } from '../_lib/account-webhook-scope.js';
+import { reassertRenewalStopForWebhook } from '../_lib/account-deletion-process.js';
 
 // Collected revenue is recorded from fresh Stripe charge/refund objects in
 // collected-revenue.js. Entitlement changes are not proof of payment. GA4
@@ -91,6 +92,15 @@ const ok = () => ({ kind: 'ok' });
 const noop = (note) => ({ kind: 'noop', note });
 const transient = (reason) => ({ kind: 'transient', reason });
 const critical = (reason) => ({ kind: 'critical', reason });
+
+// A billing event for an account whose deletion is saved or done changes
+// nothing in the account. If the owner's deletion is still held, the event
+// shows billing changed after renewals were stopped, so the stop is applied
+// again; when that cannot be confirmed, the event is retried by Stripe.
+async function fencedByDeletion(env, uid) {
+  const { retry } = await reassertRenewalStopForWebhook(env, uid);
+  return retry ? transient('pending_deletion_renewal_stop_unconfirmed') : noop('account_deletion_pending_or_deleted');
+}
 
 export async function onRequest(context) {
   const { request, env } = context;
@@ -500,7 +510,7 @@ async function handleCheckoutCompleted(env, event, ctx) {
   if (owner.conflict) return critical('owner_conflict');
   const { uid, email: customerEmail } = owner;
   if (!uid) return critical('unresolved_owner');
-  if (!(await ctx.account.admit(uid))) return noop('account_deletion_pending_or_deleted');
+  if (!(await ctx.account.admit(uid))) return fencedByDeletion(env, uid);
 
   // ── One-time payments (Interview Pack) never take the subscription path ──
   // The signed event payload already carries `mode`; the session re-fetch is
@@ -652,7 +662,7 @@ async function handleSubscriptionCreated(env, event, ctx) {
   if (owner.conflict) return critical('owner_conflict');
   const { uid, email: customerEmail } = owner;
   if (!uid) return critical('unresolved_owner');
-  if (!(await ctx.account.admit(uid))) return noop('account_deletion_pending_or_deleted');
+  if (!(await ctx.account.admit(uid))) return fencedByDeletion(env, uid);
 
   let effectivePlan = 'free';
   if (status === 'trialing' && originalPlan === 'trial') {
@@ -712,7 +722,7 @@ async function handleSubscriptionUpdated(env, event, ctx) {
   if (owner.conflict) return critical('owner_conflict');
   const { uid, email: customerEmail } = owner;
   if (!uid) return critical('unresolved_owner');
-  if (!(await ctx.account.admit(uid))) return noop('account_deletion_pending_or_deleted');
+  if (!(await ctx.account.admit(uid))) return fencedByDeletion(env, uid);
 
   const rowCheck = await ensureUserRow(env, uid, customerEmail, 'subscription.updated plan update');
   if (rowCheck.outcome) return rowCheck.outcome;
@@ -910,7 +920,7 @@ async function handleSubscriptionDeleted(env, event, ctx) {
   if (owner.conflict) return critical('owner_conflict');
   const uid = owner.uid;
   if (!uid) return critical('unresolved_owner');
-  if (!(await ctx.account.admit(uid))) return noop('account_deletion_pending_or_deleted');
+  if (!(await ctx.account.admit(uid))) return fencedByDeletion(env, uid);
   if (!(await userRowExists(env, uid))) {
     console.log(`⏭️ [WEBHOOK] subscription.deleted for uid=${redactId(uid)} with no users row here; nothing to downgrade`);
     return noop('user_row_missing');
@@ -1064,7 +1074,7 @@ async function handleInvoicePaymentFailed(env, event, ctx) {
   if (owner.conflict) return critical('owner_conflict');
   const uid = owner.uid;
   if (!uid) return critical('unresolved_owner');
-  if (!(await ctx.account.admit(uid))) return noop('account_deletion_pending_or_deleted');
+  if (!(await ctx.account.admit(uid))) return fencedByDeletion(env, uid);
 
   // Skip deleted users — other handlers check this too
   const d1Tombstone = await isDeletedUser(env, uid);
