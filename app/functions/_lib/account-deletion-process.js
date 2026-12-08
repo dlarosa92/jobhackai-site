@@ -1,7 +1,7 @@
 import { getDb } from './db.js';
 import { beginDeletionAdmission, assertDeletionOperationsFinished, assertDeletionQuiescent } from './account-deletion-admission.js';
 import { prepareDeletionRecovery, advanceDeletionRecovery, finishDeletionRecovery, withdrawInactiveDeletion } from './account-deletion-recovery.js';
-import { cancelBillingBeforeDeletion, assertInactiveBillingClear } from './account-deletion-billing.js';
+import { cancelBillingBeforeDeletion, assertInactiveBillingClear, stopRenewalsWhileDeletionPending } from './account-deletion-billing.js';
 import { inactiveAccountEligibility } from './account-inactivity-policy.js';
 import { assertStripeKeyMatchesEnvironment } from './stripe-environment.js';
 import { createFirebaseDeletionClient } from '../../../shared/firebase-deletion-client.js';
@@ -48,11 +48,83 @@ async function operationsFinished(env,uid,waitMs) {
   }
 }
 
+// A saved request refuses all other account work, in-app cancellation
+// included, until it completes. If it is held, the owner who asked for the
+// deletion must not keep being billed. This stops renewals only: it does not
+// cancel, erase, release a held operation or open the fence, and it is safe to
+// repeat. It runs only for the owner's own request and only before billing
+// has been verified.
+//
+// A stop is a fact about one moment. A held operation may still be running
+// however old it is, and can change billing afterwards (turn renewal back on,
+// or complete a checkout into a new subscription). So the stop is not trusted
+// to last by itself: every later billing event for the held account reasserts
+// it (reassertRenewalStopForWebhook), and each status check does too.
+//
+// For the same reason the stop is never put off. It is applied on the very
+// request that saves the held deletion, whatever else is still at work: the
+// owner may close the page and no billing event may come before the next
+// charge, so nothing later can be relied on to apply it. Running next to
+// other work causes no billing harm: the stop only sets one flag (after
+// releasing a scheduled plan change when Stripe requires that), a
+// cancellation still cancels, and a write that turns renewal back on produces
+// a billing event, which reasserts the stop. In a rare collision the other
+// operation's own write can fail; it is then held as uncertain, as designed.
+//
+// Returns 'stopped', 'stopped_checkout_open' (stopped, but an open checkout
+// could still start a new subscription), 'none' (nothing renews),
+// 'checkout_open' (nothing renews now, same caveat), 'unconfirmed' (a later
+// try may settle it), 'unverifiable' (ownership or data cannot be proven; no
+// retry can settle it) or 'not_applicable' (no held request of the owner
+// before billing is verified).
+export async function stopRenewalsForPendingDeletion(env, {uid,email=null}) {
+  if (typeof uid!=='string' || !uid || uid.length>128) throw new Error('deletion_identity_invalid');
+  const db=getDb(env);
+  if (!db) throw new Error('deletion_configuration_unavailable');
+  const state=await db.prepare(`SELECT a.origin,a.state,j.phase,COALESCE(j.email,a.email) AS job_email
+    FROM account_deletion_admissions a LEFT JOIN account_deletion_jobs j ON j.auth_id=a.auth_id
+    WHERE a.auth_id=?1`).bind(uid).first();
+  if (!state || state.origin!=='user_request' || state.state!=='requested') return 'not_applicable';
+  if (state.phase && state.phase!=='prepared') return 'not_applicable';
+  try {
+    const user=await db.prepare('SELECT id,auth_id,email,stripe_customer_id FROM users WHERE auth_id=?').bind(uid).first();
+    const outcome=await stopRenewalsWhileDeletionPending(env,{uid,user,email:state.job_email || email});
+    if (outcome.unconfirmed) return 'unconfirmed';
+    if (outcome.unprovable) return 'unverifiable';
+    const stopped=outcome.stopped+outcome.already>0;
+    if (outcome.openCheckouts) return stopped?'stopped_checkout_open':'checkout_open';
+    return stopped?'stopped':'none';
+  } catch (_) {
+    return 'unconfirmed';
+  }
+}
+
+// For a signed billing event whose owner has a saved deletion. The event
+// itself stays a no-op for the account, but it is the signal that something
+// changed in billing after the stop, so the stop is applied again. When that
+// cannot be done or confirmed now, the caller answers so that the event is
+// delivered again later.
+//
+// A deletion run that is at work at that moment does not put the stop off
+// either: if that run is killed, nothing else would apply it. For an ordinary
+// deletion the event finds nothing left to stop.
+export async function reassertRenewalStopForWebhook(env, uid) {
+  const renewals=await stopRenewalsForPendingDeletion(env,{uid}).catch(()=>'unconfirmed');
+  // What no retry can settle is not asked for again: it is logged for an
+  // operator (no identifiers) and the owner is told on each status check.
+  if (renewals==='unverifiable') console.error('[ACCOUNT-DELETION] renewal stop for a held deletion cannot be verified; operator review needed');
+  return {retry:renewals==='unconfirmed',renewals};
+}
+
 // Invoked only with a verified request UID, or by a future authenticated runner
 // using a stored intent. Never accept an arbitrary UID from an HTTP request body.
-export async function processAccountDeletion(env, {uid,email=null,requestedByUser=false,waitForOperationsMs=0}) {
+// `afterAdmission` (owner requests only) runs once the request is saved and
+// before any wait or deletion work, so that what must not depend on this
+// invocation surviving (the renewal stop) is done first.
+export async function processAccountDeletion(env, {uid,email=null,requestedByUser=false,waitForOperationsMs=0,afterAdmission=null}) {
   if (typeof uid!=='string' || !uid || uid.length>128) throw new Error('deletion_identity_invalid');
   if (typeof requestedByUser!=='boolean') throw new Error('deletion_request_invalid');
+  if (afterAdmission!==null && (typeof afterAdmission!=='function' || !requestedByUser)) throw new Error('deletion_request_invalid');
   if (!Number.isInteger(waitForOperationsMs) || waitForOperationsMs<0 || waitForOperationsMs>MAX_OPERATIONS_WAIT_MS) throw new Error('deletion_request_invalid');
   const db=getDb(env);
   if (!db || typeof db.batch!=='function') throw new Error('deletion_configuration_unavailable');
@@ -71,6 +143,7 @@ export async function processAccountDeletion(env, {uid,email=null,requestedByUse
   if (requestedByUser) admission=await beginDeletionAdmission(env,{uid,email,origin:'user_request'});
   if (!['user_request','inactivity'].includes(admission?.origin)) throw new Error('deletion_origin_invalid');
   const inactivity=admission.origin==='inactivity';
+  if (afterAdmission) await afterAdmission();
   const operations=await operationsFinished(env,uid,waitForOperationsMs);
   if(operations!=='finished') return pending(admission.id,operations==='review'?'operations_need_review':'waiting_for_operations',knownIdentityState(job));
   job=await prepareDeletionRecovery(env,{uid,email});
