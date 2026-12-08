@@ -444,18 +444,22 @@ test('a saved request held by an uncertain operation stops renewals once, withou
   assert.equal((await f.run()).code,'waiting_for_operations','deletion itself still waits');
 });
 
+const handlerFor=(f,{wait=50}={})=>{
+  const source=readFileSync(new URL('../../api/user/delete.js',import.meta.url),'utf8');
+  const sandbox={Response,Promise,processAccountDeletion:(env,options)=>f.process?f.process(env,options):processAccountDeletion(env,options),
+    stopRenewalsForPendingDeletion,getBearer:request=>request.headers.get('authorization'),
+    verifyFirebaseIdToken:async()=>({uid:'owner',payload:{email:'owner@example.test'}})};
+  vm.createContext(sandbox);vm.runInContext(source.replace(/^import .*;\n/gm,'').replace('export async function','async function').replace('const OPERATIONS_WAIT_MS=8000','const OPERATIONS_WAIT_MS='+wait)+'\nglobalThis.handler=onRequest;',sandbox);
+  return ()=>sandbox.handler({env:f.env,request:new Request('https://qa.jobhackai.io/api/user/delete',{method:'POST',headers:{authorization:'valid'}})});
+};
+
 test('the first request stops renewals even while earlier work is seconds old, with no later request or billing event',async t=>{
   // An operation was cut off moments ago. The owner presses Delete once, the
   // request is saved and held, and the page is closed. Nothing else happens:
   // no status check, no billing event, no cleaner run.
-  const f=await savedRequest(t,{state:'active'});
-  assert.equal(await f.db.prepare("SELECT COUNT(*) AS n FROM account_operation_claims WHERE state='active' AND created_at>datetime('now','-60 seconds')").first('n'),1,'the held operation is seconds old');
-  const source=readFileSync(new URL('../../api/user/delete.js',import.meta.url),'utf8');
-  const sandbox={Response,Promise,processAccountDeletion,stopRenewalsForPendingDeletion,getBearer:request=>request.headers.get('authorization'),
-    verifyFirebaseIdToken:async()=>({uid:'owner',payload:{email:'owner@example.test'}})};
-  vm.createContext(sandbox);vm.runInContext(source.replace(/^import .*;\n/gm,'').replace('export async function','async function').replace('const OPERATIONS_WAIT_MS=8000','const OPERATIONS_WAIT_MS=50')+'\nglobalThis.handler=onRequest;',sandbox);
-  const answer=await sandbox.handler({env:f.env,request:new Request('https://qa.jobhackai.io/api/user/delete',{method:'POST',headers:{authorization:'valid'}})});
-  const body=await answer.json();
+  const f=setup(t);await admitAccountOperation(f.env,'owner','billing');f.fixture.renewalStop=true;
+  assert.equal(await f.count('account_deletion_admissions'),0,'no request exists before this press');
+  const answer=await handlerFor(f)();const body=await answer.json();
   assert.equal(answer.status,202);assert.equal(body.code,'waiting_for_operations');assert.equal(body.renewals,'stopped');
   assert.match(body.message,/renewal has been turned off/i);
   // The state left behind with no further call of any kind.
@@ -463,7 +467,32 @@ test('the first request stops renewals even while earlier work is seconds old, w
   assert.deepEqual(stripeWrites(f),['stripe:POST:/v1/subscriptions/sub_owner'],'one write: no cancellation, no checkout change');
   assert.equal(await f.db.prepare("SELECT COUNT(*) AS n FROM account_operation_claims WHERE state='active'").first('n'),1,'the held operation is not released');
   assert.equal(await f.count('users'),1);assert.equal(await f.count('account_deletion_jobs'),0);assert.equal(f.fixture.exists,true);
-  assert.ok(!/busy|in a minute/i.test(source),'no answer defers the stop to a later request');
+});
+
+test('the renewal stop precedes the wait and survives a deletion that fails after the request is saved',async t=>{
+  // The stop is in place before the wait begins, so an invocation that ends
+  // during the wait or in the run after it cannot leave renewal on.
+  const f=setup(t);await admitAccountOperation(f.env,'owner','billing');f.fixture.renewalStop=true;
+  const seen=[];
+  f.process=async(env,options)=>{
+    seen.push({wait:options.waitForOperationsMs || 0,stopped:f.fixture.sub.cancel_at_period_end===true});
+    if(options.waitForOperationsMs)throw Error('private: the invocation fails during the wait');
+    return processAccountDeletion(env,options);
+  };
+  const answer=await handlerFor(f)();
+  assert.equal(answer.status,503);assert.ok(!(await answer.text()).includes('private'));
+  assert.deepEqual(seen,[{wait:0,stopped:false},{wait:50,stopped:true}],'renewal is already off when the wait starts');
+  assert.equal(f.fixture.sub.cancel_at_period_end,true);
+  // The deletion fails right after saving the request, before any stop: the
+  // failure path applies it.
+  const g=setup(t);await admitAccountOperation(g.env,'owner','billing');g.fixture.renewalStop=true;
+  g.process=async(env,options)=>{await processAccountDeletion(env,options);throw Error('private: failure after the request was saved');};
+  assert.equal((await handlerFor(g)()).status,503);
+  assert.equal(g.fixture.sub.cancel_at_period_end,true,'renewal is off although the request answered with an error');
+  assert.deepEqual(stripeWrites(g),['stripe:POST:/v1/subscriptions/sub_owner']);
+  // A failure with no saved request changes nothing in billing.
+  const h=setup(t);h.fixture.renewalStop=true;h.process=async()=>{throw Error('private: failure before anything was saved');};
+  assert.equal((await handlerFor(h)()).status,503);assert.equal(h.stub.calls.length,0);
 });
 
 test('a late writer cannot undo the renewal stop: the next billing event for the held account reasserts it',async t=>{
@@ -499,22 +528,23 @@ test('a late writer cannot undo the renewal stop: the next billing event for the
 
 test('a deletion run marked as at work never puts the renewal stop off',async t=>{
   const running="INSERT INTO account_deletion_jobs(id,auth_id,email,phase,kv_keys_json,execution_token,execution_started_at) VALUES('job-run','owner','owner@example.test','prepared','[]','run',datetime('now'))";
+  // A run only starts once every earlier operation has finished.
+  const finish="UPDATE account_operation_claims SET state='finished';";
   // The run was killed a moment ago, before it settled billing; its token is
   // fresh and nothing will ever retry it. The stop is applied at once, by the
   // owner's request and by a billing event alike.
-  const d=await savedRequest(t);d.db.exec(running);
+  const d=await savedRequest(t);d.db.exec(finish+running);
   assert.equal(await stop(d),'stopped');assert.equal(d.fixture.sub.cancel_at_period_end,true);
   assert.deepEqual(stripeWrites(d),['stripe:POST:/v1/subscriptions/sub_owner']);
-  const e=await savedRequest(t);e.db.exec(running);
+  const e=await savedRequest(t);e.db.exec(finish+running);
   assert.deepEqual(await reassertRenewalStopForWebhook(e.env,'owner'),{retry:false,renewals:'stopped'});assert.equal(e.fixture.sub.cancel_at_period_end,true);
   for(const f of [d,e]) {
     assert.equal(await f.db.prepare("SELECT execution_token FROM account_deletion_jobs").first('execution_token'),'run','the dead run is not taken over or cleared');
-    assert.equal(await f.db.prepare("SELECT COUNT(*) AS n FROM account_operation_claims WHERE state='uncertain'").first('n'),1,'no claim is released');
     assert.equal(await f.count('users'),1);assert.equal(f.fixture.exists,true);
   }
   // An ordinary deletion whose run already cancelled the subscription: the
   // event finds nothing to stop and writes nothing.
-  const n=await savedRequest(t);n.db.exec(running);n.fixture.sub.status='canceled';
+  const n=await savedRequest(t);n.db.exec(finish+running);n.fixture.sub.status='canceled';
   assert.deepEqual(await reassertRenewalStopForWebhook(n.env,'owner'),{retry:false,renewals:'none'});assert.equal(stripeWrites(n).length,0);
   // Once billing is verified the event is a plain no-op with no billing call.
   n.db.exec("UPDATE account_deletion_jobs SET phase='billing_verified'");const calls=n.stub.calls.length;

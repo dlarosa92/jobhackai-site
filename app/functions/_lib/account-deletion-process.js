@@ -65,9 +65,11 @@ async function operationsFinished(env,uid,waitMs) {
 // request that saves the held deletion, whatever else is still at work: the
 // owner may close the page and no billing event may come before the next
 // charge, so nothing later can be relied on to apply it. Running next to
-// other work is safe because the stop only sets one flag that every other
-// billing path tolerates: a cancellation still cancels, and a write that
-// turns renewal back on produces a billing event, which reasserts the stop.
+// other work causes no billing harm: the stop only sets one flag (after
+// releasing a scheduled plan change when Stripe requires that), a
+// cancellation still cancels, and a write that turns renewal back on produces
+// a billing event, which reasserts the stop. In a rare collision the other
+// operation's own write can fail; it is then held as uncertain, as designed.
 //
 // Returns 'stopped', 'stopped_checkout_open' (stopped, but an open checkout
 // could still start a new subscription), 'none' (nothing renews),
