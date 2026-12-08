@@ -36,13 +36,18 @@ function harness(t, { subscription = null, checkoutStatus = 200 } = {}) {
     invalidateBillingCaches: async () => {}, updateUserPlan: realUpdateUserPlan,
     resetFeatureDailyUsage: realResetFDU, resetUsageEvents: realResetUE,
     assertNoCrossUserStripeIds: async () => ({ ok: true }), saveCheckoutAttribution: async () => {},
-    stripe: async (_env, path) => {
+    stripe: async (_env, path, options = {}) => {
       if (path === '/checkout/sessions') {
         return checkoutStatus === 200
           ? Response.json({ id: 'cs_test_fixture', url: 'https://checkout.example.test/fixture' })
           : Response.json({ error: { message: 'Your card was declined.' } }, { status: checkoutStatus });
       }
-      if (path === '/subscriptions/' + SUB_ID) return Response.json({ ...subscription, status: 'active' });
+      if (path === '/subscriptions/' + SUB_ID) {
+        // Stripe answers a paid change with the subscription on its new price.
+        const price = new URLSearchParams(options.body || '').get('items[0][price]');
+        return Response.json({ ...subscription, status: 'active', pending_update: null,
+          items: price ? { data: [{ ...subscription.items.data[0], price: { id: price } }] } : subscription.items });
+      }
       if (path === '/subscription_schedules') return Response.json({ id: 'sched_fixture' });
       if (path === '/subscription_schedules/sched_fixture') return Response.json({ id: 'sched_fixture' });
       throw Error('Unexpected Stripe operation: ' + path);

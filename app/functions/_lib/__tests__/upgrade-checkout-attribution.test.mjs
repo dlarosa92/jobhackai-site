@@ -112,7 +112,12 @@ function routeHarness(t, { subscription = null, beforeSave = async () => {} } = 
     stripe: async (_env, path, options) => {
       calls.push({ path, ...options });
       if (path === '/checkout/sessions') return Response.json(session);
-      if (path === '/subscriptions/sub_owner') return Response.json({ ...subscription, status: 'active' });
+      if (path === '/subscriptions/sub_owner') {
+        // Stripe answers a paid change with the subscription on its new price.
+        const price = new URLSearchParams(options.body || '').get('items[0][price]');
+        return Response.json({ ...subscription, status: 'active', pending_update: null,
+          items: price ? { data: [{ id: 'si_owner', price: { id: price } }] } : subscription.items });
+      }
       if (path === '/subscription_schedules' || path === '/subscription_schedules/sched_owner') return Response.json({ id: 'sched_owner' });
       throw Error('Unexpected Stripe operation: ' + path);
     }

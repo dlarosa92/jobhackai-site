@@ -10,6 +10,7 @@ on:
       - 'account-setting.html'
       - 'pricing.html'
       - 'js/voice-cta.js'
+      - 'js/stripe-integration.js'
       - 'voice-connection-check.html'
       - 'app/functions/api/**'
       - 'app/functions/pricing.js'
@@ -32,6 +33,7 @@ on:
       - 'account-setting.html'
       - 'pricing.html'
       - 'js/voice-cta.js'
+      - 'js/stripe-integration.js'
       - 'voice-connection-check.html'
       - 'app/functions/api/**'
       - 'app/functions/pricing.js'
@@ -129,6 +131,9 @@ jobs:
 
       - name: Upgrade route logs carry no Firebase UID in clear
         run: node --test app/functions/_lib/__tests__/upgrade-plan-log-redaction.test.mjs
+
+      - name: Upgrade grants the plan only after the charge succeeds
+        run: node --test app/functions/_lib/__tests__/upgrade-plan-payment-incomplete.test.mjs
 
       # dev0 voice integration: the one-time Interview Pack through the
       # hardened webhook (atomic grant + legacy stripe_event_log reconciliation),
