@@ -262,9 +262,10 @@ test('a pending change whose invoice is already paid is reported as processing, 
 });
 
 test('a request the page described as free of charge is refused when Stripe would charge for it', async () => {
-  // The page showed "not charged today" or "nothing is charged" from a plan
-  // it had stored; Stripe says this is an upgrade that bills now.
-  for (const confirmedDirection of ['down', 'same']) {
+  // The page showed "not charged today", "nothing is charged" or "you will be
+  // redirected to checkout" from a plan it had stored; Stripe says this is an
+  // upgrade that bills the saved payment method now.
+  for (const confirmedDirection of ['down', 'same', 'checkout']) {
     const h = routeHarness({ answer: () => { throw Error('nothing may be sent to Stripe'); } });
     const response = await h.run({ targetPlan: 'monthly', confirmedDirection });
     assert.equal(response.status, 409, confirmedDirection);
@@ -281,7 +282,7 @@ test('a request the page described as free of charge is refused when Stripe woul
 });
 
 test('a request whose dialog announced a charge, or that sent no direction, goes through as before', async () => {
-  for (const confirmedDirection of ['up', 'trial', 'unknown', 'checkout', '', 7, null, undefined]) {
+  for (const confirmedDirection of ['up', 'trial', 'unknown', 'DOWN', '', 7, null, undefined]) {
     const h = routeHarness({ answer: sub => applied(sub) });
     const response = await h.run({ targetPlan: 'monthly', confirmedDirection });
     assert.equal(response.status, 200, String(confirmedDirection));
@@ -430,7 +431,7 @@ test('when the server finds the page plan out of date nothing is stored and the 
   assert.deepEqual(h.fetches, ['/api/upgrade-plan', '/api/sync-stripe-plan'], 'the stored plan is brought back in line with billing');
   assert.equal(h.banners.length, 1);
   const [message, href, linkText] = h.banners[0];
-  assert.match(message, /out of date/i); assert.match(message, /nothing was charged/i);
+  assert.match(message, /out of date/i); assert.match(message, /nothing was charged/i); assert.match(message, /account settings/i);
   assert.equal(href, '/pricing?plan=monthly'); assert.equal(linkText, 'Reload page');
   assert.equal(h.toasts.length, 0);
 

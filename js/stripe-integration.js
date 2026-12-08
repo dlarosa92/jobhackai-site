@@ -1111,7 +1111,7 @@ async function upgradePlan(targetPlan, options = {}) {
           });
         } catch (_) { /* The reload below still reads the server's plan. */ }
         showUpgradeInfoBanner(
-          'Your plan details on this page were out of date, so nothing was changed and nothing was charged. Reload this page and choose the plan again.',
+          'Your plan details on this page were out of date, so nothing was changed and nothing was charged. Reload this page and choose the plan again. If you see this message again, manage your subscription from your account settings.',
           window.location.pathname + window.location.search,
           'Reload page'
         );
