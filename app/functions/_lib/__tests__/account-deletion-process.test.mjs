@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { readFileSync } from 'node:fs';
 import { generateKeyPairSync, webcrypto } from 'node:crypto';
-import { processAccountDeletion } from '../account-deletion-process.js';
+import { processAccountDeletion, stopRenewalsForPendingDeletion, reassertRenewalStopForWebhook } from '../account-deletion-process.js';
 import { beginDeletionAdmission, admitAccountOperation, settleAccountOperation } from '../account-deletion-admission.js';
 import { prepareDeletionRecovery, advanceDeletionRecovery, withdrawInactiveDeletion } from '../account-deletion-recovery.js';
 import { createFirebaseDeletionClient } from '../../../../shared/firebase-deletion-client.js';
@@ -68,14 +68,36 @@ function setup(t) {
     }},
     {match:'api.stripe.com',reply:async(url,init)=>{
       events.push('stripe:'+init.method+':'+new URL(url).pathname);
-      const job=await row();assert.ok(job?.execution_token,'manifest and execution claim precede billing');
+      const path=new URL(url).pathname;
+      // The only billing work allowed without an execution claim is stopping
+      // renewals for a saved request: reads, a schedule release and the
+      // cancel at period end flag. Never a cancellation or a checkout change.
+      if(fixture.renewalStop) {
+        const subs=[fixture.sub,...(fixture.lateSubs || [])],target=subs.find(s=>path==='/v1/subscriptions/'+s.id);
+        assert.ok(init.method==='GET' || init.method===undefined || (init.method==='POST' &&
+          (target || /^\/v1\/subscription_schedules\/[^/]+\/release$/.test(path))),'unexpected billing write '+init.method+' '+path);
+        if(fixture.renewalFails)return {status:503,json:{error:'private billing diagnostic'}};
+        if(init.method==='POST' && path.endsWith('/release')){fixture.sub.schedule=null;return {json:{id:path.split('/')[3],status:'released'}};}
+        if(init.method==='POST') {
+          assert.equal(String(init.body),'cancel_at_period_end=true');
+          if(fixture.writeFails)return {status:503,json:{error:'private billing diagnostic'}};
+          if(target.schedule)return {status:400,json:{error:{message:'managed by the subscription schedule'}}};
+          if(fixture.writeLeaves)Object.assign(target,fixture.writeLeaves);else target.cancel_at_period_end=true;
+          return {json:target};
+        }
+        if(target)return {json:target};
+        const forCustomer=new URL(url).searchParams.get('customer');
+        if(path==='/v1/subscriptions')return {json:{data:fixture.otherSubs?.[forCustomer] || subs,has_more:false}};
+        if(path==='/v1/checkout/sessions')return {json:{data:fixture.checkouts || [],has_more:false}};
+      } else {
+        const job=await row();assert.ok(job?.execution_token,'manifest and execution claim precede billing');
+      }
       if(fixture.billingWait)await fixture.billingWait();
       if(fixture.billingFails)return {status:503,json:{error:'private billing diagnostic'}};
-      const path=new URL(url).pathname;
       if(init.method==='DELETE'){fixture.sub.status='canceled';return {json:fixture.sub};}
-      const customer={id:'cus_owner',metadata:{firebaseUid:'owner'}};
+      const customer={id:'cus_owner',metadata:{firebaseUid:fixture.customerOwner || 'owner'}};
       if(path==='/v1/customers/cus_owner')return {json:customer};
-      if(path==='/v1/customers')return {json:{data:[customer],has_more:false}};
+      if(path==='/v1/customers')return {json:{data:[customer,...(fixture.extraCustomers || [])],has_more:false}};
       if(path==='/v1/subscriptions')return {json:{data:[fixture.sub],has_more:false}};
       return {json:{data:[],has_more:false}};
     }}
@@ -375,15 +397,18 @@ test('Firebase activity distinguishes missing identity, missing timestamps, and 
 });
 
 test('actual request handler uses only verified UID, returns 202 for pending and hides failures',async t=>{
-  const f=setup(t);f.fixture.billingFails=true;
+  // Billing is down for the deletion run and for the renewal stop alike.
+  const f=setup(t);f.fixture.renewalStop=true;f.fixture.renewalFails=true;
   const source=readFileSync(new URL('../../api/user/delete.js',import.meta.url),'utf8');
-  const sandbox={Response,processAccountDeletion,getBearer:request=>request.headers.get('authorization'),
+  const sandbox={Response,processAccountDeletion,stopRenewalsForPendingDeletion,getBearer:request=>request.headers.get('authorization'),
     verifyFirebaseIdToken:async token=>{if(token!=='valid')throw Error('private auth');return {uid:'owner',payload:{email:'owner@example.test'}};}};
   vm.createContext(sandbox);vm.runInContext(source.replace(/^import .*;\n/gm,'').replace('export async function','async function')+'\nglobalThis.handler=onRequest;',sandbox);
   const run=token=>sandbox.handler({env:f.env,request:new Request('https://qa.jobhackai.io/api/user/delete',{
     method:'POST',headers:token?{authorization:token}:{},body:JSON.stringify({uid:'other'})})});
   assert.equal((await run(null)).status,401);assert.equal((await run('bad')).status,401);assert.equal(await f.count('account_deletion_admissions'),0);
-  const pending=await run('valid');assert.equal(pending.status,202);assert.equal((await pending.json()).status,'pending');
+  const pending=await run('valid');assert.equal(pending.status,202);const held=await pending.json();assert.equal(held.status,'pending');
+  assert.equal(held.code,'billing_unconfirmed');assert.equal(held.renewals,'unconfirmed');assert.match(held.message,/could not confirm/i);
+  assert.ok(!/has been turned off/i.test(held.message));assert.ok(!JSON.stringify(held).includes('private'));
   assert.equal(await f.db.prepare('SELECT auth_id FROM account_deletion_admissions').first('auth_id'),'owner');
   f.env.FIREBASE_SERVICE_ACCOUNT_JSON='private invalid credentials';
   const error=await run('valid');assert.equal(error.status,503);assert.ok(!(await error.text()).includes('private invalid'));
@@ -400,10 +425,187 @@ test('a bounded wait does not wait for an operation whose outcome is uncertain',
   assert.equal((await f.run()).code,'waiting_for_operations','callers that do not wait keep the earlier answer');
 });
 
+const stripeWrites=f=>f.events.filter(e=>e.startsWith('stripe:POST')||e.startsWith('stripe:DELETE'));
+async function savedRequest(t,{state='uncertain'}={}) {
+  const f=setup(t),claim=await admitAccountOperation(f.env,'owner','billing');
+  if(state!=='active')await settleAccountOperation(f.env,claim,state);
+  assert.equal((await f.run()).code,'waiting_for_operations');f.fixture.renewalStop=true;
+  return f;
+}
+const stop=f=>stopRenewalsForPendingDeletion(f.env,{uid:'owner',email:'owner@example.test'});
+
+test('a saved request held by an uncertain operation stops renewals once, without cancelling or erasing',async t=>{
+  const f=await savedRequest(t);
+  assert.equal(await stop(f),'stopped');assert.equal(f.fixture.sub.cancel_at_period_end,true);assert.equal(f.fixture.sub.status,'active');
+  assert.deepEqual(stripeWrites(f),['stripe:POST:/v1/subscriptions/sub_owner']);
+  assert.equal(await stop(f),'stopped','a repeat confirms the stop');assert.equal(stripeWrites(f).length,1,'and writes nothing more');
+  assert.equal(await f.count('users'),1);assert.equal(await f.count('account_deletion_jobs'),0);assert.equal(f.fixture.exists,true);
+  assert.equal(await f.db.prepare("SELECT COUNT(*) AS n FROM account_operation_claims WHERE state='uncertain'").first('n'),1,'the uncertain operation stays held');
+  assert.equal((await f.run()).code,'waiting_for_operations','deletion itself still waits');
+});
+
+test('renewals are stopped for a request held by an operation that was cut off, but not while it may still be running',async t=>{
+  const f=await savedRequest(t,{state:'active'});
+  assert.equal(await stop(f),'busy');assert.equal(f.stub.calls.length,0,'no billing call while the operation is recent');
+  assert.deepEqual(await reassertRenewalStopForWebhook(f.env,'owner'),{retry:true,renewals:'busy'},'a webhook asks to be delivered again');
+  f.db.exec("UPDATE account_operation_claims SET created_at=datetime('now','-10 minutes')");
+  assert.equal(await stop(f),'stopped');assert.equal(f.fixture.sub.cancel_at_period_end,true);
+});
+
+test('a late writer cannot undo the renewal stop: the next billing event for the held account reasserts it',async t=>{
+  // The earlier operation is still unfinished long after the cutoff. Its age
+  // proves nothing: it resumes after the scan, turns renewal back on, and an
+  // owned checkout that was already open completes into a new subscription.
+  const f=await savedRequest(t,{state:'active'});
+  f.db.exec("UPDATE account_operation_claims SET created_at=datetime('now','-10 minutes')");
+  f.fixture.checkouts=[{id:'cs_test_open',customer:'cus_owner',status:'open',mode:'subscription',payment_status:'unpaid',metadata:{firebaseUid:'owner',environment:'qa'}}];
+  assert.equal(await stop(f),'stopped_checkout_open','an open checkout is reported, not hidden');
+  f.fixture.sub.cancel_at_period_end=false;
+  f.fixture.lateSubs=[{id:'sub_late',customer:'cus_owner',status:'active',metadata:{firebaseUid:'owner',environment:'qa'}}];
+  f.fixture.checkouts[0].status='complete';f.fixture.checkouts[0].payment_status='paid';
+  // The fenced webhook for the late subscription is what makes the stop last.
+  assert.deepEqual(await reassertRenewalStopForWebhook(f.env,'owner'),{retry:false,renewals:'stopped'});
+  assert.equal(f.fixture.sub.cancel_at_period_end,true);assert.equal(f.fixture.lateSubs[0].cancel_at_period_end,true,'the late subscription cannot keep renewing');
+  assert.equal(f.fixture.lateSubs[0].status,'active','it is not cancelled, only set not to renew');
+  assert.equal(await f.db.prepare("SELECT COUNT(*) AS n FROM account_operation_claims WHERE state='active'").first('n'),1,'the held operation is not released');
+  assert.equal(await f.count('users'),1);assert.equal(await f.count('account_deletion_jobs'),0);assert.equal(f.fixture.exists,true);
+  // A reassertion that cannot be confirmed asks Stripe to deliver again.
+  f.fixture.lateSubs.push({id:'sub_later',customer:'cus_owner',status:'active',metadata:{firebaseUid:'owner',environment:'qa'}});
+  f.fixture.renewalFails=true;
+  assert.deepEqual(await reassertRenewalStopForWebhook(f.env,'owner'),{retry:true,renewals:'unconfirmed'});
+  f.fixture.renewalFails=false;
+  assert.deepEqual(await reassertRenewalStopForWebhook(f.env,'owner'),{retry:false,renewals:'stopped'});
+  assert.equal(f.fixture.lateSubs[1].cancel_at_period_end,true);
+  // An account with no held request stays an ordinary no-op.
+  const g=setup(t);g.fixture.renewalStop=true;
+  assert.deepEqual(await reassertRenewalStopForWebhook(g.env,'owner'),{retry:false,renewals:'not_applicable'});assert.equal(g.stub.calls.length,0);
+  const source=readFileSync(new URL('../../api/stripe-webhook.js',import.meta.url),'utf8');
+  assert.equal(source.split("return noop('account_deletion_pending_or_deleted')").length-1,0,'every fenced webhook path reasserts the stop');
+  assert.equal(source.split('return fencedByDeletion(env, uid)').length-1,5);
+});
+
+test('a billing event during a deletion run is never acknowledged before that run settles or is seen to have died',async t=>{
+  const running="INSERT INTO account_deletion_jobs(id,auth_id,email,phase,kv_keys_json,execution_token,execution_started_at) VALUES('job-run','owner','owner@example.test','prepared','[]','run',datetime('now'))";
+  // The run is killed before it settles billing. While its token is fresh the
+  // event is refused, so Stripe delivers it again; nothing is written yet.
+  const d=await savedRequest(t);d.db.exec(running);
+  assert.deepEqual(await reassertRenewalStopForWebhook(d.env,'owner',{settleMs:40,pauseMs:10}),{retry:true,renewals:'deleting'});
+  assert.equal(d.stub.calls.length,0,'no billing call while the run may be at work');
+  // The redelivery arrives after the dead run stopped counting as running.
+  d.db.exec("UPDATE account_deletion_jobs SET execution_started_at=datetime('now','-10 minutes')");
+  assert.deepEqual(await reassertRenewalStopForWebhook(d.env,'owner',{settleMs:40,pauseMs:10}),{retry:false,renewals:'stopped'});
+  assert.equal(d.fixture.sub.cancel_at_period_end,true);assert.deepEqual(stripeWrites(d),['stripe:POST:/v1/subscriptions/sub_owner']);
+  assert.equal(await d.db.prepare("SELECT execution_token FROM account_deletion_jobs").first('execution_token'),'run','the dead run is not taken over or cleared');
+  assert.equal(await d.db.prepare("SELECT COUNT(*) AS n FROM account_operation_claims WHERE state='uncertain'").first('n'),1,'no claim is released');
+  assert.equal(await d.count('users'),1);assert.equal(d.fixture.exists,true);
+  // An ordinary deletion that finishes billing during the wait: the event is
+  // acknowledged with no billing call from here and no redelivery.
+  const n=await savedRequest(t);n.db.exec(running);
+  setTimeout(()=>n.db.exec("UPDATE account_deletion_jobs SET phase='billing_verified'"),15);
+  assert.deepEqual(await reassertRenewalStopForWebhook(n.env,'owner',{settleMs:2000,pauseMs:10}),{retry:false,renewals:'not_applicable'});
+  assert.equal(n.stub.calls.length,0);
+  await assert.rejects(reassertRenewalStopForWebhook(n.env,'owner',{settleMs:60000}),/deletion_wait_invalid/);
+});
+
+test('only a cancellation at or before the next billing boundary counts as renewal already stopped',async t=>{
+  const day=86400,now=Math.floor(Date.now()/1000);
+  const cases=[
+    ['a cancellation dated two periods out still renews',{current_period_end:now+30*day,cancel_at:now+90*day},'written'],
+    ['the same with the period on the item',{items:{data:[{current_period_end:now+30*day}]},cancel_at:now+90*day},'written'],
+    ['a cancellation exactly at the boundary',{current_period_end:now+30*day,cancel_at:now+30*day},'kept'],
+    ['an earlier cancellation is preserved',{items:{data:[{current_period_end:now+30*day}]},cancel_at:now+10*day},'kept'],
+    ['several items: the earliest boundary decides',{items:{data:[{current_period_end:now+30*day},{current_period_end:now+365*day}]},cancel_at:now+60*day},'written'],
+    ['no period data: a cancellation date proves nothing and is not overwritten',{cancel_at:now+10*day},'unverifiable'],
+    ['an item without a period is incomplete data',{items:{data:[{current_period_end:now+30*day},{}]},cancel_at:now+10*day},'unverifiable'],
+    ['a truncated item list is incomplete data',{items:{data:[{current_period_end:now+30*day}],has_more:true},cancel_at:now+10*day},'unverifiable'],
+    ['a malformed cancellation date',{current_period_end:now+30*day,cancel_at:'soon'},'unverifiable'],
+    ['no period data and no cancellation',{},'written'],
+  ];
+  for(const [name,fields,expect] of cases) {
+    const f=await savedRequest(t);Object.assign(f.fixture.sub,{cancel_at_period_end:false},fields);
+    const result=await stop(f),writes=stripeWrites(f);
+    if(expect==='written'){assert.equal(result,'stopped',name);assert.deepEqual(writes,['stripe:POST:/v1/subscriptions/sub_owner'],name);assert.equal(f.fixture.sub.cancel_at_period_end,true,name);}
+    else {assert.equal(result,expect==='kept'?'stopped':'unverifiable',name);assert.equal(writes.length,0,name);assert.equal(f.fixture.sub.cancel_at_period_end,false,name);}
+  }
+  // A write that Stripe answers with only a later cancellation date is not a stop.
+  const late=await savedRequest(t);Object.assign(late.fixture.sub,{current_period_end:now+30*day});
+  late.fixture.writeLeaves={cancel_at_period_end:false,cancel_at:now+90*day};
+  assert.equal(await stop(late),'unconfirmed');
+});
+
+test('what cannot be proven or is merely open is reported exactly, never as a stop',async t=>{
+  const live={id:'sub_legacy',customer:'cus_legacy',status:'active',metadata:{}};
+  // A customer sharing the email with no owner stamp and a live subscription:
+  // never written, but the owner is not told that renewal is off.
+  const a=await savedRequest(t);a.fixture.extraCustomers=[{id:'cus_legacy',metadata:{}}];a.fixture.otherSubs={cus_legacy:[live]};
+  assert.equal(await stop(a),'unverifiable');assert.deepEqual(stripeWrites(a),['stripe:POST:/v1/subscriptions/sub_owner'],'only the owned subscription is written');
+  assert.deepEqual(await reassertRenewalStopForWebhook(a.env,'owner'),{retry:false,renewals:'unverifiable'},'no endless redelivery for what a retry cannot settle');
+  // The same customer with nothing renewing, or stamped with another account, changes nothing.
+  const b=await savedRequest(t);b.fixture.extraCustomers=[{id:'cus_legacy',metadata:{}},{id:'cus_other',metadata:{firebaseUid:'someone-else'}}];
+  b.fixture.otherSubs={cus_legacy:[{...live,status:'canceled'}],cus_other:[{...live,id:'sub_other',customer:'cus_other'}]};
+  assert.equal(await stop(b),'stopped');
+  // An open checkout with nothing to stop is not called a stop; one of another
+  // account or environment is not this account's to report.
+  const c=await savedRequest(t);c.fixture.sub.status='canceled';
+  c.fixture.checkouts=[{id:'cs_test_open',customer:'cus_owner',status:'open',mode:'subscription',payment_status:'unpaid',metadata:{firebaseUid:'owner',environment:'qa'}}];
+  assert.equal(await stop(c),'checkout_open');assert.equal(stripeWrites(c).length,0);
+  c.fixture.checkouts[0].metadata={firebaseUid:'owner',environment:'dev'};assert.equal(await stop(c),'none');
+  c.fixture.checkouts[0].metadata={firebaseUid:'someone-else',environment:'qa'};assert.equal(await stop(c),'none');
+  // An outage is not a schedule refusal: the scheduled change is kept.
+  const d=await savedRequest(t);d.fixture.sub.schedule='sub_sched_owner';d.fixture.writeFails=true;
+  assert.equal(await stop(d),'unconfirmed');assert.equal(d.fixture.sub.schedule,'sub_sched_owner');
+  assert.ok(!d.events.some(e=>e.includes('/release')),'no release without a refusal');
+});
+
+test('stopping renewals releases a scheduled plan change first and reports what it cannot confirm',async t=>{
+  const f=await savedRequest(t);f.fixture.sub.schedule='sub_sched_owner';
+  assert.equal(await stop(f),'stopped');
+  assert.deepEqual(stripeWrites(f),['stripe:POST:/v1/subscriptions/sub_owner','stripe:POST:/v1/subscription_schedules/sub_sched_owner/release','stripe:POST:/v1/subscriptions/sub_owner']);
+  const g=await savedRequest(t);g.fixture.renewalFails=true;
+  assert.equal(await stop(g),'unconfirmed');assert.equal(g.fixture.sub.cancel_at_period_end,undefined);
+  const h=await savedRequest(t);h.fixture.sub.status='canceled';
+  assert.equal(await stop(h),'none');assert.equal(stripeWrites(h).length,0);
+});
+
+test('renewals are never touched for another owner, an automatic cleanup, an unsaved request or verified billing',async t=>{
+  const a=await savedRequest(t);a.fixture.customerOwner='someone-else';
+  assert.equal(await stop(a),'unverifiable');assert.equal(stripeWrites(a).length,0,'a customer owned by another account is never written');
+  const b=await savedRequest(t);b.fixture.sub.metadata.firebaseUid='someone-else';
+  assert.equal(await stop(b),'unverifiable');assert.equal(stripeWrites(b).length,0);
+  const c=await savedRequest(t);c.db.exec("INSERT INTO users(id,auth_id,email,stripe_subscription_id) VALUES(2,'other','other@example.test','sub_owner')");
+  assert.equal(await stop(c),'unverifiable');assert.equal(stripeWrites(c).length,0,'a subscription recorded on another account is never written');
+  const d=setup(t);d.fixture.renewalStop=true;
+  assert.equal(await stop(d),'not_applicable');assert.equal(d.stub.calls.length,0,'no saved request, no billing call');
+  const e=setup(t);await seedInactive(e);e.fixture.sub.status='active';e.fixture.renewalStop=true;
+  assert.equal(await stop(e),'not_applicable');assert.equal(e.stub.calls.length,0,'automatic cleanup never changes billing');
+  const g=await savedRequest(t);
+  g.db.exec("INSERT INTO account_deletion_jobs(id,auth_id,email,phase,kv_keys_json) VALUES('job-fixture','owner','owner@example.test','billing_verified','[]')");
+  assert.equal(await stop(g),'not_applicable');assert.equal(g.stub.calls.length,0,'billing already verified');
+  await assert.rejects(stopRenewalsForPendingDeletion(g.env,{uid:''}),/deletion_identity_invalid/);
+});
+
+test('actual request handler stops renewals for a held request and says so, for the verified caller only',async t=>{
+  const f=setup(t),claim=await admitAccountOperation(f.env,'owner','billing');await settleAccountOperation(f.env,claim,'uncertain');
+  f.fixture.renewalStop=true;
+  const source=readFileSync(new URL('../../api/user/delete.js',import.meta.url),'utf8');
+  const sandbox={Response,Promise,processAccountDeletion,stopRenewalsForPendingDeletion,getBearer:request=>request.headers.get('authorization'),
+    verifyFirebaseIdToken:async()=>({uid:'owner',payload:{email:'owner@example.test'}})};
+  vm.createContext(sandbox);vm.runInContext(source.replace(/^import .*;\n/gm,'').replace('export async function','async function')+'\nglobalThis.handler=onRequest;',sandbox);
+  const run=()=>sandbox.handler({env:f.env,request:new Request('https://qa.jobhackai.io/api/user/delete',{
+    method:'POST',headers:{authorization:'valid'},body:JSON.stringify({uid:'other',customer:'cus_other'})})});
+  const first=await run();assert.equal(first.status,202);const body=await first.json();
+  assert.equal(body.code,'operations_need_review');assert.equal(body.renewals,'stopped');assert.match(body.message,/renewal has been turned off/i);
+  assert.match(body.message,/privacy@jobhackai\.io/);
+  assert.equal((await (await run()).json()).renewals,'stopped');assert.equal(stripeWrites(f).length,1);
+  f.fixture.renewalFails=true;f.fixture.sub.cancel_at_period_end=false;
+  const failed=await (await run()).json();assert.equal(failed.renewals,'unconfirmed');assert.match(failed.message,/could not confirm/i);assert.ok(!/has been turned off/i.test(failed.message));
+  assert.ok(!JSON.stringify(failed).includes('private'));
+});
+
 test('actual request handler waits for an earlier operation, holds the invocation and answers complete',async t=>{
   const f=setup(t),claim=await admitAccountOperation(f.env,'owner','billing');
   const source=readFileSync(new URL('../../api/user/delete.js',import.meta.url),'utf8');
-  const sandbox={Response,Promise,processAccountDeletion,getBearer:request=>request.headers.get('authorization'),
+  const sandbox={Response,Promise,processAccountDeletion,stopRenewalsForPendingDeletion,getBearer:request=>request.headers.get('authorization'),
     verifyFirebaseIdToken:async()=>({uid:'owner',payload:{email:'owner@example.test'}})};
   vm.createContext(sandbox);vm.runInContext(source.replace(/^import .*;\n/gm,'').replace('export async function','async function')+'\nglobalThis.handler=onRequest;',sandbox);
   const holds=[];let held=0;
