@@ -200,6 +200,25 @@ test('earlier account operation saves only intent and prevents every billing/ide
   const done=await f.run();assert.equal(done.status,'complete');assert.equal(done.reference,result.reference);
 });
 
+test('a bounded wait finishes the deletion in the same call once the earlier operation ends',async t=>{
+  const f=setup(t),claim=await admitAccountOperation(f.env,'owner','billing');
+  const timer=setTimeout(()=>{void settleAccountOperation(f.env,claim,'finished');},100);t.after(()=>clearTimeout(timer));
+  const result=await processAccountDeletion(f.env,{uid:'owner',email:'owner@example.test',requestedByUser:true,waitForOperationsMs:5000});
+  assert.equal(result.status,'complete');assert.equal(f.fixture.exists,false);assert.equal(await f.count('users'),0);
+});
+
+test('a bounded wait gives up without any billing or identity call when the earlier operation never ends',async t=>{
+  const f=setup(t);await admitAccountOperation(f.env,'owner','billing');
+  const started=Date.now();
+  const result=await processAccountDeletion(f.env,{uid:'owner',email:'owner@example.test',requestedByUser:true,waitForOperationsMs:600});
+  assert.ok(Date.now()-started>=500,'the wait was used');assert.ok(Date.now()-started<3000,'the wait is bounded');
+  assert.equal(result.status,'pending');assert.equal(result.code,'waiting_for_operations');assert.equal(result.identityRemoved,false);
+  assert.match(result.message,/subscription/i);
+  assert.equal(f.stub.calls.length,0);assert.equal(await f.count('account_deletion_jobs'),0);assert.equal(await f.count('users'),1);
+  for(const bad of [-1,NaN,'5',60001]) await assert.rejects(
+    processAccountDeletion(f.env,{uid:'owner',requestedByUser:true,waitForOperationsMs:bad}),/deletion_request_invalid/);
+});
+
 test('simultaneous retry cannot execute providers while the first runner holds its token',async t=>{
   const f=setup(t),entered=deferred(),release=deferred();
   f.fixture.billingWait=async()=>{entered.resolve();await release.promise;};
@@ -356,6 +375,57 @@ test('actual request handler uses only verified UID, returns 202 for pending and
   assert.equal(await f.db.prepare('SELECT auth_id FROM account_deletion_admissions').first('auth_id'),'owner');
   f.env.FIREBASE_SERVICE_ACCOUNT_JSON='private invalid credentials';
   const error=await run('valid');assert.equal(error.status,503);assert.ok(!(await error.text()).includes('private invalid'));
+});
+
+test('actual request handler waits for an earlier operation, holds the invocation and answers complete',async t=>{
+  const f=setup(t),claim=await admitAccountOperation(f.env,'owner','billing');
+  const source=readFileSync(new URL('../../api/user/delete.js',import.meta.url),'utf8');
+  const sandbox={Response,Promise,processAccountDeletion,getBearer:request=>request.headers.get('authorization'),
+    verifyFirebaseIdToken:async()=>({uid:'owner',payload:{email:'owner@example.test'}})};
+  vm.createContext(sandbox);vm.runInContext(source.replace(/^import .*;\n/gm,'').replace('export async function','async function')+'\nglobalThis.handler=onRequest;',sandbox);
+  const holds=[];let held=0;
+  const context={env:f.env,waitUntil(p){held++;holds.push(Promise.resolve(p).then(()=>{held--;}));},
+    request:new Request('https://qa.jobhackai.io/api/user/delete',{method:'POST',headers:{authorization:'valid'}})};
+  const timer=setTimeout(()=>{assert.equal(held,1,'the invocation is held while waiting');void settleAccountOperation(f.env,claim,'finished');},100);
+  t.after(()=>clearTimeout(timer));
+  const response=await sandbox.handler(context);
+  assert.equal(response.status,200);assert.equal((await response.json()).status,'complete');
+  await Promise.all(holds);assert.equal(holds.length,1);assert.equal(held,0,'the hold is released with the answer');
+  assert.equal(await f.count('users'),0);
+});
+
+test('actual account UI keeps trying by itself while earlier activity finishes, then completes',async()=>{
+  const html=readFileSync(new URL('../../../../account-setting.html',import.meta.url),'utf8');
+  const marker="document.getElementById('delete-modal-confirm').addEventListener('click', async function() {";
+  const body=html.slice(html.indexOf(marker)+marker.length).split('\n      });\n    }\n  </script>')[0];
+  const make=replies=>{
+    const alerts=[],calls=[],texts=[],state={now:0,text:''};
+    const button={get textContent(){return state.text;},set textContent(v){state.text=v;texts.push(v);}};
+    const sandbox={alert:text=>alerts.push(text),console:{error(){}},Date:{now:()=>state.now},
+      setTimeout:(fn,ms)=>{state.now+=ms;fn();},
+      localStorage:{clear:()=>calls.push('clear')},window:{location:{href:'unchanged'},FirebaseAuthManager:{
+        getCurrentUser:()=>({getIdToken:async()=>'fixture'}),signOut:async()=>calls.push('signout')}},
+      fetch:async()=>{calls.push('fetch');state.now+=1000;const r=replies.length>1?replies.shift():replies[0];
+        return Response.json(r,{status:r.status==='pending'?202:200});}};
+    vm.createContext(sandbox);vm.runInContext('globalThis.click=async function(){'+body+'};',sandbox);
+    return {alerts,calls,texts,button,sandbox,state};
+  };
+  const waiting={status:'pending',code:'waiting_for_operations',identityRemoved:false,message:'Saved and waiting',reference:'fixture-reference'};
+  const a=make([waiting,waiting,{status:'complete',identityRemoved:true}]);
+  await a.sandbox.click.call(a.button);
+  assert.equal(a.calls.filter(x=>x==='fetch').length,3);assert.equal(a.alerts.length,0,'no dead end dialog while it keeps trying');
+  assert.equal(a.calls.filter(x=>x==='signout').length,1);assert.equal(a.sandbox.window.location.href,'index.html');
+  assert.ok(a.texts.some(x=>/finishing/i.test(x)),'progress is visible');
+  const b=make([waiting]);
+  await b.sandbox.click.call(b.button);
+  const tries=b.calls.filter(x=>x==='fetch').length;
+  assert.ok(tries>=2 && tries<=40,'retries are bounded: '+tries);assert.ok(b.state.now<=150000,'gives up within the limit');
+  assert.equal(b.alerts.length,1);assert.match(b.alerts[0],/fixture-reference/);
+  assert.equal(b.button.textContent,'Check Deletion Status');assert.equal(b.calls.filter(x=>x==='signout').length,0);
+  assert.equal(b.sandbox.window.location.href,'unchanged');
+  const c=make([{status:'pending',code:'execution_in_progress',identityRemoved:false,message:'Review',reference:'fixture-reference'}]);
+  await c.sandbox.click.call(c.button);
+  assert.equal(c.calls.filter(x=>x==='fetch').length,1,'other pending reasons are not retried');assert.equal(c.alerts.length,1);
 });
 
 test('actual account UI preserves pending sign-in and never labels unfinished cleanup deleted',async()=>{

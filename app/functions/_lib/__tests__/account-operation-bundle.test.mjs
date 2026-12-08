@@ -86,11 +86,15 @@ test('compiled deletion route verifies JWT and runs durable cleanup without admi
   const env={DB:db,JOBHACKAI_KV:{get:async()=>null,delete:async()=>{}},FIREBASE_PROJECT_ID:'fixture',
     FIREBASE_SERVICE_ACCOUNT_JSON:JSON.stringify({project_id:'fixture',client_email:'fixture@fixture.iam.gserviceaccount.com',private_key:pem}),
     ENVIRONMENT:'qa',STRIPE_SECRET_KEY:'sk_test_fixture',FRONTEND_URL:'https://qa.jobhackai.io',ASSETS:{fetch:async()=>new Response('fixture asset')}};
-  const context={waitUntil(){throw Error('Deletion must persist before answering');},passThroughOnException(){throw Error('fail open forbidden');}};
+  // Deletion work must be finished before the answer: the endpoint may only
+  // register a hold that is already released when the response is returned.
+  const holds=[];let held=0;
+  const context={waitUntil(p){held++;holds.push(Promise.resolve(p).then(()=>{held--;}));},passThroughOnException(){throw Error('fail open forbidden');}};
   const response=await worker.fetch(new Request('https://qa.jobhackai.io/api/user/delete',{
     method:'POST',headers:{Authorization:'Bearer '+token},body:JSON.stringify({uid:'other'})
   }),env,context);
   assert.equal(response.status,200,await response.clone().text());assert.equal((await response.json()).status,'complete');
+  await Promise.resolve();assert.equal(holds.length,1);assert.equal(held,0,'Deletion must persist before answering');
   assert.equal(response.headers.get('x-qa-mw'),'hit');assert.match(response.headers.get('cache-control'),/no-store/);
   assert.equal(await db.prepare('SELECT COUNT(*) AS n FROM users').first('n'),0);
   assert.equal(await db.prepare('SELECT COUNT(*) AS n FROM account_operation_claims').first('n'),0);
