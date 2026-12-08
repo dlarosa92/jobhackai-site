@@ -63,7 +63,7 @@ import {
   buildResetUsageEventsStatement
 } from '../_lib/db.js';
 import { stripe, pickBestSubscription, invalidateBillingCaches } from '../_lib/billing-utils.js';
-import { ENTITLED_SUBSCRIPTION_STATUSES } from '../_lib/billing-ownership.js';
+import { ENTITLED_SUBSCRIPTION_STATUSES, selectSubscriptionsToCancel, pendingUpdateApplied } from '../_lib/billing-ownership.js';
 import { buildPackGrantStatements, PACK_SESSION_COUNT } from '../_lib/voice-entitlements.js';
 import {
   resolveExpectedLivemode, assertStripeKeyMatchesEnvironment, redactId, normalizeEnvironmentName,
@@ -827,6 +827,15 @@ async function handleSubscriptionUpdated(env, event, ctx) {
   }, event.created, existingPlanData);
   console.log(`✅ D1 UPDATE ${planApplied ? 'STAGED' : 'SKIPPED (out-of-order)'}: ${redactId(uid)} → ${effectivePlan}${trialEndsAtISO ? ` (trial ends: ${trialEndsAtISO})` : ''}`);
 
+  if (planApplied && pendingUpdateApplied(event)) {
+    // An upgrade that waited for its payment (upgrade-plan sends it with
+    // payment_behavior=pending_if_incomplete) has just been applied because
+    // the customer paid the invoice on Stripe's page. The upgrade endpoint
+    // is not in this path, so its duplicate consolidation runs here, after
+    // the plan write has committed, as it does after a direct upgrade.
+    ctx.postCommit.push(() => consolidateAfterDeferredUpgrade(env, { uid, customerId, keepSubId: sub.id, priceId: pId }));
+  }
+
   if (planApplied && isTrialConversion) {
     // Usage resets are critical writes: they ride the SAME atomic batch as
     // the plan change and the ledger processed-mark, so a crash can never
@@ -848,6 +857,48 @@ async function handleSubscriptionUpdated(env, event, ctx) {
 
   }
   return ok();
+}
+
+// Cancel every other entitled subscription of a customer whose deferred
+// upgrade has just been applied. It acts only on what Stripe shows now: the
+// upgraded subscription must be active, settled, on the price the event
+// carried, and the customer's best subscription. Best effort, like the same
+// step in upgrade-plan: a failure is logged and never fails the event, and
+// the deletion events it causes keep the user on the remaining subscription.
+async function consolidateAfterDeferredUpgrade(env, { uid, customerId, keepSubId, priceId }) {
+  try {
+    if (!customerId || !keepSubId) return;
+    const res = await stripe(env, `/subscriptions?customer=${customerId}&status=all&limit=25`);
+    if (!res.ok) {
+      console.error(`[WEBHOOK] deferred upgrade: subscription list returned ${res.status}; duplicates not checked for uid=${redactId(uid)}`);
+      return;
+    }
+    const listed = (await res.json())?.data;
+    const entitled = (Array.isArray(listed) ? listed : []).filter((s) =>
+      s && ENTITLED_SUBSCRIPTION_STATUSES.includes(s.status)
+    );
+    const live = entitled.find((s) => s.id === keepSubId);
+    const settled = live && live.status === 'active' && !live.pending_update
+      && live.items?.data?.[0]?.price?.id === priceId;
+    if (!settled || pickBestSubscription(entitled, env).bestSub?.id !== keepSubId) {
+      console.log(`[WEBHOOK] deferred upgrade: live state does not match the event; no subscription cancelled for uid=${redactId(uid)}`);
+      return;
+    }
+    for (const other of selectSubscriptionsToCancel(entitled, keepSubId)) {
+      try {
+        const cancelRes = await stripe(env, `/subscriptions/${other.id}`, { method: 'DELETE' });
+        if (cancelRes.ok) {
+          console.log(`[WEBHOOK] deferred upgrade: cancelled duplicate subscription ${redactId(other.id)} for uid=${redactId(uid)}`);
+        } else {
+          console.error(`[WEBHOOK] deferred upgrade: could not cancel duplicate subscription ${redactId(other.id)} (${cancelRes.status})`);
+        }
+      } catch (e) {
+        console.error(`[WEBHOOK] deferred upgrade: error cancelling duplicate subscription ${redactId(other.id)}:`, e?.message || e);
+      }
+    }
+  } catch (e) {
+    console.error('[WEBHOOK] deferred upgrade: duplicate consolidation failed (non-blocking):', e?.message || e);
+  }
 }
 
 async function handleSubscriptionDeleted(env, event, ctx) {
@@ -1025,6 +1076,29 @@ async function handleInvoicePaymentFailed(env, event, ctx) {
   if (!(await userRowExists(env, uid))) {
     console.log(`⏭️ [WEBHOOK] invoice.payment_failed for uid=${redactId(uid)} with no users row here; nothing to flag`);
     return noop('user_row_missing');
+  }
+
+  // A failed invoice that belongs to a pending update (an upgrade sent with
+  // payment_behavior=pending_if_incomplete) leaves the subscription exactly
+  // as it was: nothing is past due and nothing will be cancelled, so neither
+  // the status write nor the payment failed email applies. The customer was
+  // told on the page. Only the pending update's own invoice (the
+  // subscription's latest) is skipped, and a failed renewal never is.
+  const isRenewalInvoice = invoice.billing_reason === 'subscription_cycle';
+  const subLatestInvoiceId = typeof subData.latest_invoice === 'string'
+    ? subData.latest_invoice
+    : (subData.latest_invoice?.id || null);
+  if (!isRenewalInvoice && subData.pending_update && invoice.id && invoice.id === subLatestInvoiceId) {
+    console.log(`⏭️ [WEBHOOK] invoice.payment_failed: invoice ${redactId(invoice.id)} belongs to a pending update; subscription unchanged`);
+    return noop('pending_update_invoice');
+  }
+  // A subscription still in its trial is not past due whatever this invoice
+  // was: the only charge attempted during a trial is an early upgrade, and
+  // when that fails (even if its pending update has expired since) the trial
+  // simply continues.
+  if (!isRenewalInvoice && subStatus === 'trialing') {
+    console.log(`⏭️ [WEBHOOK] invoice.payment_failed: subscription ${redactId(subscriptionId)} is still trialing; nothing is past due`);
+    return noop('trialing_subscription_unchanged');
   }
 
   // Skip if subscription is still active (retries pending) or in a terminal

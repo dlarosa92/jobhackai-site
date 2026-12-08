@@ -192,10 +192,11 @@ export async function onRequest(context) {
     }
 
     const needsPriceChange = currentPriceId !== targetPriceId;
-    const updateBody = {
+    const metadataBody = {
       'metadata[plan]': targetPlan,
       'metadata[upgrade_source]': source
     };
+    const updateBody = {};
 
     if (needsPriceChange) {
       updateBody['items[0][id]'] = itemId;
@@ -208,7 +209,73 @@ export async function onRequest(context) {
       updateBody.proration_behavior = updateBody.proration_behavior || 'always_invoice';
     }
 
-    const idem = await makeUpgradeIdemKey(uid, `${bestSub.id}:${targetPlan}`);
+    // A change that bills now must only take effect once that charge has
+    // succeeded. With pending_if_incomplete Stripe keeps the subscription as
+    // it is and reports the change under pending_update until the invoice is
+    // paid; an unpaid change expires by itself. The plan metadata is stamped
+    // by a second call after the change has applied, so a pending change can
+    // never relabel the subscription.
+    const chargesNow = !!updateBody.proration_behavior;
+    if (chargesNow) {
+      updateBody.payment_behavior = 'pending_if_incomplete';
+      updateBody['expand[]'] = 'latest_invoice';
+    } else {
+      Object.assign(updateBody, metadataBody);
+    }
+
+    // The page told the customer what this request does to their card. When
+    // it did not announce a charge to the saved payment method (it showed a
+    // downgrade, "already on this plan" or a redirect to checkout, from a
+    // plan it had stored) but Stripe's state means that charge, nothing is
+    // sent: the page's plan is out of date and the customer has not agreed to
+    // it. Pages that send no direction are unaffected.
+    const shownDirection = typeof body?.confirmedDirection === 'string' ? body.confirmedDirection : '';
+    if (chargesNow && ['down', 'same', 'checkout'].includes(shownDirection)) {
+      console.log('[BILLING-UPGRADE] Page plan out of date; no charge sent', {
+        uid: redactId(uid),
+        subId: redactId(bestSub.id),
+        currentPlan,
+        targetPlan,
+        shownDirection
+      });
+      return json({ ok: false, code: 'PLAN_OUT_OF_DATE', plan: currentPlan, targetPlan }, 409, origin, env);
+    }
+
+    const latestInvoiceId = typeof bestSub.latest_invoice === 'string'
+      ? bestSub.latest_invoice
+      : (bestSub.latest_invoice?.id || '');
+
+    // An earlier attempt may have left a pending change whose invoice has been
+    // paid since (a payment that settles later). A new request would ask
+    // Stripe to replace that change, so wait for it instead. When its invoice
+    // cannot be read, nothing is sent either.
+    if (chargesNow && bestSub.pending_update) {
+      const pendingInvoiceStatus = await readInvoiceStatus(env, latestInvoiceId);
+      if (pendingInvoiceStatus === 'paid') {
+        console.log('[BILLING-UPGRADE] Pending change already paid; waiting for Stripe to apply it', {
+          uid: redactId(uid),
+          subId: redactId(bestSub.id),
+          currentPlan,
+          targetPlan
+        });
+        return json({ ok: false, code: 'PAYMENT_PROCESSING', action: 'payment_processing', plan: currentPlan, targetPlan }, 409, origin, env);
+      }
+      if (!pendingInvoiceStatus) {
+        console.error('[BILLING-UPGRADE] Pending change invoice unreadable; nothing sent', {
+          uid: redactId(uid),
+          subId: redactId(bestSub.id)
+        });
+        return json({ ok: false, code: 'BILLING_STATE_UNAVAILABLE', plan: currentPlan }, 503, origin, env);
+      }
+    }
+
+    // The key covers one attempt against one billing state. A failed attempt
+    // leaves a new invoice and a pending change on the subscription, so the
+    // next attempt (for example after the card was replaced) reaches Stripe
+    // again and replaces that pending change. Only requests that start from
+    // the same billing state, such as a double click, share a key.
+    const billingState = `${latestInvoiceId}:${bestSub.pending_update?.expires_at || ''}`;
+    const idem = await makeUpgradeIdemKey(uid, `${bestSub.id}:${targetPlan}:${billingState}`);
 
     const updateRes = await stripe(env, `/subscriptions/${bestSub.id}`, {
       method: 'POST',
@@ -233,6 +300,61 @@ export async function onRequest(context) {
 
     const updatedSub = await updateRes.json();
     await invalidateBillingCaches(env, uid);
+
+    if (chargesNow) {
+      const outcome = upgradeOutcome(updatedSub, { needsPriceChange, targetPriceId, wasTrialing: isTrialing });
+      if (outcome !== 'applied') {
+        // Nothing below may run: no plan write, no duplicate consolidation,
+        // no usage reset. The subscription is still on its previous plan.
+        const invoiceStatus = (updatedSub?.latest_invoice && typeof updatedSub.latest_invoice === 'object')
+          ? (updatedSub.latest_invoice.status || 'none')
+          : 'not_expanded';
+        const notApplied = {
+          uid: redactId(uid),
+          subId: redactId(bestSub.id),
+          currentPlan,
+          targetPlan,
+          outcome,
+          subscriptionStatus: updatedSub?.status || null,
+          invoiceStatus
+        };
+        if (outcome === 'pending') {
+          console.log('[BILLING-UPGRADE] Upgrade not applied', notApplied);
+          return json({
+            ok: false,
+            code: 'PAYMENT_REQUIRED',
+            action: 'payment_required',
+            plan: currentPlan,
+            targetPlan,
+            paymentUrl: openInvoiceUrl(updatedSub?.latest_invoice)
+          }, 402, origin, env);
+        }
+        if (outcome === 'processing') {
+          // The invoice is paid but Stripe has not applied the change yet.
+          // The webhook grants the plan when it does.
+          console.log('[BILLING-UPGRADE] Upgrade not applied', notApplied);
+          return json({ ok: false, code: 'PAYMENT_PROCESSING', action: 'payment_processing', plan: currentPlan, targetPlan }, 409, origin, env);
+        }
+        console.error('[BILLING-UPGRADE] Upgrade outcome unclear; nothing granted by this request', notApplied);
+        return json({ ok: false, code: 'UPDATE_NOT_APPLIED', plan: currentPlan }, 502, origin, env);
+      }
+
+      // Label the subscription now that the change is real. The plan itself
+      // is read from the price, so a failure here changes nothing for the user.
+      try {
+        const metaIdem = await makeUpgradeIdemKey(uid, `${bestSub.id}:${targetPlan}:${billingState}:metadata`);
+        const metaRes = await stripe(env, `/subscriptions/${bestSub.id}`, {
+          method: 'POST',
+          headers: { ...stripeFormHeaders(env), 'Idempotency-Key': metaIdem },
+          body: form(metadataBody)
+        });
+        if (!metaRes.ok) {
+          console.warn('[BILLING-UPGRADE] Metadata stamp failed (non-blocking)', redactId(bestSub.id), metaRes.status);
+        }
+      } catch (e) {
+        console.warn('[BILLING-UPGRADE] Metadata stamp error (non-blocking)', redactId(bestSub.id), e?.message || e);
+      }
+    }
 
     // Update D1 immediately for upgrades (webhook will still confirm later)
     try {
@@ -315,6 +437,50 @@ export async function onRequest(context) {
       stack: error?.stack ? String(error.stack).substring(0, 200) : ''
     });
     return json({ ok: false, code: 'SERVER_ERROR' }, 500, origin, env);
+  }
+}
+
+// Status of one invoice, or null when it cannot be read.
+async function readInvoiceStatus(env, invoiceId) {
+  if (!invoiceId) return null;
+  try {
+    const res = await stripe(env, `/invoices/${encodeURIComponent(invoiceId)}`);
+    if (!res.ok) return null;
+    const invoice = await res.json();
+    return typeof invoice?.status === 'string' ? invoice.status : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+// What Stripe did with a change that bills now. 'applied' needs positive
+// evidence: no pending change, the subscription shows what was asked for,
+// and the invoice the change produced is paid. A pending change whose
+// invoice is already paid is 'processing' (Stripe applies it shortly); any
+// other pending change is waiting for the customer's payment.
+function upgradeOutcome(sub, { needsPriceChange, targetPriceId, wasTrialing }) {
+  if (!sub || typeof sub !== 'object') return 'unknown';
+  const invoice = (sub.latest_invoice && typeof sub.latest_invoice === 'object') ? sub.latest_invoice : null;
+  if (sub.pending_update) return invoice?.status === 'paid' ? 'processing' : 'pending';
+  if (needsPriceChange && sub.items?.data?.[0]?.price?.id !== targetPriceId) return 'unknown';
+  if (wasTrialing && sub.status === 'trialing') return 'unknown';
+  if (invoice?.status !== 'paid') return 'unknown';
+  return 'applied';
+}
+
+// The Stripe hosted page for the invoice an incomplete upgrade created. Only
+// an open invoice on a Stripe address is passed to the browser.
+function openInvoiceUrl(invoice) {
+  if (!invoice || typeof invoice !== 'object' || invoice.status !== 'open') return null;
+  const raw = invoice.hosted_invoice_url;
+  if (typeof raw !== 'string') return null;
+  try {
+    const url = new URL(raw);
+    if (url.protocol !== 'https:') return null;
+    if (url.hostname !== 'stripe.com' && !url.hostname.endsWith('.stripe.com')) return null;
+    return url.toString();
+  } catch (_) {
+    return null;
   }
 }
 
