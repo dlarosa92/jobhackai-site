@@ -41,20 +41,18 @@ export async function onRequest(context) {
   const held=result=>result.status!=='complete' && result.identityRemoved===false;
   const stopRenewals=()=>stopRenewalsForPendingDeletion(env,identity).catch(()=>'unconfirmed');
   try {
-    // First without waiting: a held request gets its renewal stop before
-    // anything else, so neither the wait nor a deletion run that follows it
-    // can end this invocation with renewal still on.
-    let result=await processAccountDeletion(env,{...identity,requestedByUser:true});
+    // The stop runs as soon as the request is saved and before any wait or
+    // deletion work, for every request: whatever then ends this invocation
+    // (a closed page during the wait, a run cut off before it cancels
+    // anything), renewal is already off and nothing later is relied on.
+    let renewals;
+    const result=await processAccountDeletion(env,{...identity,requestedByUser:true,waitForOperationsMs:OPERATIONS_WAIT_MS,
+      afterAdmission:async()=>{renewals=await stopRenewals();}});
     if(held(result)) {
-      const renewals=await stopRenewals();
-      if(result.code==='waiting_for_operations') {
-        result=await processAccountDeletion(env,{...identity,requestedByUser:true,waitForOperationsMs:OPERATIONS_WAIT_MS});
-      }
-      if(held(result)) {
-        result.renewals=renewals;
-        const note=renewalNotes[renewals];
-        if(note) result.message=result.message.replace(' Contact privacy@',' '+note+' Contact privacy@');
-      }
+      if(renewals===undefined) renewals=await stopRenewals();
+      result.renewals=renewals;
+      const note=renewalNotes[renewals];
+      if(note) result.message=result.message.replace(' Contact privacy@',' '+note+' Contact privacy@');
     }
     return Response.json(result,{status:result.status==='complete'?200:202,headers});
   } catch(_) {
