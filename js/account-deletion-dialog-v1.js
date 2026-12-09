@@ -19,6 +19,8 @@
 //               account settings always has. 'login': say on screen that the
 //               account is deleted, then go to the login page.
 //   onComplete  replaces what happens once a deletion is complete
+//   onSignInAgain  replaces what happens when the server asks for a new sign
+//               in (default: say so in the dialog, then go to the login page)
 (function () {
   'use strict';
 
@@ -29,10 +31,27 @@
   var DELETED_TEXT = 'Your account and saved tool content have been deleted. Required billing and security records are retained.';
   var LOGIN_PAGE = '/login.html';
   var LOGIN_REDIRECT_MS = 8000;
+  // The server's answer when a token that says the address is not verified
+  // does not match the live account (api/user/delete.js). Nothing was saved.
+  var SIGN_IN_AGAIN = 'sign_in_again';
+  var SIGN_IN_AGAIN_TEXT = 'Nothing was deleted. Your account has changed since you signed in. Please sign in again, then retry.';
 
   function currentUser(options) {
     if (typeof options.getUser === 'function') return options.getUser();
     return window.FirebaseAuthManager?.getCurrentUser?.();
+  }
+
+  // The first deletion request of each press asks Firebase for a fresh
+  // token, so that the server sees the account as it is now (for example an
+  // address verified on another device a moment ago). Should the refresh
+  // fail, the current token is sent: the server checks a token that says
+  // the address is not verified against the live account in any case.
+  async function freshToken(user) {
+    try {
+      return await user.getIdToken(true);
+    } catch (_) {
+      return user.getIdToken();
+    }
   }
 
   async function endSession(options) {
@@ -122,11 +141,12 @@
       // finish first. The server waits for it; keep asking for a bounded
       // time so the deletion completes without a second press.
       const retryUntil = Date.now() + 120000;
-      let data, saved = null;
+      let data, saved = null, refreshed = false, signInAgain = false;
       for (;;) {
         let res;
         try {
-          const idToken = await user.getIdToken();
+          const idToken = refreshed ? await user.getIdToken() : await freshToken(user);
+          refreshed = true;
           res = await fetch('/api/user/delete', {
             method: 'POST',
             headers: { 'Authorization': `Bearer ${idToken}` }
@@ -138,6 +158,7 @@
         }
         if (!res.ok) {
           if (saved) { data = saved; break; }
+          if (res.status === 401 && data.code === SIGN_IN_AGAIN) { signInAgain = true; break; }
           throw new Error(data.error || 'Deletion failed');
         }
         if (data.status !== 'complete' && data.status !== 'pending') {
@@ -147,6 +168,21 @@
         saved = data;
         btn.textContent = 'Finishing earlier activity...';
         await new Promise(function(resolve) { setTimeout(resolve, 3000); });
+      }
+      if (signInAgain) {
+        // Nothing was saved. The local session ends so that the next sign in
+        // issues a token for the account as it is now.
+        const text = typeof data.error === 'string' && data.error ? data.error : SIGN_IN_AGAIN_TEXT;
+        try {
+          await endSession(opts);
+        } catch (_) {}
+        if (typeof opts.onSignInAgain === 'function') {
+          opts.onSignInAgain(text);
+          return;
+        }
+        alert(text);
+        window.location.href = LOGIN_PAGE;
+        return;
       }
       if (data.status === 'pending') {
         alert((data.message || 'Your deletion request is saved, but cleanup is not yet complete.') +
@@ -230,27 +266,37 @@
       if (!running && !finished) confirm.disabled = false;
     });
 
+    // This page is signed out: say why here, with the server's own words set
+    // as text, then go to the login page.
+    const toLogin = function(title, text) {
+      finished = true;
+      overlay.querySelector('#delete-modal-title').textContent = title;
+      overlay.querySelector('#delete-modal-text').textContent = text;
+      balance.style.display = 'none';
+      const actions = overlay.querySelector('#delete-modal-actions');
+      actions.textContent = '';
+      const next = document.createElement('button');
+      next.id = 'delete-modal-continue';
+      next.type = 'button';
+      next.textContent = 'Continue to log in';
+      next.style.cssText = 'padding:0.5rem 1.25rem;font-size:0.9rem;background:#007A30;color:#fff;border:none;border-radius:6px;cursor:pointer;font-weight:600;';
+      const leave = function() { window.location.href = LOGIN_PAGE; };
+      next.addEventListener('click', leave);
+      actions.appendChild(next);
+      next.focus();
+      setTimeout(leave, LOGIN_REDIRECT_MS);
+    };
     const request = Object.assign({}, opts);
     if (opts.completion === 'login' && typeof opts.onComplete !== 'function') {
-      // The account is gone and this page is signed out: say so here, then go
-      // to the login page.
+      // The account is gone.
       request.onComplete = function(data) {
-        finished = true;
-        overlay.querySelector('#delete-modal-title').textContent = 'Account deleted';
-        overlay.querySelector('#delete-modal-text').textContent = typeof data?.message === 'string' && data.message ? data.message : DELETED_TEXT;
-        balance.style.display = 'none';
-        const actions = overlay.querySelector('#delete-modal-actions');
-        actions.textContent = '';
-        const next = document.createElement('button');
-        next.id = 'delete-modal-continue';
-        next.type = 'button';
-        next.textContent = 'Continue to log in';
-        next.style.cssText = 'padding:0.5rem 1.25rem;font-size:0.9rem;background:#007A30;color:#fff;border:none;border-radius:6px;cursor:pointer;font-weight:600;';
-        const leave = function() { window.location.href = LOGIN_PAGE; };
-        next.addEventListener('click', leave);
-        actions.appendChild(next);
-        next.focus();
-        setTimeout(leave, LOGIN_REDIRECT_MS);
+        toLogin('Account deleted', typeof data?.message === 'string' && data.message ? data.message : DELETED_TEXT);
+      };
+    }
+    if (typeof opts.onSignInAgain !== 'function') {
+      // Nothing was deleted; a new sign in is needed first.
+      request.onSignInAgain = function(text) {
+        toLogin('Please sign in again', text);
       };
     }
     confirm.addEventListener('click', async function() {

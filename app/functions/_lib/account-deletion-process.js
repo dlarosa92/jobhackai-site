@@ -6,6 +6,7 @@ import { inactiveAccountEligibility } from './account-inactivity-policy.js';
 import { assertStripeKeyMatchesEnvironment } from './stripe-environment.js';
 import { createFirebaseDeletionClient } from '../../../shared/firebase-deletion-client.js';
 import { closeOneVoiceCallForDeletion } from './voice-provider-calls.js';
+import { isLiveAccountStillUnverified } from './token-address.js';
 
 const messages = {
   waiting_for_operations: 'Your deletion request is saved and is waiting for earlier account activity to finish. Sign-in has not been removed and no subscription has been canceled yet.',
@@ -131,15 +132,35 @@ export async function reassertRenewalStopForWebhook(env, uid) {
   return {retry,renewals};
 }
 
+// For an owner's request whose verified token says the address is not
+// verified (token-address.js), before anything is saved. The token's claims
+// can be up to an hour old, so the live Firebase account decides, read with
+// the same Admin client and credentials as identity removal: 'unverified'
+// when it still is the unverified account the token was issued for (see
+// isLiveAccountStillUnverified), 'sign_in_again' when it is not (verified
+// now, another address, the token's sign in method removed, tokens revoked
+// since sign in, or no account). A lookup that fails or times out throws,
+// so the caller answers 503 and saves nothing. A verified token never comes
+// here: that path is unchanged and makes no lookup.
+const ADDRESS_LOOKUP_TIMEOUT_MS=5000;
+export async function checkUnverifiedRequester(env, {uid,payload}) {
+  if (typeof uid!=='string' || !uid || uid.length>128) throw new Error('deletion_identity_invalid');
+  const identity=await createFirebaseDeletionClient(env.FIREBASE_SERVICE_ACCOUNT_JSON,env.FIREBASE_PROJECT_ID,{timeoutMs:ADDRESS_LOOKUP_TIMEOUT_MS});
+  const account=await identity.addressState(uid);
+  return isLiveAccountStillUnverified(payload,account)?'unverified':'sign_in_again';
+}
+
 // Invoked only with a verified request UID, or by a future authenticated runner
 // using a stored intent. Never accept an arbitrary UID from an HTTP request body.
 // `afterAdmission` (owner requests only) runs once the request is saved and
 // before any wait or deletion work, so that what must not depend on this
 // invocation surviving (the renewal stop) is done first.
-// `emailVerified` (owner requests only) says whether the caller's verified
-// token shows a verified address. An unverified request marks its saved
-// request (migration 039) before anything else runs, and completion then
-// queues no deletion email (owner decision O11). The mark is never cleared.
+// `emailVerified` (owner requests only) is false only for a request whose
+// token says the address is not verified and whose live account
+// checkUnverifiedRequester confirmed still unverified. Such a request marks
+// its saved request (migration 039) before anything else runs, and
+// completion then queues no deletion email (owner decision O11). The mark is
+// never cleared.
 export async function processAccountDeletion(env, {uid,email=null,requestedByUser=false,waitForOperationsMs=0,afterAdmission=null,emailVerified=true}) {
   if (typeof uid!=='string' || !uid || uid.length>128) throw new Error('deletion_identity_invalid');
   if (typeof requestedByUser!=='boolean') throw new Error('deletion_request_invalid');

@@ -3,11 +3,11 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { readFileSync } from 'node:fs';
 import { generateKeyPairSync, webcrypto } from 'node:crypto';
-import { processAccountDeletion, stopRenewalsForPendingDeletion, reassertRenewalStopForWebhook } from '../account-deletion-process.js';
+import { processAccountDeletion, stopRenewalsForPendingDeletion, reassertRenewalStopForWebhook, checkUnverifiedRequester } from '../account-deletion-process.js';
 import { beginDeletionAdmission, admitAccountOperation, settleAccountOperation } from '../account-deletion-admission.js';
 import { prepareDeletionRecovery, advanceDeletionRecovery, withdrawInactiveDeletion } from '../account-deletion-recovery.js';
 import { createFirebaseDeletionClient } from '../../../../shared/firebase-deletion-client.js';
-import { isTokenAddressVerified } from '../token-address.js';
+import { isTokenAddressVerified, isLiveAccountStillUnverified } from '../token-address.js';
 import { isTrialEligible } from '../db.js';
 import { tombstoneEmailHash } from '../tombstone-email.js';
 import { sqliteD1 } from './sqlite-d1-helper.mjs';
@@ -527,10 +527,16 @@ test('actual request handler uses only verified UID, returns 202 for pending and
 });
 
 // The actual handler with a token whose claims the fixture sets; the token is
-// verified as before, and its address state comes only from those claims.
-function deleteHandler(f,payload) {
+// verified as before. A token that says the address is not verified is
+// checked against the live account (the fixture's Firebase lookup).
+const SIGNED_IN_AT=1800000000;
+const unverifiedClaims=(provider='password',more={})=>({email:'owner@example.test',email_verified:false,
+  auth_time:SIGNED_IN_AT,firebase:{sign_in_provider:provider},...more});
+// The live account as Firebase's accounts:lookup describes it.
+const liveAccount=(more={})=>({email:'owner@example.test',providerUserInfo:[{providerId:'password'}],validSince:String(SIGNED_IN_AT-60),...more});
+function deleteHandler(f,payload,{process=processAccountDeletion}={}) {
   const source=readFileSync(new URL('../../api/user/delete.js',import.meta.url),'utf8');
-  const sandbox={Response,Promise,processAccountDeletion,stopRenewalsForPendingDeletion,isTokenAddressVerified,
+  const sandbox={Response,Promise,processAccountDeletion:process,stopRenewalsForPendingDeletion,isTokenAddressVerified,checkUnverifiedRequester,
     getBearer:request=>request.headers.get('authorization'),
     verifyFirebaseIdToken:async token=>{if(token!=='valid')throw Error('private auth');return {uid:'owner',payload};}};
   vm.createContext(sandbox);vm.runInContext(source.replace(/^import .*;\n/gm,'').replace('export async function','async function')+'\nglobalThis.handler=onRequest;',sandbox);
@@ -540,13 +546,13 @@ function deleteHandler(f,payload) {
 
 test('actual request handler deletes for a signed in owner whose address is not verified, and sends no notice',async t=>{
   const password={sign_in_provider:'password'},linkedin={sign_in_provider:'oidc.linkedin.com'};
-  for(const [payload,verified] of [
-    [{email:'owner@example.test',email_verified:false,firebase:password},false],
-    [{email:'owner@example.test',email_verified:false,firebase:linkedin},false],
-    [{email:'owner@example.test',email_verified:true,firebase:password},true],
-    [{email:'owner@example.test',firebase:linkedin},true]
+  for(const [payload,verified,live] of [
+    [unverifiedClaims('password'),false,liveAccount()],
+    [unverifiedClaims('oidc.linkedin.com'),false,liveAccount({providerUserInfo:[{providerId:'oidc.linkedin.com'}]})],
+    [{email:'owner@example.test',email_verified:true,firebase:password},true,{}],
+    [{email:'owner@example.test',firebase:linkedin},true,{}]
   ]) {
-    const f=setup(t);f.db.exec(MIGRATION_039);
+    const f=setup(t);f.db.exec(MIGRATION_039);f.fixture.activity=live;
     const run=deleteHandler(f,payload);
     assert.equal((await run(null)).status,401);assert.equal((await run('bad')).status,401);
     assert.equal(await f.count('account_deletion_admissions'),0);
@@ -559,8 +565,8 @@ test('actual request handler deletes for a signed in owner whose address is not 
 });
 
 test('actual request handler deletes an unverified account that has no database record yet',async t=>{
-  const f=setup(t);f.db.exec(MIGRATION_039);f.db.exec("DELETE FROM users WHERE auth_id='owner'");
-  const response=await deleteHandler(f,{email:'owner@example.test',email_verified:false,firebase:{sign_in_provider:'password'}})();
+  const f=setup(t);f.db.exec(MIGRATION_039);f.db.exec("DELETE FROM users WHERE auth_id='owner'");f.fixture.activity=liveAccount();
+  const response=await deleteHandler(f,unverifiedClaims())();
   assert.equal(response.status,200);assert.equal((await response.json()).status,'complete');
   assert.equal(f.fixture.exists,false);assert.equal((await f.row()).phase,'complete');assert.equal((await f.row()).user_id,null);
   assert.equal(await unverifiedMark(f),1);assert.deepEqual(await noticeRows(f),[]);
@@ -568,12 +574,140 @@ test('actual request handler deletes an unverified account that has no database 
 
 test('actual request handler answers 503 when an unverified request cannot be marked, after the renewal stop',async t=>{
   // Migration 039 is missing: nothing is saved, so the stop finds no request.
-  const f=setup(t);f.fixture.renewalStop=true;
-  const response=await deleteHandler(f,{email:'owner@example.test',email_verified:false})();
+  const f=setup(t);f.fixture.renewalStop=true;f.fixture.activity=liveAccount();
+  const response=await deleteHandler(f,unverifiedClaims())();
   assert.equal(response.status,503);const body=await response.text();
   assert.ok(!/column|private|sql/i.test(body),'no database detail escapes');
+  assert.ok(f.events.includes('lookup'),'the live account was confirmed first');
   assert.equal(await f.count('account_deletion_admissions'),0);assert.equal(f.fixture.exists,true);
   assert.deepEqual(f.events.filter(e=>/^stripe:(POST|DELETE)/.test(e)),[]);assert.deepEqual(await noticeRows(f),[]);
+});
+
+// Review finding: the claim alone can be stale (up to an hour) and Firebase
+// lets a Google sign in take over an unverified password account (same uid,
+// password unlinked). A token that says unverified is therefore checked
+// against the live account, and the mark comes from that check.
+test('the live account check: only the same unverified account with the token sign in method and no later revocation passes',()=>{
+  const claims=unverifiedClaims();
+  const account={email:'owner@example.test',emailVerified:false,providers:['password'],validSince:SIGNED_IN_AT-60};
+  assert.equal(isLiveAccountStillUnverified(claims,account),true);
+  assert.equal(isLiveAccountStillUnverified(claims,{...account,validSince:null}),true,'no revocation on record');
+  assert.equal(isLiveAccountStillUnverified(claims,{...account,validSince:SIGNED_IN_AT}),true,'signed in at the revocation time');
+  assert.equal(isLiveAccountStillUnverified({...claims,email:' Owner@Example.test '},account),true,'addresses compare trimmed and lowercased');
+  assert.equal(isLiveAccountStillUnverified(unverifiedClaims('oidc.linkedin.com'),{...account,providers:['oidc.linkedin.com']}),true);
+  for(const [name,payload,live] of [
+    ['no account',claims,null],
+    ['verified now',claims,{...account,emailVerified:true}],
+    ['verified state unknown',claims,{...account,emailVerified:undefined}],
+    ['another address',claims,{...account,email:'someone@example.test'}],
+    ['no address on the account',claims,{...account,email:null}],
+    ['password unlinked by a Google sign in',claims,{...account,providers:['google.com']}],
+    ['token issued for another sign in method',unverifiedClaims('google.com'),account],
+    ['no sign in method in the token',{...claims,firebase:{}},account],
+    ['token predates a revocation',claims,{...account,validSince:SIGNED_IN_AT+1}],
+    ['malformed revocation time',claims,{...account,validSince:'later'}],
+    ['no sign in time in the token',{...claims,auth_time:undefined},account],
+    ['malformed sign in time',{...claims,auth_time:String(SIGNED_IN_AT)},account],
+    ['no claims',null,account]
+  ]) assert.equal(isLiveAccountStillUnverified(payload,live),false,name);
+});
+
+test('Firebase addressState returns only the address, its state, sign in methods and revocation time',async t=>{
+  const f=setup(t),client=await createFirebaseDeletionClient(credentials,'fixture-project');
+  f.fixture.lookupReply={users:[{localId:'owner',email:'owner@example.test',emailVerified:true,passwordHash:'private-hash',
+    providerUserInfo:[{providerId:'password',rawId:'private'},{providerId:'google.com'},{providerId:'password'}],validSince:'1700000000',disabled:false}]};
+  assert.deepEqual(await client.addressState('owner'),{email:'owner@example.test',emailVerified:true,providers:['password','google.com'],validSince:1700000000});
+  // Firebase leaves out a false or empty field.
+  f.fixture.lookupReply={users:[{localId:'owner'}]};
+  assert.deepEqual(await client.addressState('owner'),{email:null,emailVerified:false,providers:[],validSince:null});
+  f.fixture.lookupReply={};assert.equal(await client.addressState('owner'),null);
+  for(const user of [{emailVerified:'false'},{email:7},{providerUserInfo:'password'},{providerUserInfo:[{}]},{providerUserInfo:[{providerId:''}]},
+    {validSince:1700000000},{validSince:'soon'},{validSince:'-1'},{validSince:'1.5'}]) {
+    f.fixture.lookupReply={users:[{localId:'owner',...user}]};
+    await assert.rejects(client.addressState('owner'),error=>error.message==='identity_response_invalid',JSON.stringify(user));
+  }
+  for(const reply of [{users:[{localId:'other'}]},{users:[{localId:'owner',tenantId:'foreign'}]}]) {
+    f.fixture.lookupReply=reply;await assert.rejects(client.addressState('owner'),/identity_response_invalid/);
+  }
+  f.fixture.lookupReply=null;f.fixture.lookupFails=true;
+  await assert.rejects(client.addressState('owner'),error=>error.message==='identity_request_unconfirmed');
+  assert.equal(f.events.filter(event=>event==='identity-delete'||event.startsWith('stripe:')).length,0);
+});
+
+// What a refused or unconfirmed request leaves behind: nothing.
+async function assertNothingChanged(f,label) {
+  assert.equal(await f.count('account_deletion_admissions'),0,label);assert.equal(await f.count('account_deletion_jobs'),0,label);
+  assert.equal(await f.count('users'),1,label);assert.equal(f.fixture.exists,true,label);
+  assert.ok(!f.events.includes('identity-delete'),label);
+  assert.deepEqual(f.events.filter(e=>e.startsWith('stripe:')),[],label+': no billing call');
+  assert.deepEqual(await noticeRows(f),[],label);
+  assert.equal(await f.count('deleted_auth_ids'),0,label);
+}
+
+test('actual request handler refuses with 401 when the live account is not the unverified account of the token, saving nothing',async t=>{
+  for(const [label,payload,live] of [
+    ['verified on another device since the token was issued',unverifiedClaims(),liveAccount({emailVerified:true})],
+    ['a Google sign in took the account over',unverifiedClaims(),liveAccount({emailVerified:true,providerUserInfo:[{providerId:'google.com'}]})],
+    ['the password was unlinked',unverifiedClaims(),liveAccount({providerUserInfo:[{providerId:'google.com'}]})],
+    ['the address changed',unverifiedClaims(),liveAccount({email:'someone@example.test'})],
+    ['tokens were revoked after this sign in',unverifiedClaims(),liveAccount({validSince:String(SIGNED_IN_AT+1)})],
+    ['the token has no sign in time',unverifiedClaims('password',{auth_time:undefined}),liveAccount()]
+  ]) {
+    const f=setup(t);f.db.exec(MIGRATION_039);f.fixture.renewalStop=true;f.fixture.activity=live;
+    const response=await deleteHandler(f,payload)();
+    assert.equal(response.status,401,label);
+    const body=await response.json();
+    assert.equal(body.code,'sign_in_again',label);assert.equal(body.ok,false);assert.match(body.error,/^Nothing was deleted\..*sign in again/i);
+    assert.ok(!/owner|example\.test|password|google/i.test(JSON.stringify(body)),'no account detail escapes');
+    assert.deepEqual(f.events,['lookup'],label+': one lookup and nothing else');
+    await assertNothingChanged(f,label);
+  }
+  // No account any more.
+  const f=setup(t);f.db.exec(MIGRATION_039);f.fixture.exists=false;
+  const response=await deleteHandler(f,unverifiedClaims())();
+  assert.equal(response.status,401);assert.equal((await response.json()).code,'sign_in_again');
+  assert.equal(await f.count('account_deletion_admissions'),0);assert.deepEqual(f.events,['lookup']);
+});
+
+test('actual request handler answers 503 and saves nothing when the live account cannot be read',async t=>{
+  const cases=[
+    ['the lookup fails',f=>{f.fixture.lookupFails=true;}],
+    ['the lookup times out',f=>{f.stub.restore();const timeout=stubStripeFetch([{match:'oauth2.googleapis.com/token',reply:()=>({json:{access_token:'fixture-token'}})},
+      {match:'accounts:lookup',reply:()=>{f.events.push('lookup');throw new DOMException('The operation timed out.','TimeoutError');}}]);t.after(()=>timeout.restore());}],
+    ['the lookup answer is malformed',f=>{f.fixture.activity=liveAccount({validSince:'soon'});}],
+    ['the lookup names another account',f=>{f.fixture.lookupReply={users:[{localId:'other',email:'owner@example.test'}]};}],
+    ['the Admin credentials are refused',f=>{f.stub.restore();const refused=stubStripeFetch([{match:'oauth2.googleapis.com/token',reply:()=>({status:400,json:{error:'invalid_grant'}})}]);t.after(()=>refused.restore());}],
+    ['the Admin credentials are missing',f=>{delete f.env.FIREBASE_SERVICE_ACCOUNT_JSON;}]
+  ];
+  for(const [label,arrange] of cases) {
+    const f=setup(t);f.db.exec(MIGRATION_039);f.fixture.renewalStop=true;f.fixture.activity=liveAccount();arrange(f);
+    const response=await deleteHandler(f,unverifiedClaims())();
+    assert.equal(response.status,503,label);
+    const body=await response.json();
+    assert.equal(body.code,'sign_in_check_unavailable',label);assert.match(body.error,/^Nothing was deleted\./);
+    assert.ok(!/private|grant|timed out|identity_/i.test(JSON.stringify(body)),'no provider detail escapes');
+    await assertNothingChanged(f,label);
+  }
+});
+
+test('a token that says verified is taken as before: no lookup, and the request is not marked',async t=>{
+  for(const payload of [{email:'owner@example.test',email_verified:true,firebase:{sign_in_provider:'password'},auth_time:SIGNED_IN_AT},
+    {email:'owner@example.test',firebase:{sign_in_provider:'oidc.linkedin.com'}}]) {
+    const f=setup(t);f.db.exec(MIGRATION_039);
+    const seen=[];
+    const response=await deleteHandler(f,payload,{process:async(env,options)=>{seen.push(options.emailVerified);
+      return {ok:true,status:'complete',reference:'fixture-reference',identityRemoved:true,message:'done'};}})();
+    assert.equal(response.status,200);assert.deepEqual(seen,[true]);
+    assert.deepEqual(f.stub.calls.map(call=>call.url),[],'no Firebase or other request');
+  }
+  // With the real deletion, the only lookups are the deletion's own.
+  const counted=[];
+  for(const payload of [{email:'owner@example.test',email_verified:true,firebase:{sign_in_provider:'password'}},unverifiedClaims()]) {
+    const f=setup(t);f.db.exec(MIGRATION_039);f.fixture.activity=liveAccount();
+    assert.equal((await deleteHandler(f,payload)()).status,200);
+    counted.push(f.events.filter(e=>e==='lookup').length);
+  }
+  assert.equal(counted[1],counted[0]+1,'exactly one extra lookup, for the unverified token only');
 });
 
 // Review finding: deleting an unverified account must not take the free
@@ -964,6 +1098,56 @@ test('the verify page runs the same request with its own sign in and its own com
     fetch:async()=>{throw Error('no request without a sign in');}};
   await deletionUi(sandbox).requestDeletion({},{getUser:()=>null});
   assert.equal(alerts.length,1);assert.equal(sandbox.window.location.href,'/login.html');
+});
+
+// Review finding: the deletion request carries a token refreshed for it, so
+// that the server sees the account as it is now, and a server that asks for
+// a new sign in (a token that no longer matches the live account) is shown
+// as such, with nothing deleted.
+test('the deletion request asks for a fresh token first, and falls back to the current one when a refresh fails',async()=>{
+  const run=async(replies,getIdToken)=>{
+    const tokens=[],requests=[],alerts=[];
+    const sandbox={alert:text=>alerts.push(text),console:{error(){}},localStorage:{clear(){}},setTimeout:(fn)=>setTimeout(fn,0),
+      window:{location:{href:'unchanged'}},
+      fetch:async(url,init)=>{requests.push(init.headers.Authorization);const r=replies.length>1?replies.shift():replies[0];
+        return Response.json(r,{status:r.status==='pending'?202:200});}};
+    await deletionUi(sandbox).requestDeletion({},{getUser:()=>({getIdToken:async force=>{tokens.push(force===true);return getIdToken(force);}}),
+      signOut:async()=>{},onComplete(){}});
+    return {tokens,requests,alerts};
+  };
+  const waiting={status:'pending',code:'waiting_for_operations',identityRemoved:false,message:'Saved and waiting',reference:'fixture-reference'};
+  const fresh=await run([waiting,{status:'complete',identityRemoved:true}],force=>force?'fresh-token':'cached-token');
+  assert.deepEqual(fresh.tokens,[true,false],'the first request of a press is refreshed, its automatic retries reuse it');
+  assert.deepEqual(fresh.requests,['Bearer fresh-token','Bearer cached-token']);
+  const offline=await run([{status:'complete',identityRemoved:true}],force=>{if(force)throw Error('refresh failed');return 'cached-token';});
+  assert.deepEqual(offline.tokens,[true,false]);assert.deepEqual(offline.requests,['Bearer cached-token']);assert.deepEqual(offline.alerts,[]);
+});
+
+test('a request the server asks to sign in again for ends the session and says so, with the server text and nothing deleted',async()=>{
+  const signInAgain={ok:false,code:'sign_in_again',error:'Server <b>wording</b>'};
+  const make=(reply,status)=>{
+    const alerts=[],calls=[],button={};
+    const sandbox={alert:text=>alerts.push(text),console:{error(){}},localStorage:{clear:()=>calls.push('clear')},
+      window:{location:{href:'unchanged'}},fetch:async()=>{calls.push('fetch');return Response.json(reply,{status});}};
+    return {alerts,calls,button,sandbox,ui:deletionUi(sandbox)};
+  };
+  // With a handler (the dialog passes one): the handler gets the text.
+  const a=make(signInAgain,401),shown=[];
+  await a.ui.requestDeletion(a.button,{getUser:()=>({getIdToken:async()=>'token'}),signOut:async()=>a.calls.push('signout'),
+    onSignInAgain:text=>shown.push(text),onComplete:()=>a.calls.push('complete')});
+  assert.deepEqual(shown,['Server <b>wording</b>']);assert.deepEqual(a.calls,['fetch','signout'],'one request, then sign out; nothing cleared');
+  assert.deepEqual(a.alerts,[]);assert.equal(a.sandbox.window.location.href,'unchanged');
+  // Without one: an alert with the text, then the login page.
+  const b=make({ok:false,code:'sign_in_again'},401);
+  await b.ui.requestDeletion(b.button,{getUser:()=>({getIdToken:async()=>'token'}),signOut:async()=>{throw Error('offline');}});
+  assert.equal(b.alerts.length,1);assert.match(b.alerts[0],/^Nothing was deleted\..*sign in again/i);assert.equal(b.sandbox.window.location.href,'/login.html');
+  // Any other refusal is still an error, and the button can be pressed again.
+  for(const [reply,status] of [[{error:'Invalid token'},401],[{ok:false,code:'sign_in_check_unavailable',error:'Nothing was deleted. Try later.'},503]]) {
+    const c=make(reply,status);
+    await c.ui.requestDeletion(c.button,{getUser:()=>({getIdToken:async()=>'token'}),signOut:async()=>c.calls.push('signout'),onSignInAgain:()=>c.calls.push('again')});
+    assert.equal(c.alerts.length,1);assert.ok(c.alerts[0].includes(reply.error));
+    assert.deepEqual(c.calls,['fetch']);assert.equal(c.button.textContent,'Delete My Account');assert.equal(c.button.disabled,false);
+  }
 });
 
 // QA-F34 shows an unpaid balance before confirmation. Its endpoint may not be
