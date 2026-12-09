@@ -842,6 +842,20 @@ test('a held request whose invoice pause cannot be confirmed says so, not that r
   assert.deepEqual(await reassertRenewalStopForWebhook(f.env,'owner'),{retry:false,renewals:'stopped'});
   assert.equal(f.fixture.invoices[0].auto_advance,false);assert.equal(f.fixture.invoices[0].status,'open');
 });
+test('an invoice that cannot be proven does not stop billing events retrying the pause of an owned one',async t=>{
+  // Review finding: the unverifiable outcome used to hide a retryable failure
+  // next to it, so the event was acknowledged and collection stayed on.
+  const f=setup(t);await admitAccountOperation(f.env,'owner','billing');f.fixture.renewalStop=true;
+  const unstamped={...unpaidInvoice(),id:'in_unstamped',parent:{type:'subscription_details',subscription_details:{subscription:'sub_owner',metadata:{}}}};
+  f.fixture.sub.status='past_due';f.fixture.invoices=[unpaidInvoice(),unstamped];f.fixture.invoicePauseFails=true;
+  assert.equal((await f.run()).code,'waiting_for_operations');
+  assert.equal(await stopRenewalsForPendingDeletion(f.env,{uid:'owner'}),'unverifiable','the owner is told what cannot be verified');
+  assert.deepEqual(await reassertRenewalStopForWebhook(f.env,'owner'),{retry:true,renewals:'unverifiable'},'and Stripe delivers again');
+  f.fixture.invoicePauseFails=false;
+  assert.deepEqual(await reassertRenewalStopForWebhook(f.env,'owner'),{retry:false,renewals:'unverifiable'},'once paused, no endless redelivery');
+  assert.equal(f.fixture.invoices[0].auto_advance,false);
+  assert.equal(f.fixture.invoices[1].auto_advance,true,'the unproven invoice is never written');
+});
 test('the deletion preview endpoint answers the forgivable amount for the verified caller only, with reads only',async t=>{
   const f=setup(t);f.fixture.renewalStop=true;f.fixture.invoices=[unpaidInvoice()];
   const source=readFileSync(new URL('../../api/user/delete-preview.js',import.meta.url),'utf8');
