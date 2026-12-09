@@ -54,14 +54,20 @@ test('compiled Pages Worker enforces admission before real checkout handlers and
   await Promise.all(waits);
 });
 
-test('compiled deletion route verifies JWT and runs durable cleanup without admitting itself as account work',async t=>{
+// One deletion request through the compiled Pages Worker, signed in as owner
+// with the given token claims; every provider request is a fixture.
+async function compiledDeletion(t,{claims,migrations=[]}) {
   const db=sqliteD1();t.after(()=>db.close());
   const sql=name=>readFileSync(new URL('../../../db/'+name,import.meta.url),'utf8');
   db.exec(sql('schema.sql'));
   for(const name of ['002_add_feature_daily_usage','006_linkedin_runs','008_add_cookie_consents','009_role_templates',
-    '024_collected_payments','025_checkout_attribution','026_payment_campaign_links','027_analytics_delivery','028_account_deletion_recovery']) {
+    '024_collected_payments','025_checkout_attribution','026_payment_campaign_links','027_analytics_delivery','028_account_deletion_recovery',
+    ...migrations]) {
     db.exec(sql('migrations/'+name+'.sql'));
   }
+  const head=encode({alg:'RS256',kid:jwk.kid})+'.'+encode({sub:'owner',user_id:'owner',aud:'fixture',
+    iss:'https://securetoken.google.com/fixture',iat:now,exp:now+600,...claims});
+  const owner=head+'.'+Buffer.from(await crypto.subtle.sign('RSASSA-PKCS1-v1_5',pair.privateKey,new TextEncoder().encode(head))).toString('base64url');
   const cover=readFileSync(new URL('../../api/cover-letter/generate.js',import.meta.url),'utf8');
   db.exec(cover.match(/`(CREATE TABLE IF NOT EXISTS cover_letter_history[\s\S]+?)`/)[1]);
   db.exec("INSERT INTO users(id,auth_id,email) VALUES(1,'owner','owner@example.test')");
@@ -91,7 +97,7 @@ test('compiled deletion route verifies JWT and runs durable cleanup without admi
   const holds=[];let held=0;
   const context={waitUntil(p){held++;holds.push(Promise.resolve(p).then(()=>{held--;}));},passThroughOnException(){throw Error('fail open forbidden');}};
   const response=await worker.fetch(new Request('https://qa.jobhackai.io/api/user/delete',{
-    method:'POST',headers:{Authorization:'Bearer '+token},body:JSON.stringify({uid:'other'})
+    method:'POST',headers:{Authorization:'Bearer '+owner},body:JSON.stringify({uid:'other'})
   }),env,context);
   await Promise.resolve();assert.equal(holds.length,1);assert.equal(held,0,'Deletion must persist before answering');
   assert.equal(await db.prepare('SELECT COUNT(*) AS n FROM users').first('n'),0,'erased before the answer');
@@ -99,8 +105,24 @@ test('compiled deletion route verifies JWT and runs durable cleanup without admi
   assert.equal(response.headers.get('x-qa-mw'),'hit');assert.match(response.headers.get('cache-control'),/no-store/);
   assert.equal(await db.prepare('SELECT COUNT(*) AS n FROM users').first('n'),0);
   assert.equal(await db.prepare('SELECT COUNT(*) AS n FROM account_operation_claims').first('n'),0);
-  assert.equal(await db.prepare('SELECT state FROM account_deletion_notifications').first('state'),'pending');
   assert.equal(calls.filter(url=>url.endsWith('accounts:delete')).length,1);
+  globalThis.fetch=originalFetch;
+  return db;
+}
+
+test('compiled deletion route verifies JWT and runs durable cleanup without admitting itself as account work',async t=>{
+  // A verified address gets the completion notice, with or without the
+  // unverified address mark (migration 039).
+  for (const migrations of [[],['039_deletion_unverified_address']]) {
+    const db=await compiledDeletion(t,{claims:{email:'owner@example.test',email_verified:true},migrations});
+    assert.equal(await db.prepare('SELECT state FROM account_deletion_notifications').first('state'),'pending');
+  }
+});
+
+test('compiled deletion route deletes an unverified account and sends no email to its address',async t=>{
+  const db=await compiledDeletion(t,{claims:{email:'owner@example.test',email_verified:false},migrations:['039_deletion_unverified_address']});
+  assert.equal(await db.prepare('SELECT COUNT(*) AS n FROM account_deletion_notifications').first('n'),0);
+  assert.equal(await db.prepare("SELECT email_unverified FROM account_deletion_admissions WHERE origin='user_request'").first('email_unverified'),1);
 });
 
 test('compiled managed voice route keeps its cutover gate, verifies JWT ownership and closes the recorded provider call',async t=>{
