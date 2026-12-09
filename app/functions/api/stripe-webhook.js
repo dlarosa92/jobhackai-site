@@ -77,6 +77,7 @@ import { sendEmail } from '../_lib/email.js';
 import { subscriptionCancelledEmail, paymentFailedEmail } from '../_lib/email-templates.js';
 import { withWebhookAccountScope } from '../_lib/account-webhook-scope.js';
 import { reassertRenewalStopForWebhook } from '../_lib/account-deletion-process.js';
+import { settleCheckoutAfterDeletionRequest, LATE_REFUND_PURPOSE } from '../_lib/account-deletion-refund.js';
 
 // Collected revenue is recorded from fresh Stripe charge/refund objects in
 // collected-revenue.js. Entitlement changes are not proof of payment. GA4
@@ -100,6 +101,40 @@ const critical = (reason) => ({ kind: 'critical', reason });
 async function fencedByDeletion(env, uid) {
   const { retry } = await reassertRenewalStopForWebhook(env, uid);
   return retry ? transient('pending_deletion_renewal_stop_unconfirmed') : noop('account_deletion_pending_or_deleted');
+}
+
+// Returns a handler outcome when the late checkout is not settled yet (retried
+// by Stripe) or needs an operator; null when the fence may answer as usual.
+async function settleLateCheckout(env, event, session, uid) {
+  let late;
+  try {
+    late = await settleCheckoutAfterDeletionRequest(env, { uid, event, session });
+  } catch (error) {
+    // The message is one of the module's fixed reason codes, never an id.
+    console.warn(`[ACCOUNT-DELETION] a payment completed after a deletion request is not settled yet (${error?.message || 'unknown'}); Stripe will deliver the event again (evt=${redactId(event.id)})`);
+    return transient('late_checkout_refund_unconfirmed');
+  }
+  if (late.status === 'review') {
+    // Money may have been taken for an account that grants nothing. Failing
+    // the event keeps it visible in Stripe until an operator settles it.
+    console.error(`[ACCOUNT-DELETION] a payment completed after a deletion request cannot be settled automatically (${late.reason}); operator review needed (evt=${redactId(event.id)})`);
+    return critical('late_checkout_needs_review');
+  }
+  if (late.status === 'not_applicable' && late.reason === 'no_saved_request' && session?.payment_status === 'paid') {
+    // An account deleted before deletion requests were saved: nothing is
+    // granted and nothing is refunded automatically.
+    console.warn(`[ACCOUNT-DELETION] a payment completed for an account deleted with no saved request; nothing granted or refunded, operator review needed (evt=${redactId(event.id)})`);
+  }
+  if (late.status === 'not_applicable' && late.reason === 'earlier_subscription' && event.type === 'checkout.session.async_payment_succeeded') {
+    // A delayed payment for a subscription started before the request settled
+    // after it. It is an earlier purchase and is not refunded; the deletion
+    // ends the subscription.
+    console.warn(`[ACCOUNT-DELETION] a delayed payment for a subscription started before a deletion request settled after it; not refunded, operator may review (evt=${redactId(event.id)})`);
+  }
+  if (late.status === 'settled') {
+    console.log(`[ACCOUNT-DELETION] payment completed after a deletion request: refunded=${late.refunded > 0} subscriptions_canceled=${late.canceled}`);
+  }
+  return null;
 }
 
 export async function onRequest(context) {
@@ -288,8 +323,22 @@ async function processClaimedEvent(context, event, { respHeaders, seenKey, relea
   return new Response('[ok]', { status: 200, headers: respHeaders });
 }
 
+// A refund made for a payment completed after a deletion request can still
+// fail after it succeeded (for example on a closed card). Nothing retries it
+// by itself; the money history is recorded as for any refund.
+function flagFailedLateRefund(env, event) {
+  const refund = event.data?.object;
+  if (!event.type.startsWith('refund.') || refund?.metadata?.purpose !== LATE_REFUND_PURPOSE) return;
+  if (isForeignEnvironmentStamp(env, refund.metadata.environment)) return;
+  if (!['failed', 'canceled'].includes(refund.status)) return;
+  console.error(`[ACCOUNT-DELETION] a refund for a payment completed after a deletion request did not go through; operator review needed (evt=${redactId(event.id)})`);
+}
+
 async function routeEvent(context, env, event, ctx) {
-  if (REVENUE_EVENTS.has(event.type)) return stageCollectedRevenue(env, event, ctx);
+  if (REVENUE_EVENTS.has(event.type)) {
+    flagFailedLateRefund(env, event);
+    return stageCollectedRevenue(env, event, ctx);
+  }
   switch (event.type) {
     case 'checkout.session.completed': return handleCheckoutCompleted(env, event, ctx);
     // Delayed payment methods: the session completed earlier with
@@ -510,7 +559,13 @@ async function handleCheckoutCompleted(env, event, ctx) {
   if (owner.conflict) return critical('owner_conflict');
   const { uid, email: customerEmail } = owner;
   if (!uid) return critical('unresolved_owner');
-  if (!(await ctx.account.admit(uid))) return fencedByDeletion(env, uid);
+  if (!(await ctx.account.admit(uid))) {
+    // A checkout that completed after its owner asked for deletion grants
+    // nothing: its payment is refunded and its subscription canceled (owner
+    // decision O10). Then the renewal stop is reasserted as for any event.
+    const late = await settleLateCheckout(env, event, { ...(sess || {}), metadata: sessionForOwner.metadata }, uid);
+    return late || fencedByDeletion(env, uid);
+  }
 
   // ── One-time payments (Interview Pack) never take the subscription path ──
   // The signed event payload already carries `mode`; the session re-fetch is
