@@ -8,7 +8,7 @@ on:
     branches: [main, develop, dev0]
     paths:
       - 'account-setting.html'
-      - 'js/account-deletion-dialog-v1.js'
+      - 'js/account-deletion-dialog-v2.js'
       - 'pricing.html'
       - 'js/voice-cta.js'
       - 'js/stripe-integration.js'
@@ -32,7 +32,7 @@ on:
     branches: [main, develop, dev0]
     paths:
       - 'account-setting.html'
-      - 'js/account-deletion-dialog-v1.js'
+      - 'js/account-deletion-dialog-v2.js'
       - 'pricing.html'
       - 'js/voice-cta.js'
       - 'js/stripe-integration.js'
