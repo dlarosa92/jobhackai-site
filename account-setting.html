@@ -718,7 +718,7 @@
   <!-- Account Settings Functionality -->
   <script src="js/plan-cache.js"></script>
   <script type="module" src="js/firebase-auth.js?v=20261207-3"></script>
-  <script src="js/account-deletion-dialog-v1.js"></script>
+  <script src="js/account-deletion-dialog-v2.js"></script>
   <script>
     // --- BILLING PORTAL FUNCTION ---
     async function openBillingPortal() {
@@ -1282,7 +1282,7 @@
     });
 
     function showDeleteModal() {
-      // The dialog and its request live in js/account-deletion-dialog-v1.js,
+      // The dialog and its request live in js/account-deletion-dialog-v2.js,
       // shared with the verify email page. Its defaults are this page's:
       // after the deletion, sign out and go to the home page.
       window.JobHackAIAccountDeletion.open();
