@@ -77,7 +77,7 @@ import { sendEmail } from '../_lib/email.js';
 import { subscriptionCancelledEmail, paymentFailedEmail } from '../_lib/email-templates.js';
 import { withWebhookAccountScope } from '../_lib/account-webhook-scope.js';
 import { reassertRenewalStopForWebhook } from '../_lib/account-deletion-process.js';
-import { settleCheckoutAfterDeletionRequest } from '../_lib/account-deletion-refund.js';
+import { settleCheckoutAfterDeletionRequest, LATE_REFUND_PURPOSE } from '../_lib/account-deletion-refund.js';
 
 // Collected revenue is recorded from fresh Stripe charge/refund objects in
 // collected-revenue.js. Entitlement changes are not proof of payment. GA4
@@ -117,8 +117,13 @@ async function settleLateCheckout(env, event, session, uid) {
   if (late.status === 'review') {
     // Money may have been taken for an account that grants nothing. Failing
     // the event keeps it visible in Stripe until an operator settles it.
-    console.error(`[ACCOUNT-DELETION] a payment completed after a deletion request cannot be proven to be the owner's (${late.reason}); operator review needed (evt=${redactId(event.id)})`);
+    console.error(`[ACCOUNT-DELETION] a payment completed after a deletion request cannot be settled automatically (${late.reason}); operator review needed (evt=${redactId(event.id)})`);
     return critical('late_checkout_needs_review');
+  }
+  if (late.status === 'not_applicable' && late.reason === 'no_saved_request' && session?.payment_status === 'paid') {
+    // An account deleted before deletion requests were saved: nothing is
+    // granted and nothing is refunded automatically.
+    console.warn(`[ACCOUNT-DELETION] a payment completed for an account deleted with no saved request; nothing granted or refunded, operator review needed (evt=${redactId(event.id)})`);
   }
   if (late.status === 'settled') {
     console.log(`[ACCOUNT-DELETION] payment completed after a deletion request: refunded=${late.refunded > 0} subscriptions_canceled=${late.canceled}`);
@@ -312,8 +317,21 @@ async function processClaimedEvent(context, event, { respHeaders, seenKey, relea
   return new Response('[ok]', { status: 200, headers: respHeaders });
 }
 
+// A refund made for a payment completed after a deletion request can still
+// fail after it succeeded (for example on a closed card). Nothing retries it
+// by itself; the money history is recorded as for any refund.
+function flagFailedLateRefund(event) {
+  const refund = event.data?.object;
+  if (!event.type.startsWith('refund.') || refund?.metadata?.purpose !== LATE_REFUND_PURPOSE) return;
+  if (!['failed', 'canceled'].includes(refund.status)) return;
+  console.error(`[ACCOUNT-DELETION] a refund for a payment completed after a deletion request did not go through; operator review needed (evt=${redactId(event.id)})`);
+}
+
 async function routeEvent(context, env, event, ctx) {
-  if (REVENUE_EVENTS.has(event.type)) return stageCollectedRevenue(env, event, ctx);
+  if (REVENUE_EVENTS.has(event.type)) {
+    flagFailedLateRefund(event);
+    return stageCollectedRevenue(env, event, ctx);
+  }
   switch (event.type) {
     case 'checkout.session.completed': return handleCheckoutCompleted(env, event, ctx);
     // Delayed payment methods: the session completed earlier with

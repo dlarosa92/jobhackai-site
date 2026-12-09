@@ -107,9 +107,12 @@ async function pendingRenewalStop(env, {uid,email=null}) {
     // A checkout that could not be closed yet is tried again with the event.
     const retry=outcome.unconfirmed>0 || outcome.collectionUnconfirmed>0 || outcome.openCheckouts>0;
     const result=status=>({status,retry});
-    if (outcome.unconfirmed) return result('unconfirmed');
-    if (outcome.unprovable) return result('unverifiable');
-    if (outcome.collectionUnconfirmed) return result('collection_unconfirmed');
+    // The warning about a checkout still open is kept whatever else could not
+    // be confirmed.
+    const open=outcome.openCheckouts?'_checkout_open':'';
+    if (outcome.unconfirmed) return result('unconfirmed'+open);
+    if (outcome.unprovable) return result('unverifiable'+open);
+    if (outcome.collectionUnconfirmed) return result('collection_unconfirmed'+open);
     const stopped=outcome.stopped+outcome.already>0;
     if (outcome.openCheckouts) return result(stopped?'stopped_checkout_open':'checkout_open');
     if (outcome.closedCheckouts) return result(stopped?'stopped_checkout_closed':'checkout_closed');
@@ -133,7 +136,7 @@ export async function reassertRenewalStopForWebhook(env, uid) {
   // What no retry can settle is not asked for again by itself: it is logged
   // for an operator (no identifiers) and the owner is told on each status
   // check. A retryable failure next to it is still asked for again.
-  if (renewals==='unverifiable') console.error('[ACCOUNT-DELETION] renewal stop for a held deletion cannot be verified; operator review needed');
+  if (renewals.startsWith('unverifiable')) console.error('[ACCOUNT-DELETION] renewal stop for a held deletion cannot be verified; operator review needed');
   return {retry,renewals};
 }
 

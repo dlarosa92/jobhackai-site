@@ -12,6 +12,7 @@ const OPERATIONS_WAIT_MS=8000;
 const checkoutNote='A checkout that was already started could not be closed yet. Please do not complete it.';
 const closedNote='A checkout that was still open has been closed.';
 const unconfirmedNote='We could not confirm that subscription renewal is turned off.';
+const collectionNote='We could not confirm that automatic payment of an unpaid invoice is paused.';
 const renewalNotes={
   stopped:'Subscription renewal has been turned off.',
   stopped_checkout_open:'Subscription renewal has been turned off. '+checkoutNote,
@@ -19,8 +20,11 @@ const renewalNotes={
   stopped_checkout_closed:'Subscription renewal has been turned off. '+closedNote,
   checkout_closed:closedNote,
   unconfirmed:unconfirmedNote,
-  collection_unconfirmed:'We could not confirm that automatic payment of an unpaid invoice is paused.',
-  unverifiable:unconfirmedNote
+  unconfirmed_checkout_open:unconfirmedNote+' '+checkoutNote,
+  collection_unconfirmed:collectionNote,
+  collection_unconfirmed_checkout_open:collectionNote+' '+checkoutNote,
+  unverifiable:unconfirmedNote,
+  unverifiable_checkout_open:unconfirmedNote+' '+checkoutNote
 };
 
 export async function onRequest(context) {

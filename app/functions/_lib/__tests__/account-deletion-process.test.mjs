@@ -82,6 +82,8 @@ function setup(t) {
         const closing=init.method==='POST' && /^\/v1\/checkout\/sessions\/[^/]+\/expire$/.test(path);
         if(closing){
           const found=(fixture.checkouts || []).find(c=>path==='/v1/checkout/sessions/'+c.id+'/expire');
+          // Paid in the moment before it could be closed.
+          if(fixture.completeOnExpire && found)found.status='complete';
           if(fixture.expireFails || found?.status!=='open')return {status:400,json:{error:{message:'private checkout diagnostic'}}};
           found.status='expired';return {json:found};
         }
@@ -657,6 +659,11 @@ test('what cannot be proven or is merely open is reported exactly, never as a st
   c.fixture.checkouts[0]={...c.fixture.checkouts[0],mode:'payment',status:'open'};
   assert.equal(await stop(c),'checkout_closed');assert.equal(c.fixture.checkouts[0].status,'expired');
   assert.deepEqual(stripeWrites(c),Array(4).fill('stripe:POST:/v1/checkout/sessions/cs_test_open/expire'),'only the owner\'s checkout is written');
+  // A checkout paid in the moment before it could be closed is not called
+  // closed (its billing event refunds it) and is not tried again.
+  const race=await savedRequest(t);race.fixture.sub.status='canceled';race.fixture.completeOnExpire=true;
+  race.fixture.checkouts=[{id:'cs_test_open',customer:'cus_owner',status:'open',mode:'payment',payment_status:'unpaid',metadata:{firebaseUid:'owner',environment:'qa'}}];
+  assert.equal(await stop(race),'none');assert.equal(race.fixture.checkouts[0].status,'complete');
   for (const [metadata,over] of [[{firebaseUid:'owner',environment:'dev'}],[{firebaseUid:'someone-else',environment:'qa'}],[{environment:'qa'}],
     [{firebaseUid:'owner',environment:'qa'},{customer:'cus_other'}],[{firebaseUid:'owner',environment:'qa'},{mode:'setup'}],
     [{firebaseUid:'owner',environment:'qa'},{client_reference_id:'someone-else'}]]) {
@@ -891,7 +898,8 @@ test('an object that needs review does not stop billing events retrying a checko
   f.fixture.invoices=[unstamped];f.fixture.expireFails=true;
   f.fixture.checkouts=[{id:'cs_test_open',customer:'cus_owner',status:'open',mode:'payment',payment_status:'unpaid',metadata:{firebaseUid:'owner',environment:'qa'}}];
   assert.equal((await f.run()).code,'waiting_for_operations');
-  assert.deepEqual(await reassertRenewalStopForWebhook(f.env,'owner'),{retry:true,renewals:'unverifiable'});
+  // The owner is still warned about the open checkout next to the review.
+  assert.deepEqual(await reassertRenewalStopForWebhook(f.env,'owner'),{retry:true,renewals:'unverifiable_checkout_open'});
   f.fixture.expireFails=false;
   assert.deepEqual(await reassertRenewalStopForWebhook(f.env,'owner'),{retry:false,renewals:'unverifiable'});
   assert.equal(f.fixture.checkouts[0].status,'expired');assert.equal(f.fixture.invoices[0].auto_advance,true);
