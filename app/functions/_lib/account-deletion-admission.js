@@ -73,10 +73,12 @@ export async function beginDeletionAdmission(env, { uid, email = null, origin, e
   // Only a verified user request may upgrade an inactivity intent. A retry
   // from an automated worker cannot downgrade or invent cancellation consent.
   // A request from an unverified address is saved with its mark (migration
-  // 039) in this one statement, so it is never saved without it: without the
-  // column nothing is saved. Every other request runs the same SQL as before.
+  // 039) in this one statement, whether it is new or upgrades an inactivity
+  // intent, so it is never saved without it: without the column nothing is
+  // saved. Every other request runs the same SQL as before.
+  const mark = emailUnverified ? ',email_unverified=1' : '';
   await db.prepare(`INSERT INTO account_deletion_admissions(id,auth_id,email,origin${emailUnverified ? ',email_unverified' : ''})
-    VALUES(?,?,?,?${emailUnverified ? ',1' : ''}) ON CONFLICT(auth_id) DO UPDATE SET origin='user_request',updated_at=datetime('now')
+    VALUES(?,?,?,?${emailUnverified ? ',1' : ''}) ON CONFLICT(auth_id) DO UPDATE SET origin='user_request'${mark},updated_at=datetime('now')
     WHERE excluded.origin='user_request' AND account_deletion_admissions.origin='inactivity'
       AND account_deletion_admissions.state='requested'`).bind(crypto.randomUUID(),uid,email,origin).run();
   const admission=await db.prepare('SELECT * FROM account_deletion_admissions WHERE auth_id=?').bind(uid).first();
