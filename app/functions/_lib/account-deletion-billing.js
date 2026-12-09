@@ -424,8 +424,11 @@ export async function previewUnpaidInvoicesForDeletion(env, { uid, user, email }
  * `unprovable` what no retry can (ownership or data that cannot be proven),
  * `collectionUnconfirmed` an open invoice whose automatic collection could
  * not be confirmed off (kept apart, so that renewal is not misreported),
- * `closedCheckouts` the checkouts confirmed closed, and `openCheckouts` those
- * still open because closing them could not be confirmed (a later try may). */
+ * `closedCheckouts` the checkouts confirmed closed (expired), and
+ * `openCheckouts` those still open because closing them could not be
+ * confirmed (a later try may). A checkout that completed before it could be
+ * closed is neither: its billing event refunds it, so the owner is not told
+ * that it was closed. */
 export async function stopRenewalsWhileDeletionPending(env, { uid, user, email }) {
   const result = { stopped: 0, already: 0, unconfirmed: 0, unprovable: 0, openCheckouts: 0, closedCheckouts: 0, pausedInvoices: 0, collectionUnconfirmed: 0 };
   const { mapped, customers } = await candidateCustomers(env, { uid, user, email });
@@ -496,26 +499,29 @@ export async function stopRenewalsWhileDeletionPending(env, { uid, user, email }
           !['payment', 'subscription'].includes(session.mode) || session.metadata?.firebaseUid !== uid ||
           (session.client_reference_id && session.client_reference_id !== uid) || isForeignEnvironmentStamp(env, stamp) ||
           (canonicalEnvironmentName(env) !== 'prod' && !canonicalizeEnvironmentStamp(stamp))) continue;
-      if (await closeCheckout(env, session, customer.id)) result.closedCheckouts++;
-      else result.openCheckouts++;
+      const closed = await closeCheckout(env, session, customer.id);
+      if (closed === 'expired') result.closedCheckouts++;
+      else if (closed !== 'complete') result.openCheckouts++;
     }
   }
   return result;
 }
 
-// Confirmed by the answer, or by a fresh read when the answer is lost or
-// refused. A checkout that completed meanwhile is no longer open either: its
-// billing event refunds it.
+// Answers 'expired' or 'complete' as confirmed by the answer, or by a fresh
+// read when the answer is lost or refused, and null when the checkout may
+// still be open. A checkout that completed meanwhile is no longer open either:
+// its billing event refunds it.
 async function closeCheckout(env, session, customerId) {
   const path = `/checkout/sessions/${encodeURIComponent(session.id)}`;
   const closed = body => body?.id === session.id && objectId(body.customer) === customerId &&
-    ['expired', 'complete'].includes(body.status);
+    ['expired', 'complete'].includes(body.status) ? body.status : null;
   try {
     const res = await stripe(env, `${path}/expire`, { method: 'POST' });
-    if (res.ok && closed(await res.json().catch(() => null))) return true;
+    const answer = res.ok ? closed(await res.json().catch(() => null)) : null;
+    if (answer) return answer;
   } catch (_) { /* settled by the read below */ }
   const read = await stripe(env, path).catch(() => null);
-  return Boolean(read?.ok) && closed(await read.json().catch(() => null));
+  return read?.ok ? closed(await read.json().catch(() => null)) : null;
 }
 
 async function pauseInvoiceCollection(env, invoice, customerId) {

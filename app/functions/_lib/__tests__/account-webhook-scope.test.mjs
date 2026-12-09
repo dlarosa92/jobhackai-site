@@ -52,6 +52,10 @@ function setup(t) {
     { match:'/v1/checkout/sessions?', reply:() => ({json:{data:[fixture.session],has_more:false}}) },
     { match:'/v1/checkout/sessions/', reply:() => ({json:fixture.session}) },
     { match:'/v1/charges/', reply:() => ({json:fixture.charge}) },
+    { match:'/v1/refunds/', reply:url => {
+      const refund=fixture.refunds.find(r => url.endsWith('/v1/refunds/'+r.id));
+      return refund ? {json:refund} : {status:404,json:{error:{type:'invalid_request_error'}}};
+    } },
     { match:'/v1/refunds?', reply:url => {
       const query=new URL(url).searchParams;
       const listed=fixture.refunds.filter(r => (!query.get('charge') || r.charge===query.get('charge')) &&
@@ -66,7 +70,7 @@ function setup(t) {
       assert.equal(body.get('reason'),'requested_by_customer');
       if (fixture.refundFails) return {status:500,json:{error:{message:'private billing diagnostic'}}};
       const refund={id:'re_late_'+fixture.refunds.length,object:'refund',payment_intent:body.get('payment_intent'),charge:'ch_owner',
-        amount:Number(body.get('amount')),currency:'usd',status:'succeeded',created:1789802000};
+        amount:Number(body.get('amount')),currency:'usd',status:'succeeded',created:1789802000,metadata:{purpose:body.get('metadata[purpose]')}};
       fixture.refunds.push(refund);
       return {json:refund};
     } },
@@ -86,8 +90,8 @@ function setup(t) {
     { match:'api.resend.com', reply:() => fixture.email() }
   ]);
   t.after(() => stub.restore());
-  function start(type, options = {}) {
-    const object = type.startsWith('checkout.') ? fixture.session
+  function start(type, { object: given, ...options } = {}) {
+    const object = given ? given : type.startsWith('checkout.') ? fixture.session
       : type.startsWith('customer.subscription.') ? fixture.sub
         : type.startsWith('invoice.') ? { id:'in_owner',customer:'cus_owner',subscription:'sub_owner' }
           : fixture.charge;
@@ -157,6 +161,22 @@ test('a payment completed after the deletion request is refunded once; an earlie
   assert.deepEqual(await plan(),{plan:'monthly',voice_sessions_remaining:0});
   assert.equal(await f.count('account_operation_claims'),0);
   assert.equal(f.stub.calls.filter(call => call.url.includes('api.resend.com')).length,0);
+});
+
+test('a refund made after a deletion request that later fails is shown to an operator', async t => {
+  const f=setup(t),errors=[],original=console.error;
+  console.error=(...parts) => { errors.push(parts.join(' ')); };
+  t.after(() => { console.error=original; });
+  const refund={id:'re_late',object:'refund',payment_intent:'pi_owner',charge:'ch_owner',amount:3900,currency:'usd',
+    status:'failed',created:1789802000,metadata:{purpose:'account_deletion_after_request'}};
+  const flagged=() => errors.filter(line => line.includes('did not go through; operator review needed'));
+  await f.send('refund.failed',{object:refund});
+  assert.equal(flagged().length,1);
+  // Another refund that fails, or one of ours that went through, raises nothing.
+  await f.send('refund.updated',{object:{...refund,id:'re_other',metadata:{}}});
+  await f.send('refund.updated',{object:{...refund,id:'re_done',status:'succeeded'}});
+  assert.equal(flagged().length,1);
+  assert.ok(flagged().every(line => !line.includes('re_late') && !line.includes('pi_owner')),'no identifier in the log');
 });
 
 test('an account with no deletion request is never refunded by a checkout', async t => {

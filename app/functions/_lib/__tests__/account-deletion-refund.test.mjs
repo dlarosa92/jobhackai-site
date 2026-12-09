@@ -26,7 +26,7 @@ function setup(t, { origin = 'user_request', createdAt = REQUESTED } = {}) {
   const env = makeEnv({ DB: db, ENVIRONMENT: 'qa', STRIPE_SECRET_KEY: 'sk_test_fixture' });
   const s = {
     customers: { cus_owner: { id: 'cus_owner', object: 'customer', metadata: { firebaseUid: 'owner' } } },
-    subs: { sub_late: { id: 'sub_late', customer: 'cus_owner', status: 'active', metadata: { firebaseUid: 'owner', environment: 'qa' } } },
+    subs: { sub_late: { id: 'sub_late', customer: 'cus_owner', status: 'active', created: requestedSeconds + 60, metadata: { firebaseUid: 'owner', environment: 'qa' } } },
     invoices: { in_first: { id: 'in_first', customer: 'cus_owner', status: 'paid', amount_paid: 3900 } },
     invoicePayments: [{ invoice: 'in_first', status: 'paid', is_default: true, payment: { type: 'payment_intent', payment_intent: 'pi_sub' } }],
     pis: {
@@ -34,6 +34,10 @@ function setup(t, { origin = 'user_request', createdAt = REQUESTED } = {}) {
       pi_sub: { id: 'pi_sub', customer: 'cus_owner', status: 'succeeded', amount_received: 3900 }
     },
     refunds: [],
+    // The first answer to each idempotency key, which Stripe replays.
+    answers: {},
+    // The status a new refund starts with.
+    refundStatus: 'succeeded',
     writes: [],
     // 'throw' (no answer), 'lost' (made, answer lost), 'server', or an error code for a 400
     refundFails: null,
@@ -67,6 +71,10 @@ function setup(t, { origin = 'user_request', createdAt = REQUESTED } = {}) {
       const pi = s.pis[decodeURIComponent(u.split('/v1/payment_intents/')[1])];
       return pi ? { json: pi } : { status: 404, json: { error: { type: 'invalid_request_error' } } };
     } },
+    { match: u => u.includes('/v1/refunds/'), reply: u => {
+      const refund = s.refunds.find(r => r.id === decodeURIComponent(u.split('/v1/refunds/')[1]));
+      return refund ? { json: refund } : { status: 404, json: { error: { type: 'invalid_request_error' } } };
+    } },
     { match: u => u.includes('/v1/refunds?'), reply: u => {
       const pi = new URL(u).searchParams.get('payment_intent');
       return { json: { data: s.refunds.filter(r => r.payment_intent === pi), has_more: false } };
@@ -78,13 +86,16 @@ function setup(t, { origin = 'user_request', createdAt = REQUESTED } = {}) {
       if (s.refundFails === 'throw') throw new TypeError('network');
       if (s.refundFails === 'server') return { status: 500, json: { error: { message: 'private diagnostic' } } };
       if (s.refundFails && s.refundFails !== 'lost') return { status: 400, json: { error: { code: s.refundFails } } };
-      // Stripe answers a repeated key with the first refund.
-      const earlier = s.refunds.find(r => r.key === key);
-      const refund = earlier || { id: 're_' + s.refunds.length, object: 'refund', key, payment_intent: body.get('payment_intent'),
-        amount: Number(body.get('amount')), status: 'succeeded', reason: body.get('reason'), metadata: { purpose: body.get('metadata[purpose]') } };
-      if (!earlier) s.refunds.push(refund);
+      // Stripe answers a repeated key with its first answer, as it was then.
+      if (!s.answers[key]) {
+        const refund = { id: 're_' + s.refunds.length, object: 'refund', key, payment_intent: body.get('payment_intent'),
+          amount: Number(body.get('amount')), status: s.refundStatus, reason: body.get('reason'), metadata: { purpose: body.get('metadata[purpose]') } };
+        s.refunds.push(refund);
+        // answerSays: an answer that no longer matches the refund's state.
+        s.answers[key] = { ...refund, ...(s.answerSays ? { status: s.answerSays } : {}) };
+      }
       if (s.refundFails === 'lost') throw new TypeError('answer lost');
-      return { json: refund };
+      return { json: s.answers[key] };
     } }
   ]);
   t.after(() => stub.restore());
@@ -106,9 +117,10 @@ test('a pack paid after the request is refunded in full once; a repeated event r
   assert.equal(f.s.refunds[0].reason, 'requested_by_customer');
   assert.equal(f.s.refunds[0].metadata.purpose, 'account_deletion_after_request');
   assert.match(f.s.refunds[0].key, /^account-deletion-refund-pi_pack-3900$/);
-  // Stripe delivers the same event again, and the async success event follows.
-  assert.deepEqual(await f.settle(run), { status: 'settled', refunded: 0, canceled: 0 });
-  assert.deepEqual(await f.settle(f.after(f.pack(), 90)), { status: 'settled', refunded: 0, canceled: 0 });
+  // Stripe delivers the same event again, and the async success event follows:
+  // both find the refund made and add none.
+  assert.deepEqual(await f.settle(run), { status: 'settled', refunded: 3900, canceled: 0 });
+  assert.deepEqual(await f.settle(f.after(f.pack(), 90)), { status: 'settled', refunded: 3900, canceled: 0 });
   assert.deepEqual(f.s.writes, ['refund:pi_pack:3900'], 'one refund in all');
 });
 
@@ -118,23 +130,44 @@ test('a subscription started after the request is canceled first, then its first
   assert.deepEqual(await f.settle(run), { status: 'settled', refunded: 3900, canceled: 1 });
   assert.deepEqual(f.s.writes, ['cancel:sub_late', 'refund:pi_sub:3900'], 'canceled immediately, before the refund');
   assert.equal(f.s.subs.sub_late.status, 'canceled');
-  assert.deepEqual(await f.settle(run), { status: 'settled', refunded: 0, canceled: 0 });
+  assert.deepEqual(await f.settle(run), { status: 'settled', refunded: 3900, canceled: 0 });
   assert.equal(f.s.writes.length, 2);
 });
 
-test('a purchase completed before the request, and accounts with no request of the owner, are never touched', async t => {
+test('a purchase completed before the request, and accounts with no request of the owner, are never refunded', async t => {
   const earlier = setup(t);
   assert.deepEqual(await earlier.settle(earlier.after(earlier.pack(), -1)), { status: 'not_applicable' });
   assert.deepEqual(await earlier.settle(earlier.after(earlier.subscription(), -3600)), { status: 'not_applicable' });
   // The request second itself counts as after the request.
   assert.equal((await earlier.settle(earlier.after(earlier.pack(), 0))).status, 'settled');
-  for (const options of [{ origin: null }, { origin: 'inactivity' }]) {
+  // A deletion for inactivity refunds nothing: an operator is asked, and a
+  // retry grants as usual if that deletion is called off. An earlier purchase
+  // stays untouched there too. An older deletion that left only a tombstone
+  // has no known time: nothing is refunded and the webhook logs it.
+  for (const [options, expected] of [
+    [{ origin: 'inactivity' }, { status: 'review', reason: 'not_owner_request' }],
+    [{ origin: null }, { status: 'not_applicable', reason: 'no_saved_request' }]
+  ]) {
     const f = setup(t, options);
-    assert.deepEqual(await f.settle(f.after(f.pack())), { status: 'not_applicable' });
-    assert.deepEqual(await f.settle(f.after(f.subscription())), { status: 'not_applicable' });
+    assert.deepEqual(await f.settle(f.after(f.pack())), expected);
+    assert.deepEqual(await f.settle(f.after(f.subscription())), expected);
+    if (options.origin) assert.deepEqual(await f.settle(f.after(f.pack(), -1)), { status: 'not_applicable' });
     assert.equal(f.stub.calls.length, 0, 'no Stripe call at all');
   }
   assert.equal(earlier.stub.calls.filter(c => c.init.method && c.init.method !== 'GET').length, 1, 'only the payment after the request');
+});
+
+test('a subscription started before the request is never refunded when its delayed payment settles after it', async t => {
+  const f = setup(t);
+  f.s.subs.sub_late.created = requestedSeconds - 86400;
+  // The session completed unpaid before the request; the debit settles days later.
+  const late = { event: makeEvent('checkout.session.async_payment_succeeded', f.subscription(), { livemode: false, created: requestedSeconds + 3 * 86400 }), session: f.subscription() };
+  assert.deepEqual(await f.settle(late), { status: 'not_applicable' });
+  assert.deepEqual(f.s.writes, [], 'not canceled, not refunded');
+  // A subscription whose start cannot be read is not guessed.
+  delete f.s.subs.sub_late.created;
+  assert.deepEqual(await f.settle(late), { status: 'review', reason: 'subscription_unknown' });
+  assert.deepEqual(f.s.writes, []);
 });
 
 test('a free start is canceled with nothing to refund; a payment still pending is left to its own event', async t => {
@@ -157,12 +190,50 @@ test('a lost or failed refund answer is retried and still refunds exactly once',
     assert.equal(second.status, 'settled', failure);
     assert.equal(f.s.refunds.length, 1, failure + ': one refund');
     assert.equal(f.s.refunds[0].amount, 3900);
-    assert.equal(second.refunded, failure === 'lost' ? 0 : 3900, failure);
+    assert.equal(second.refunded, 3900, failure);
   }
   // Refused because it is already refunded: counted on the next try.
   const g = setup(t);
   g.s.refundFails = 'charge_already_refunded';
   await assert.rejects(g.settle(g.after(g.pack())), LateCheckoutRetry);
+});
+
+test('a pending refund is settled only once it succeeds, and one that fails is never reported as settled', async t => {
+  // Pending: tried again with the next delivery, with no second refund.
+  const f = setup(t);
+  f.s.refundStatus = 'pending';
+  await assert.rejects(f.settle(f.after(f.pack())), LateCheckoutRetry);
+  await assert.rejects(f.settle(f.after(f.pack())), LateCheckoutRetry);
+  f.s.refunds[0].status = 'succeeded';
+  assert.deepEqual(await f.settle(f.after(f.pack())), { status: 'settled', refunded: 3900, canceled: 0 });
+  assert.deepEqual(f.s.writes, ['refund:pi_pack:3900']);
+  // The answer is lost while the refund is pending, and it fails before the
+  // event comes again: Stripe would replay the old pending answer to the same
+  // key, so no second refund is made and an operator is asked instead.
+  for (const lost of [true, false]) {
+    const g = setup(t);
+    g.s.refundStatus = 'pending';
+    g.s.refundFails = lost ? 'lost' : null;
+    await assert.rejects(g.settle(g.after(g.pack())), LateCheckoutRetry);
+    g.s.refundFails = null;
+    g.s.refunds[0].status = 'failed';
+    assert.deepEqual(await g.settle(g.after(g.pack())), { status: 'review', reason: 'refund_failed' });
+    assert.deepEqual(g.s.writes, ['refund:pi_pack:3900'], 'never refunded twice, never reported settled');
+  }
+  // An answer is not trusted (it can be a replay): the refund's current state
+  // is read, so a refund still pending is not reported settled.
+  const h = setup(t);
+  h.s.refundStatus = 'pending';
+  h.s.answerSays = 'succeeded';
+  await assert.rejects(h.settle(h.after(h.pack())), LateCheckoutRetry);
+  h.s.refunds[0].status = 'canceled';
+  assert.deepEqual(await h.settle(h.after(h.pack())), { status: 'review', reason: 'refund_failed' });
+  assert.deepEqual(h.s.writes, ['refund:pi_pack:3900']);
+  // A refund that needs the customer goes to an operator.
+  const k = setup(t);
+  k.s.refundStatus = 'requires_action';
+  assert.deepEqual(await k.settle(k.after(k.pack())), { status: 'review', reason: 'refund_action_required' });
+  assert.deepEqual(k.s.writes, ['refund:pi_pack:3900']);
 });
 
 test('a refund Stripe refuses, or a payment in an unexpected state, goes to operator review', async t => {
