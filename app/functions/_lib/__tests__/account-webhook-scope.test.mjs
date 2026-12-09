@@ -52,6 +52,19 @@ function setup(t) {
     { match:'/v1/checkout/sessions/', reply:() => ({json:fixture.session}) },
     { match:'/v1/charges/', reply:() => ({json:fixture.charge}) },
     { match:'/v1/refunds?', reply:() => ({json:{data:fixture.refunds,has_more:false}}) },
+    // Open invoices of a held deletion: the renewal stop turns their automatic
+    // collection off and never voids them.
+    { match:'/v1/invoices?', reply:() => ({json:{data:(fixture.invoices || []).filter(i => i.status==='open'),has_more:false}}) },
+    { match:'/v1/invoices/', reply:(url,init) => {
+      const invoice=(fixture.invoices || []).find(i => url.includes('/v1/invoices/'+i.id));
+      if (!invoice) return {status:404,json:{error:{type:'invalid_request_error'}}};
+      if (init.method === 'POST') {
+        assert.ok(!url.includes('/void'),'a held deletion never voids');
+        assert.equal(String(init.body),'auto_advance=false');
+        invoice.auto_advance=false;
+      }
+      return {json:invoice};
+    } },
     { match:'api.resend.com', reply:() => fixture.email() }
   ]);
   t.after(() => stub.restore());
@@ -119,6 +132,31 @@ test('a billing event for an account with a held deletion reasserts the renewal 
   assert.deepEqual(await f.db.prepare('SELECT plan,voice_sessions_remaining FROM users WHERE auth_id=?').bind('owner').first(),
     {plan:'monthly',voice_sessions_remaining:0});
   assert.equal(await f.count('account_deletion_admissions'),1);assert.equal(await f.count('account_deletion_jobs'),0);
+});
+
+test('a billing event for a held deletion turns off collection of an open invoice and voids nothing', async t => {
+  const f=setup(t); await beginDeletionAdmission(f.env,{origin:'user_request',uid:'owner'});
+  f.fixture.sub.status='past_due';f.fixture.sub.cancel_at_period_end=true;f.fixture.listed=[f.fixture.sub];
+  f.fixture.invoices=[{id:'in_owner_open',object:'invoice',customer:'cus_owner',status:'open',auto_advance:true,amount_remaining:1299,
+    currency:'usd',parent:{subscription_details:{subscription:'sub_owner',metadata:{environment:'qa'}}}}];
+  const {response,event}=await f.send('invoice.payment_failed');
+  assert.equal(response.status,200);
+  assert.equal(await f.db.prepare('SELECT status FROM stripe_event_ledger WHERE event_id=?').bind(event.id).first('status'),'processed');
+  assert.equal(f.fixture.invoices[0].auto_advance,false,'automatic collection of the open invoice is off');
+  assert.equal(f.fixture.invoices[0].status,'open','the invoice stays open: only a confirmed deletion voids it');
+  const writes=f.stub.calls.filter(call => call.init?.method==='POST' || call.init?.method==='DELETE').map(call => new URL(call.url).pathname);
+  assert.deepEqual(writes,['/v1/invoices/in_owner_open']);
+  // A later event finds collection already off and writes nothing.
+  const before=f.stub.calls.length;
+  assert.equal((await f.send('customer.subscription.updated')).response.status,200);
+  assert.equal(f.stub.calls.slice(before).filter(call => call.init?.method==='POST').length,0);
+  // An invoice of another environment is never touched.
+  f.fixture.invoices.push({id:'in_owner_dev',object:'invoice',customer:'cus_owner',status:'open',auto_advance:true,amount_remaining:500,
+    currency:'usd',parent:{subscription_details:{subscription:'sub_dev',metadata:{environment:'dev'}}}});
+  const mark=f.stub.calls.length;
+  assert.equal((await f.send('customer.subscription.updated')).response.status,200);
+  assert.equal(f.fixture.invoices[1].auto_advance,true);
+  assert.equal(f.stub.calls.slice(mark).filter(call => call.init?.method==='POST').length,0);
 });
 
 test('a completed deletion leaves billing events as plain no-ops with no billing call', async t => {
