@@ -7,12 +7,20 @@
 -- the scheduled cleaner resumes it, so the request itself carries the mark:
 --   0  the request came from a verified address, or from the cleaner
 --   1  a request came from a token whose address is not verified
--- api/user/delete.js decides from the verified token (token-address.js, the
--- same rule as the welcome email). An unverified request is saved with the
--- mark in one statement, and the mark is never cleared: a later verified
--- retry of the same request does not undo it. finishDeletionRecovery reads it
--- and queues no notice when it is 1. The row outlives the deletion with its
--- address removed, so the mark stays with the receipt.
+-- api/user/delete.js decides. A token whose claims say verified (token-address.js,
+-- the same rule as the welcome email) is a verified request, with no lookup.
+-- A token that says unverified is checked against the live Firebase account
+-- first: it is marked only when that account still is unverified, with the
+-- same address and sign in method and no later revocation; otherwise the
+-- request is refused (401, or 503 when the lookup fails) and nothing is
+-- saved. An unverified request is saved with the mark in one statement, and
+-- the mark is never cleared: a later verified retry of the same request does
+-- not undo it. finishDeletionRecovery reads it and queues no notice when it
+-- is 1 (the notice statement checks the mark inside the final transaction).
+-- It also writes the uid tombstone without an address hash when the account
+-- shows no trial, payment or Stripe customer, so that an address someone
+-- else typed does not lose its real owner a free trial. The row outlives the
+-- deletion with its address removed, so the mark stays with the receipt.
 --
 -- Why a column and not a suppressed notice row: the notice cleaner purges
 -- old notice rows, and a notice row needs the deletion job, which a held
@@ -22,11 +30,25 @@
 -- from an unverified address is refused (503) and nothing is saved, while a
 -- verified request works and its completion still queues its notice.
 --
--- Applying it, each step with the owner's approval: apply to dev, then QA,
--- before the code that writes the mark is deployed there; apply to production
--- right before the release merge into main. The ALTER runs once per database
--- (SQLite has no ADD COLUMN IF NOT EXISTS); check first that the column is
--- absent:
+-- Deploy order, in each environment (dev, then QA, then production), each
+-- step with the owner's approval:
+--   1. Apply this migration, before the code that writes the mark is
+--      deployed there. Production: right before the release merge into main.
+--   2. Deploy Pages (the merge into the environment's branch).
+--   3. Right after Pages, redeploy the inactive account cleaner
+--      (workers/inactive-account-cleaner) from the same branch. It bundles
+--      finishDeletionRecovery: a cleaner built before this change resumes a
+--      marked request without reading the mark, so it would queue a deletion
+--      email to the unverified address and keep the address hash.
+--
+-- Rollback: do not roll Pages or the cleaner back past this change while a
+-- marked request is pending; earlier code ignores the mark in the same way.
+-- Check first that this count is 0:
+--   npx wrangler d1 execute <db> --remote --command="SELECT COUNT(*) FROM account_deletion_admissions WHERE email_unverified = 1 AND state <> 'complete';"
+-- The column is not dropped on a rollback: earlier code does not read it.
+--
+-- The ALTER runs once per database (SQLite has no ADD COLUMN IF NOT EXISTS);
+-- check first that the column is absent:
 --   npx wrangler d1 execute <db> --remote --command="SELECT COUNT(*) FROM pragma_table_info('account_deletion_admissions') WHERE name = 'email_unverified';"
 --
 -- Verify: the first query lists email_unverified; the second counts the
