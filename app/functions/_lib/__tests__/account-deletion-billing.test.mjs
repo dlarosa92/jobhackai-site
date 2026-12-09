@@ -35,6 +35,8 @@ function setup({ customers=[customer('cus_1')], subscriptions=[sub('sub_1')], se
         }
         if(init.method==='POST'&&invoiceMatch[2]) {
           if(!['open','uncollectible'].includes(found.status)) return Response.json({error:{message:'cannot void'}},{status:400});
+          // Stripe refuses to void an invoice with an open payment other than its default one.
+          if(invoicePayments.some(r=>r.invoice===found.id&&r.status==='open'&&r.is_default!==true)) return Response.json({error:{message:'open payments'}},{status:400});
           found.status='void';found.amount_remaining=0;found.auto_advance=false;
           for(const row of invoicePayments.filter(r=>r.invoice===found.id&&r.status==='open')) {
             row.status='canceled';const p=payments.find(p=>p.id===row.payment.payment_intent);if(p)p.status='canceled';
@@ -48,7 +50,10 @@ function setup({ customers=[customer('cus_1')], subscriptions=[sub('sub_1')], se
         return Response.json(found);
       }
       if(init.method==='DELETE') {
-        const s=subscriptions.find(s=>path.endsWith('/'+s.id));s.status='canceled';return Response.json(s);
+        const s=subscriptions.find(s=>path.endsWith('/'+s.id));s.status='canceled';
+        // As Stripe does: canceling turns automatic collection off on the subscription's open and draft invoices.
+        for(const i of invoices.filter(i=>i.parent?.subscription_details?.subscription===s.id&&['draft','open'].includes(i.status)))i.auto_advance=false;
+        return Response.json(s);
       }
       if(init.method==='POST'&&url.pathname.endsWith('/expire')) {
         const s=sessions.find(s=>url.pathname===`/checkout/sessions/${s.id}/expire`);s.status='expired';
@@ -379,12 +384,12 @@ test('an uncollectible invoice is voided too, and the amounts forgiven are only 
   assert.deepEqual(invoices.map(i=>i.status),['void','paid','void']);
   assert.deepEqual(h.writes().map(c=>c.path),['/subscriptions/sub_1','/invoices/in_1/void']);
 });
-test('a subscription draft gets automatic collection off; one already off is left as it is',async()=>{
-  const invoices=[invoice('in_draft','draft'),invoice('in_inert','draft',{auto_advance:false})];
-  const h=setup({invoices});
+test('a subscription draft is inert once canceled; an older draft with collection still on gets it turned off',async()=>{
+  const invoices=[invoice('in_draft','draft'),invoice('in_old','draft',{sub:'sub_old'}),invoice('in_inert','draft',{auto_advance:false})];
+  const h=setup({subscriptions:[sub('sub_1'),sub('sub_old','cus_1','canceled')],invoices});
   assert.equal((await h.run()).pausedInvoices,1);
-  assert.equal(invoices[0].auto_advance,false);assert.equal(invoices[0].status,'draft');
-  assert.deepEqual(h.writes().map(c=>c.method+' '+c.path+(c.body?' '+c.body:'')),['DELETE /subscriptions/sub_1','POST /invoices/in_draft auto_advance=false']);
+  assert.deepEqual(invoices.map(i=>i.status+':'+i.auto_advance),['draft:false','draft:false','draft:false']);
+  assert.deepEqual(h.writes().map(c=>c.method+' '+c.path+(c.body?' '+c.body:'')),['DELETE /subscriptions/sub_1','POST /invoices/in_old auto_advance=false']);
 });
 test('in production a one-off draft is deleted and a one-off open invoice voided',async()=>{
   const invoices=[invoice('in_draft','draft',{sub:null}),invoice('in_open','open',{sub:null})];
@@ -463,7 +468,50 @@ test('a refused or unanswered void holds the deletion; a lost answer counts only
 test('a void answered as success while the invoice stays open does not pass the final scan',async()=>{
   const o=pastDue();
   const h=setup({...o,override:(path,init)=>init.method==='POST'&&path.endsWith('/void')?Response.json({...o.invoices[0],status:'void'}):null});
-  await assert.rejects(h.run(),/requires reconciliation|Payment remains unsettled/);
+  // The waiting payment was never canceled: the final payment rescan holds first.
+  await assert.rejects(h.run(),/Payment remains unsettled/);
+});
+test('a void answered with success but not void is confirmed by a fresh read, and holds when it is still open',async()=>{
+  const o=pastDue();
+  const h=setup({...o,override:(path,init)=>init.method==='POST'&&path.endsWith('/void')?Response.json({...o.invoices[0]}):null});
+  await assert.rejects(h.run(),/Invoice settlement unconfirmed/);
+  assert.deepEqual(h.writes().map(c=>c.path),['/subscriptions/sub_1','/invoices/in_1/void'],'nothing after the unconfirmed void');
+});
+test('a payment that starts after the void is caught by the final payment rescan',async()=>{
+  const o=pastDue();
+  const h=setup({...o,override:(path,init)=>{if(init.method==='POST'&&path.endsWith('/void'))o.payments.push(payment('pi_new','processing'));}});
+  await assert.rejects(h.run(),/Payment remains unsettled/);
+  assert.equal(o.invoices[0].status,'void');
+});
+test('an open invoice payment that is not the default one holds before any write',async()=>{
+  const o=pastDue();o.invoicePayments.push({...invoicePayment('inpay_2','in_1','pi_extra'),is_default:false});o.payments.push(payment('pi_extra','requires_payment_method'));
+  const h=setup(o);
+  await assert.rejects(h.run(),/requires reconciliation/);
+  assert.equal(h.writes().length,0);assert.equal(o.invoices[0].status,'open');assert.equal(o.subscriptions[0].status,'past_due');
+});
+test('nothing is forgiven on one customer while another owned customer holds the deletion',async()=>{
+  const o={customers:[customer('cus_1'),customer('cus_2')],subscriptions:[sub('sub_1','cus_1','past_due'),sub('sub_2','cus_2','past_due')],
+    invoices:[invoice('in_1','open'),invoice('in_2','open',{customer:'cus_2',sub:'sub_2'})],
+    invoicePayments:[invoicePayment('inpay_1','in_1','pi_1'),invoicePayment('inpay_2','in_2','pi_2')],
+    payments:[payment('pi_1','requires_payment_method'),payment('pi_2','requires_payment_method','cus_2')]};
+  const h=setup({...o,override:(path,init)=>{if(init.method==='DELETE'&&path==='/subscriptions/sub_2')o.payments[1].status='processing';}});
+  await assert.rejects(h.run(),/Payment remains unsettled/);
+  assert.ok(!h.writes().some(c=>c.path.includes('/invoices/')),'no invoice of either customer is voided');
+  assert.deepEqual(o.invoices.map(i=>i.status),['open','open']);
+});
+test('an invoice stamped for another account holds the deletion, is never paused, and makes the preview unknown',async()=>{
+  const theirs=()=>({...invoice('in_1','open'),parent:{type:'subscription_details',subscription_details:{subscription:'sub_x',metadata:{environment:'qa',firebaseUid:'other'}}}});
+  const h=setup({invoices:[theirs()]});
+  await assert.rejects(h.run(),/Invoice ownership conflict/);assert.equal(h.writes().length,0);
+  const held=setup({subscriptions:[],invoices:[theirs()]});
+  const result=await held.stop();assert.equal(result.unprovable,1);assert.equal(result.pausedInvoices,0);assert.equal(held.writes().length,0);
+  assert.equal(await setup({invoices:[theirs()]}).preview(),null);
+});
+test('an invoice whose paid amount is missing or malformed holds with no write',async()=>{
+  for(const amount_paid of [undefined,'0',-1,1.5]) {
+    const o=pastDue();o.invoices[0].amount_paid=amount_paid;const h=setup(o);
+    await assert.rejects(h.run(),/Invalid billing invoice/);assert.equal(h.writes().length,0);
+  }
 });
 test('an invoice that appears after the void is held, never settled by a later write in the same run',async()=>{
   const o=pastDue();
@@ -500,7 +548,9 @@ test('the held deletion stop turns automatic collection off on owned open invoic
   // Renewal itself is covered with the processor in account-deletion-process.test.mjs.
   const h=setup({customers:[customer('cus_1'),customer('cus_other','other')],subscriptions:[],invoices});
   const result=await h.stop();
-  assert.equal(result.pausedInvoices,1);assert.equal(result.unconfirmed,0);assert.equal(result.unprovable,0);
+  // The unstamped one cannot be proven to be QA's: reported, never written.
+  assert.equal(result.pausedInvoices,1);assert.equal(result.unconfirmed,0);assert.equal(result.unprovable,1);
+  assert.equal(result.collectionUnconfirmed,0);
   assert.deepEqual(h.writes().map(c=>c.path+' '+(c.body||'')),['/invoices/in_1 auto_advance=false']);
   assert.ok(invoices.every(i=>i.status!=='void'),'nothing is voided while the deletion waits');
 });
@@ -513,8 +563,12 @@ test('a failed collection pause is reported unconfirmed, and a read that shows i
       return new Response('',{status:503});
     }});
     const result=await h.stop();
-    assert.equal(result.pausedInvoices,outcome==='already_off'?1:0);assert.equal(result.unconfirmed,outcome==='already_off'?0:1);
+    assert.equal(result.pausedInvoices,outcome==='already_off'?1:0);assert.equal(result.collectionUnconfirmed,outcome==='already_off'?0:1);
+    assert.equal(result.unconfirmed,0,'renewal is not misreported');
   }
+  // An invoice lookup that fails is reported apart from renewal as well.
+  const h=setup({subscriptions:[],override:path=>path.startsWith('/invoices?')?new Response('',{status:503}):null});
+  const result=await h.stop();assert.equal(result.collectionUnconfirmed,1);assert.equal(result.unconfirmed,0);
 });
 
 // The dialog's amount: read only, owned and provable invoices only.

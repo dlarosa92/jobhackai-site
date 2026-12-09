@@ -12,7 +12,7 @@ const messages = {
   operations_need_review: 'Your deletion request is saved, but earlier account activity could not be confirmed finished and needs review before deletion can continue. Sign-in has not been removed and no subscription has been canceled yet.',
   waiting_for_voice: 'Your deletion request is saved, but a voice connection has not yet been confirmed closed. Account erasure is waiting for that confirmation.',
   execution_in_progress: 'Your deletion request is saved. Another cleanup attempt needs to finish or be reviewed before it can continue.',
-  billing_unconfirmed: 'Your deletion request is saved, but billing is not yet confirmed settled. Sign-in has not been removed. Some subscriptions may already be canceled and open checkouts may have expired.',
+  billing_unconfirmed: 'Your deletion request is saved, but billing is not yet confirmed settled. Sign-in has not been removed. Some subscriptions may already be canceled, open checkouts may have expired and unpaid invoices may already have been forgiven.',
   identity_unconfirmed: 'Your deletion request is saved. Sign-in removal is not yet confirmed, and stored content has not been erased.',
   cleanup_pending: 'Sign-in access has been removed. Your deletion request is saved, but stored-content cleanup is not yet complete.',
   inactivity_billing_unconfirmed: 'Automatic inactivity cleanup is waiting for billing verification. It has not canceled subscriptions or expired checkouts.',
@@ -74,6 +74,8 @@ async function operationsFinished(env,uid,waitMs) {
 // Returns 'stopped', 'stopped_checkout_open' (stopped, but an open checkout
 // could still start a new subscription), 'none' (nothing renews),
 // 'checkout_open' (nothing renews now, same caveat), 'unconfirmed' (a later
+// try may settle it), 'collection_unconfirmed' (renewal is settled, but turning
+// off automatic collection of an open invoice could not be confirmed; a later
 // try may settle it), 'unverifiable' (ownership or data cannot be proven; no
 // retry can settle it) or 'not_applicable' (no held request of the owner
 // before billing is verified).
@@ -91,6 +93,7 @@ export async function stopRenewalsForPendingDeletion(env, {uid,email=null}) {
     const outcome=await stopRenewalsWhileDeletionPending(env,{uid,user,email:state.job_email || email});
     if (outcome.unconfirmed) return 'unconfirmed';
     if (outcome.unprovable) return 'unverifiable';
+    if (outcome.collectionUnconfirmed) return 'collection_unconfirmed';
     const stopped=outcome.stopped+outcome.already>0;
     if (outcome.openCheckouts) return stopped?'stopped_checkout_open':'checkout_open';
     return stopped?'stopped':'none';
@@ -113,7 +116,7 @@ export async function reassertRenewalStopForWebhook(env, uid) {
   // What no retry can settle is not asked for again: it is logged for an
   // operator (no identifiers) and the owner is told on each status check.
   if (renewals==='unverifiable') console.error('[ACCOUNT-DELETION] renewal stop for a held deletion cannot be verified; operator review needed');
-  return {retry:renewals==='unconfirmed',renewals};
+  return {retry:renewals==='unconfirmed' || renewals==='collection_unconfirmed',renewals};
 }
 
 // Invoked only with a verified request UID, or by a future authenticated runner
