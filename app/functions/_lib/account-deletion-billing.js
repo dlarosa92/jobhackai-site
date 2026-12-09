@@ -4,12 +4,12 @@ import { assertStripeKeyMatchesEnvironment, isForeignEnvironmentStamp, canonical
 
 // Never remove the identity on an incomplete billing scan. A bounded scan may
 // refuse an unusually large account; it must not treat truncation as success.
-async function listAll(env, path) {
+async function listAll(env, path, init) {
   const rows = [];
   const cursors = new Set();
   let cursor = '';
   for (let page = 0; page < 100; page++) {
-    const res = await stripe(env, `${path}&limit=100${cursor ? `&starting_after=${encodeURIComponent(cursor)}` : ''}`);
+    const res = await stripe(env, `${path}&limit=100${cursor ? `&starting_after=${encodeURIComponent(cursor)}` : ''}`, init);
     if (!res.ok) throw new Error('Billing lookup unavailable');
     const body = await res.json();
     if (!Array.isArray(body.data) || typeof body.has_more !== 'boolean') throw new Error('Incomplete billing lookup');
@@ -26,12 +26,22 @@ const terminal = new Set(['canceled', 'incomplete_expired']);
 const knownStatuses = new Set(['active', 'trialing', 'past_due', 'unpaid', 'paused', 'incomplete', ...terminal]);
 const objectId = value => typeof value === 'string' ? value : value?.id;
 const paymentStates = new Set(['requires_payment_method', 'requires_confirmation', 'requires_action', 'processing', 'requires_capture', 'canceled', 'succeeded']);
+// Invoice reads and writes name their API version, so that the invoice and its
+// payments have one known shape whatever the account's default version is.
+const INVOICE_API = { headers: { 'Stripe-Version': '2025-03-31.basil' } };
+const invoiceWrite = body => ({ method: 'POST',
+  headers: { ...INVOICE_API.headers, 'Content-Type': 'application/x-www-form-urlencoded' }, ...(body ? { body } : {}) });
+// A payment that is waiting for the customer (a failed or declined charge, an
+// authentication not completed) moves no money; voiding its invoice cancels
+// it. One that is processing or authorized (requires_capture) may still move
+// money and is never settled around.
+const waitingPayment = new Set(['requires_payment_method', 'requires_confirmation', 'requires_action']);
 
 // Checkout expiration can race with payment completion. A successful POST alone
 // is not a settlement proof: rescan sessions, payments and subscriptions before
 // allowing the caller to remove identity. This still needs admission coordination
 // at every writer; scans cannot prevent a new request after the final read.
-async function inspectCheckouts(env, customer, uid, { allowOpen }) {
+async function inspectCheckouts(env, customer, uid, { allowOpen, invoicePayments = new Set() }) {
   const open = [];
   const expirablePayments = new Set();
   const sessions = await listAll(env, `/checkout/sessions?customer=${encodeURIComponent(customer.id)}`);
@@ -61,6 +71,11 @@ async function inspectCheckouts(env, customer, uid, { allowOpen }) {
       throw new Error('Invalid billing payment');
     }
     if (['succeeded', 'canceled'].includes(payment.status)) continue;
+    // The waiting payment of an unpaid invoice that this deletion voids
+    // (owner decision O9). Voiding the invoice cancels it.
+    if (invoicePayments.has(payment.id) && waitingPayment.has(payment.status) &&
+        !(payment.metadata?.firebaseUid && payment.metadata.firebaseUid !== uid) &&
+        !isForeignEnvironmentStamp(env, payment.metadata?.environment)) continue;
     // Do not cancel a pending charge. Only a not-yet-started payment attached to
     // an explicitly owned open Checkout may resolve through session expiration.
     if (!allowOpen || payment.status !== 'requires_payment_method' || !expirablePayments.has(payment.id) ||
@@ -95,16 +110,73 @@ async function inspectSubscriptions(env, customer, uid) {
   return live;
 }
 
-async function assertNoOtherBillingObligations(env, customer) {
-  // A future schedule or draft invoice can create a charge without a currently
-  // active subscription/PaymentIntent. Keep sign-in and require reconciliation;
-  // account deletion is not authorization to forgive debt or finalize invoices.
-  for (const invoice of await listAll(env, `/invoices?customer=${encodeURIComponent(customer.id)}`)) {
+const invoiceSubscription = invoice =>
+  objectId(invoice?.parent?.subscription_details?.subscription) || objectId(invoice?.subscription) || null;
+const invoiceStamp = invoice =>
+  invoice?.parent?.subscription_details?.metadata?.environment ?? invoice?.subscription_details?.metadata?.environment ?? null;
+// The owner its subscription was stamped with when the invoice was made, if any.
+const invoiceOwner = invoice =>
+  invoice?.parent?.subscription_details?.metadata?.firebaseUid ?? invoice?.subscription_details?.metadata?.firebaseUid ?? null;
+// Dev and QA share one Stripe test account: an invoice is touched only when it
+// carries this environment's stamp (from its subscription). Production also
+// accepts legacy unstamped invoices, as it does subscriptions.
+function invoiceEnvironmentProven(env, invoice) {
+  const stamp = invoiceStamp(invoice);
+  if (isForeignEnvironmentStamp(env, stamp)) return false;
+  return canonicalEnvironmentName(env) === 'prod' || Boolean(canonicalizeEnvironmentStamp(stamp));
+}
+
+// A payment already applied to an invoice (partly paid) or one Stripe holds
+// open on it other than through a PaymentIntent cannot be voided around.
+async function waitingInvoicePayments(env, invoice) {
+  if (!Number.isSafeInteger(invoice.amount_paid) || invoice.amount_paid < 0) throw new Error('Invalid billing invoice');
+  if (invoice.amount_paid > 0) throw new Error('Invoice partially paid');
+  const ids = new Set();
+  const legacy = objectId(invoice.payment_intent);
+  if (legacy) ids.add(legacy);
+  for (const row of await listAll(env, `/invoice_payments?invoice=${encodeURIComponent(invoice.id)}`, INVOICE_API)) {
+    if (!row?.id || objectId(row.invoice) !== invoice.id || !['open', 'paid', 'canceled'].includes(row.status)) {
+      throw new Error('Invalid invoice payment');
+    }
+    if (row.status === 'paid') throw new Error('Invoice partially paid');
+    if (row.status !== 'open') continue;
+    // Voiding cancels only the default payment; Stripe refuses to void an
+    // invoice with another open payment, so that one holds the deletion before
+    // any write.
+    const intent = row.payment?.type === 'payment_intent' && row.is_default === true ? objectId(row.payment.payment_intent) : null;
+    if (!intent) throw new Error('Invoice payment requires reconciliation');
+    ids.add(intent);
+  }
+  return ids;
+}
+
+// Every invoice and schedule of a customer. Without `settle` (inactivity
+// cleanup, and any customer not proven to be the account's own) anything
+// unpaid holds the deletion for reconciliation, as before. With `settle` (a
+// deletion the owner asked for, a customer proven to be theirs: owner
+// decision O9) an unpaid invoice is returned to be forgiven instead: open and
+// uncollectible ones are voided, a draft is deleted, or, when it belongs to a
+// subscription (Stripe keeps those), its automatic collection is turned off.
+// `final` (the last scan) accepts nothing else unpaid. A future schedule
+// still holds the deletion.
+async function inspectObligations(env, customer, uid, { settle = false, final = false } = {}) {
+  const unpaid = [];
+  const invoicePayments = new Set();
+  for (const invoice of await listAll(env, `/invoices?customer=${encodeURIComponent(customer.id)}`, INVOICE_API)) {
     if (!invoice?.id || objectId(invoice.customer) !== customer.id ||
         !['draft', 'open', 'paid', 'void', 'uncollectible'].includes(invoice.status)) {
       throw new Error('Invalid billing invoice');
     }
-    if (!['paid', 'void'].includes(invoice.status)) throw new Error('Invoice requires reconciliation');
+    if (['paid', 'void'].includes(invoice.status)) continue;
+    // A subscription's draft (Stripe keeps those) whose automatic collection
+    // is off is never finalized or charged: nothing is owed on it.
+    if (settle && invoice.status === 'draft' && invoiceSubscription(invoice) && invoice.auto_advance === false) continue;
+    if (!settle || final) throw new Error('Invoice requires reconciliation');
+    if (!invoiceEnvironmentProven(env, invoice)) throw new Error('Invoice environment ownership unverified');
+    // Stamped for another account (a cross link on this customer): never forgiven here.
+    if (invoiceOwner(invoice) && invoiceOwner(invoice) !== uid) throw new Error('Invoice ownership conflict');
+    if (invoice.status !== 'draft') for (const id of await waitingInvoicePayments(env, invoice)) invoicePayments.add(id);
+    unpaid.push(invoice);
   }
   for (const schedule of await listAll(env, `/subscription_schedules?customer=${encodeURIComponent(customer.id)}`)) {
     if (!schedule?.id || objectId(schedule.customer) !== customer.id ||
@@ -113,6 +185,39 @@ async function assertNoOtherBillingObligations(env, customer) {
     }
     if (['not_started', 'active'].includes(schedule.status)) throw new Error('Subscription schedule requires reconciliation');
   }
+  return { unpaid, invoicePayments };
+}
+
+// Forgive one unpaid invoice (owner decision O9). Each write is confirmed by
+// its answer or, when the answer is lost or refused, by a fresh read; anything
+// else holds the deletion with sign-in intact. No idempotency key: a refused
+// void (for example while a payment is processing) must be retried for real.
+async function settleInvoice(env, invoice, customerId) {
+  const path = `/invoices/${encodeURIComponent(invoice.id)}`;
+  const mine = body => body?.id === invoice.id && objectId(body.customer) === customerId;
+  let kind, request, done;
+  if (invoice.status === 'open' || invoice.status === 'uncollectible') {
+    kind = 'voided';
+    request = () => stripe(env, `${path}/void`, invoiceWrite());
+    done = body => mine(body) && body.status === 'void';
+  } else if (invoiceSubscription(invoice)) {
+    kind = 'paused';
+    request = () => stripe(env, path, invoiceWrite('auto_advance=false'));
+    done = body => mine(body) && (['paid', 'void'].includes(body.status) || (body.status === 'draft' && body.auto_advance === false));
+  } else {
+    kind = 'deleted';
+    request = () => stripe(env, path, { method: 'DELETE', headers: INVOICE_API.headers });
+    done = body => body?.id === invoice.id && body.deleted === true;
+  }
+  let res;
+  try { res = await request(); } catch (_) { res = null; }
+  if (res?.ok && done(await res.json().catch(() => null))) return kind;
+  const read = await stripe(env, path, INVOICE_API);
+  if (kind === 'deleted' && read.status === 404) return kind;
+  if (!read.ok) throw new Error('Invoice settlement unconfirmed');
+  const current = await read.json();
+  if (kind === 'voided' ? done(current) : (mine(current) && done(current))) return kind;
+  throw new Error('Invoice settlement unconfirmed');
 }
 
 async function inspectDeletionBilling(env, { uid, user, email }, { allowCancellation }) {
@@ -146,8 +251,8 @@ async function inspectDeletionBilling(env, { uid, user, email }, { allowCancella
       continue; // Another explicitly owned account sharing an email.
     }
     const live = await inspectSubscriptions(env, customer, uid);
-    const sessions = await inspectCheckouts(env, customer, uid, { allowOpen: allowCancellation });
-    await assertNoOtherBillingObligations(env, customer);
+    const { invoicePayments } = await inspectObligations(env, customer, uid, { settle: allowCancellation && owner === uid });
+    const sessions = await inspectCheckouts(env, customer, uid, { allowOpen: allowCancellation, invoicePayments });
     if (owner !== uid) {
       if (mapped.has(customer.id) || live.length) throw new Error('Billing ownership unverified');
       continue;
@@ -169,7 +274,12 @@ export async function assertInactiveBillingClear(env, input) {
 }
 
 /** Verify every candidate before canceling anything, then confirm cancellation
- * before the caller removes Firebase access. Email alone is never ownership. */
+ * before the caller removes Firebase access. Email alone is never ownership.
+ * Only for a deletion the owner asked for: after its subscriptions are
+ * canceled, the unpaid invoices of customers proven to be the owner's are
+ * forgiven (owner decision O9; see inspectObligations). A payment that is
+ * processing, an invoice not proven to be the owner's or a settle step that
+ * cannot be confirmed holds the deletion with sign-in intact. */
 export async function cancelBillingBeforeDeletion(env, { uid, user, email }) {
   const { ownedCustomers, openCheckouts } = await inspectDeletionBilling(env, { uid, user, email }, { allowCancellation: true });
   // Every candidate is validated before the first external mutation.
@@ -183,8 +293,8 @@ export async function cancelBillingBeforeDeletion(env, { uid, user, email }) {
   }
   const pending = new Map();
   for (const customer of ownedCustomers) {
-    await inspectCheckouts(env, customer, uid, { allowOpen: false });
-    await assertNoOtherBillingObligations(env, customer);
+    const { invoicePayments } = await inspectObligations(env, customer, uid, { settle: true });
+    await inspectCheckouts(env, customer, uid, { allowOpen: false, invoicePayments });
     for (const sub of await inspectSubscriptions(env, customer, uid)) pending.set(sub.id, sub);
   }
   for (const sub of pending.values()) {
@@ -196,14 +306,29 @@ export async function cancelBillingBeforeDeletion(env, { uid, user, email }) {
       throw new Error('Subscription cancellation unconfirmed');
     }
   }
+  // Canceling a subscription leaves its unpaid invoices payable (Stripe only
+  // turns automatic collection off). Read every owned customer afresh, check
+  // again that no payment is processing and nothing still renews, and only
+  // then forgive anything: a hold found on one customer forgives nothing on
+  // another.
+  const toSettle = [];
+  for (const customer of ownedCustomers) {
+    const { unpaid, invoicePayments } = await inspectObligations(env, customer, uid, { settle: true });
+    await inspectCheckouts(env, customer, uid, { allowOpen: false, invoicePayments });
+    if ((await inspectSubscriptions(env, customer, uid)).length) throw new Error('Billing cancellation remains unsettled');
+    for (const invoice of unpaid) toSettle.push({ invoice, customerId: customer.id });
+  }
+  const settled = { voided: 0, deleted: 0, paused: 0 };
+  for (const { invoice, customerId } of toSettle) settled[await settleInvoice(env, invoice, customerId)]++;
   // A timeout or an outstanding payment after cancellation is still a failure;
   // the caller must preserve sign-in and report possible partial cancellation.
   for (const customer of ownedCustomers) {
     await inspectCheckouts(env, customer, uid, { allowOpen: false });
-    await assertNoOtherBillingObligations(env, customer);
+    await inspectObligations(env, customer, uid, { settle: true, final: true });
     if ((await inspectSubscriptions(env, customer, uid)).length) throw new Error('Billing cancellation remains unsettled');
   }
-  return { canceledSubscriptions: pending.size, expiredCheckouts: openCheckouts.size };
+  return { canceledSubscriptions: pending.size, expiredCheckouts: openCheckouts.size,
+    voidedInvoices: settled.voided, deletedInvoices: settled.deleted, pausedInvoices: settled.paused };
 }
 
 const renewing = new Set(['active', 'trialing', 'past_due', 'unpaid', 'paused']);
@@ -234,19 +359,11 @@ function renewalState(sub) {
 }
 const renewalStopped = sub => renewalState(sub) === 'stopped';
 
-/** Stop renewals for a saved, user requested deletion that cannot run yet.
- * This is deliberately much less than cancelBillingBeforeDeletion: it only
- * sets cancel at period end (releasing a scheduled plan change when Stripe
- * requires that first). It never cancels a subscription, expires a checkout,
- * touches an invoice or payment, or writes to an object whose ownership by
- * this account is not proven. It is safe to repeat. The caller decides when
- * it may run; anything this cannot prove is reported, never guessed:
- * `unconfirmed` counts what a later try may settle (a failed write or read),
- * `unprovable` what no retry can (ownership or data that cannot be proven). */
-export async function stopRenewalsWhileDeletionPending(env, { uid, user, email }) {
+// The account's mapped customers (D1 and the KV cache) and every customer
+// sharing its stored or current address. Being found here is not ownership.
+async function candidateCustomers(env, { uid, user, email }) {
   if (!assertStripeKeyMatchesEnvironment(env).ok) throw new Error('Billing environment configuration invalid');
   if (typeof env.JOBHACKAI_KV?.get !== 'function') throw new Error('Billing cache unavailable');
-  const result = { stopped: 0, already: 0, unconfirmed: 0, unprovable: 0, openCheckouts: 0 };
   const mapped = new Set([user?.stripe_customer_id].filter(Boolean));
   const cached = await env.JOBHACKAI_KV.get(kvCusKey(uid));
   if (cached) mapped.add(cached);
@@ -263,6 +380,58 @@ export async function stopRenewalsWhileDeletionPending(env, { uid, user, email }
       if (customer?.id && customer.deleted !== true && !customers.has(customer.id)) customers.set(customer.id, customer);
     }
   }
+  return { mapped, customers };
+}
+
+/** Read only, for the deletion dialog: the unpaid amount a deletion the owner
+ * asks for now would forgive (owner decision O9), by currency. Counts the open
+ * and uncollectible invoices that the deletion would void: those of customers
+ * stamped with this account and proven to be this environment's. Never writes.
+ * Returns null when anything cannot be read, so the page says it is unknown. */
+export async function previewUnpaidInvoicesForDeletion(env, { uid, user, email }) {
+  try {
+    const { customers } = await candidateCustomers(env, { uid, user, email });
+    const totals = new Map();
+    for (const customer of customers.values()) {
+      if (customer.metadata?.firebaseUid !== uid) continue;
+      for (const invoice of await listAll(env, `/invoices?customer=${encodeURIComponent(customer.id)}`, INVOICE_API)) {
+        if (!invoice?.id || objectId(invoice.customer) !== customer.id) return null;
+        if (!['open', 'uncollectible'].includes(invoice.status) || !invoiceEnvironmentProven(env, invoice)) continue;
+        // Stamped for another account: the deletion would hold, not forgive it.
+        if (invoiceOwner(invoice) && invoiceOwner(invoice) !== uid) return null;
+        const amount = invoice.amount_remaining;
+        const currency = String(invoice.currency || '').toLowerCase();
+        if (!Number.isSafeInteger(amount) || amount < 0 || !/^[a-z]{3}$/.test(currency)) return null;
+        if (amount > 0) totals.set(currency, (totals.get(currency) || 0) + amount);
+      }
+    }
+    return [...totals].map(([currency, amountDue]) => ({ currency, amountDue }));
+  } catch (_) {
+    return null;
+  }
+}
+
+/** Stop renewals for a saved, user requested deletion that cannot run yet.
+ * This is deliberately much less than cancelBillingBeforeDeletion: it only
+ * sets cancel at period end (releasing a scheduled plan change when Stripe
+ * requires that first), turns off automatic collection of open invoices, and
+ * closes (expires) the account's open checkouts, so that no new purchase can
+ * start from one (owner decision O10). It never cancels a subscription, voids
+ * an invoice, touches a payment, or writes to an object whose ownership by
+ * this account is not proven. It is safe to repeat. The caller decides when
+ * it may run; anything this cannot prove is reported, never guessed:
+ * `unconfirmed` counts what a later try may settle (a failed write or read),
+ * `unprovable` what no retry can (ownership or data that cannot be proven),
+ * `collectionUnconfirmed` an open invoice whose automatic collection could
+ * not be confirmed off (kept apart, so that renewal is not misreported),
+ * `closedCheckouts` the checkouts confirmed closed (expired), and
+ * `openCheckouts` those still open because closing them could not be
+ * confirmed (a later try may). A checkout that completed before it could be
+ * closed is neither: its billing event refunds it, so the owner is not told
+ * that it was closed. */
+export async function stopRenewalsWhileDeletionPending(env, { uid, user, email }) {
+  const result = { stopped: 0, already: 0, unconfirmed: 0, unprovable: 0, openCheckouts: 0, closedCheckouts: 0, pausedInvoices: 0, collectionUnconfirmed: 0 };
+  const { mapped, customers } = await candidateCustomers(env, { uid, user, email });
   for (const customer of customers.values()) {
     // Only a customer explicitly stamped with this account is ever written.
     if (customer.metadata?.firebaseUid !== uid ||
@@ -297,16 +466,74 @@ export async function stopRenewalsWhileDeletionPending(env, { uid, user, email }
       if (await setCancelAtPeriodEnd(env, sub, customer.id)) result.stopped++;
       else result.unconfirmed++;
     }
-    // An open subscription checkout is left alone (expiring it can race with
-    // its payment) but reported: if it completes, its subscription is new.
-    for (const session of await listAll(env, `/checkout/sessions?customer=${encodeURIComponent(customer.id)}`)) {
+    // An open invoice is not collected while the deletion waits: its
+    // automatic collection (Stripe's payment retries) is turned off. The
+    // deletion itself voids it (owner decision O9). Only invoices proven to
+    // be this environment's are written; a failed write is tried again.
+    // Another environment's invoice is left alone; one with no stamp (dev and
+    // QA) or stamped for another account is reported, never written.
+    let open;
+    try {
+      open = await listAll(env, `/invoices?customer=${encodeURIComponent(customer.id)}&status=open`, INVOICE_API);
+    } catch (_) {
+      result.collectionUnconfirmed++;
+      open = [];
+    }
+    for (const invoice of open) {
+      if (!invoice?.id || objectId(invoice.customer) !== customer.id || invoice.status !== 'open' ||
+          invoice.auto_advance === false || isForeignEnvironmentStamp(env, invoiceStamp(invoice))) continue;
+      if (!invoiceEnvironmentProven(env, invoice) || (invoiceOwner(invoice) && invoiceOwner(invoice) !== uid)) {
+        result.unprovable++; continue;
+      }
+      if (await pauseInvoiceCollection(env, invoice, customer.id)) result.pausedInvoices++;
+      else result.collectionUnconfirmed++;
+    }
+    // An open checkout of the owner is closed at once, so that no payment can
+    // start from it (owner decision O10). One that completes anyway, in a race
+    // with this request, is refunded by the billing event that reports it
+    // (account-deletion-refund.js). Only a checkout proven to be this
+    // account's and this environment's is closed; another one is left alone.
+    for (const session of await listAll(env, `/checkout/sessions?customer=${encodeURIComponent(customer.id)}&status=open`)) {
       const stamp = session?.metadata?.environment;
-      if (session?.status === 'open' && session.mode === 'subscription' && session.metadata?.firebaseUid === uid &&
-          !isForeignEnvironmentStamp(env, stamp) &&
-          (canonicalEnvironmentName(env) === 'prod' || canonicalizeEnvironmentStamp(stamp))) result.openCheckouts++;
+      if (!session?.id || session.status !== 'open' || objectId(session.customer) !== customer.id ||
+          !['payment', 'subscription'].includes(session.mode) || session.metadata?.firebaseUid !== uid ||
+          (session.client_reference_id && session.client_reference_id !== uid) || isForeignEnvironmentStamp(env, stamp) ||
+          (canonicalEnvironmentName(env) !== 'prod' && !canonicalizeEnvironmentStamp(stamp))) continue;
+      const closed = await closeCheckout(env, session, customer.id);
+      if (closed === 'expired') result.closedCheckouts++;
+      else if (closed !== 'complete') result.openCheckouts++;
     }
   }
   return result;
+}
+
+// Answers 'expired' or 'complete' as confirmed by the answer, or by a fresh
+// read when the answer is lost or refused, and null when the checkout may
+// still be open. A checkout that completed meanwhile is no longer open either:
+// its billing event refunds it.
+async function closeCheckout(env, session, customerId) {
+  const path = `/checkout/sessions/${encodeURIComponent(session.id)}`;
+  const closed = body => body?.id === session.id && objectId(body.customer) === customerId &&
+    ['expired', 'complete'].includes(body.status) ? body.status : null;
+  try {
+    const res = await stripe(env, `${path}/expire`, { method: 'POST' });
+    const answer = res.ok ? closed(await res.json().catch(() => null)) : null;
+    if (answer) return answer;
+  } catch (_) { /* settled by the read below */ }
+  const read = await stripe(env, path).catch(() => null);
+  return read?.ok ? closed(await read.json().catch(() => null)) : null;
+}
+
+async function pauseInvoiceCollection(env, invoice, customerId) {
+  const path = `/invoices/${encodeURIComponent(invoice.id)}`;
+  const confirmed = body => body?.id === invoice.id && objectId(body.customer) === customerId &&
+    (body.auto_advance === false || body.status !== 'open');
+  try {
+    const res = await stripe(env, path, invoiceWrite('auto_advance=false'));
+    if (res.ok && confirmed(await res.json().catch(() => null))) return true;
+  } catch (_) { /* settled by the read below */ }
+  const read = await stripe(env, path, INVOICE_API).catch(() => null);
+  return Boolean(read?.ok) && confirmed(await read.json().catch(() => null));
 }
 
 async function setCancelAtPeriodEnd(env, sub, customerId) {

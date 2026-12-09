@@ -20,6 +20,27 @@ test('origin is mandatory and an automated retry cannot manufacture or downgrade
  assert.equal(explicit.id,automatic.id);assert.equal(explicit.email,automatic.email);assert.equal(explicit.origin,'user_request');
  assert.equal((await beginDeletionAdmission(env,{uid:'owner',origin:'inactivity'})).origin,'user_request');
 });
+test('a request from an unverified address is saved with its mark in the same statement, also when it upgrades an inactivity intent',async t=>{
+ const {env,db}=setup(t);
+ db.exec(readFileSync(new URL('../../../db/migrations/039_deletion_unverified_address.sql',import.meta.url),'utf8'));
+ const mark=uid=>db.prepare('SELECT origin,email_unverified FROM account_deletion_admissions WHERE auth_id=?').bind(uid).first();
+ await beginDeletionAdmission(env,{uid:'fresh',origin:'user_request',emailUnverified:true});
+ assert.deepEqual({...await mark('fresh')},{origin:'user_request',email_unverified:1});
+ await beginDeletionAdmission(env,{uid:'idle',origin:'inactivity'});
+ assert.deepEqual({...await mark('idle')},{origin:'inactivity',email_unverified:0});
+ const upgraded=await beginDeletionAdmission(env,{uid:'idle',origin:'user_request',emailUnverified:true});
+ assert.equal(upgraded.origin,'user_request');assert.equal(upgraded.email_unverified,1);
+ // A verified upgrade or an automated retry leaves the mark as it is.
+ await beginDeletionAdmission(env,{uid:'quiet',origin:'inactivity'});
+ await beginDeletionAdmission(env,{uid:'quiet',origin:'user_request'});
+ assert.deepEqual({...await mark('quiet')},{origin:'user_request',email_unverified:0});
+ await beginDeletionAdmission(env,{uid:'idle',origin:'inactivity'});
+ await beginDeletionAdmission(env,{uid:'idle',origin:'user_request'});
+ assert.equal((await mark('idle')).email_unverified,1);
+ for(const emailUnverified of [1,'true',null]) await assert.rejects(beginDeletionAdmission(env,{uid:'other',origin:'user_request',emailUnverified}),/request_invalid/);
+ await assert.rejects(beginDeletionAdmission(env,{uid:'other',origin:'inactivity',emailUnverified:true}),/request_invalid/);
+ assert.equal(await mark('other'),null);
+});
 test('intent blocks new writes while waiting for previously admitted work',async t=>{
  const {env}=setup(t),claim=await admitAccountOperation(env,'owner','billing');
  await beginDeletionAdmission(env,{origin:'user_request',uid:'owner'});

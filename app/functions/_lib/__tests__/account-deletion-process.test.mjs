@@ -3,10 +3,13 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { readFileSync } from 'node:fs';
 import { generateKeyPairSync, webcrypto } from 'node:crypto';
-import { processAccountDeletion, stopRenewalsForPendingDeletion, reassertRenewalStopForWebhook } from '../account-deletion-process.js';
+import { processAccountDeletion, stopRenewalsForPendingDeletion, reassertRenewalStopForWebhook, checkUnverifiedRequester } from '../account-deletion-process.js';
 import { beginDeletionAdmission, admitAccountOperation, settleAccountOperation } from '../account-deletion-admission.js';
 import { prepareDeletionRecovery, advanceDeletionRecovery, withdrawInactiveDeletion } from '../account-deletion-recovery.js';
 import { createFirebaseDeletionClient } from '../../../../shared/firebase-deletion-client.js';
+import { isTokenAddressVerified, isLiveAccountStillUnverified } from '../token-address.js';
+import { isTrialEligible } from '../db.js';
+import { tombstoneEmailHash } from '../tombstone-email.js';
 import { sqliteD1 } from './sqlite-d1-helper.mjs';
 import { createFakeKV, stubStripeFetch } from './billing-test-helper.mjs';
 import { inspectionSql, inspectReport, planReconciliation } from '../../../scripts/lib/deletion-execution-reconcile-core.mjs';
@@ -75,9 +78,30 @@ function setup(t) {
       // 'first': the stop's rules apply until a deletion run holds its token.
       if(fixture.renewalStop && !(fixture.renewalStop==='first' && (await row())?.execution_token)) {
         const subs=[fixture.sub,...(fixture.lateSubs || [])],target=subs.find(s=>path==='/v1/subscriptions/'+s.id);
-        assert.ok(init.method==='GET' || init.method===undefined || (init.method==='POST' &&
+        // A held request may also turn off collection of an open invoice
+        // (owner decision O9), never void it.
+        const pausedInvoice=init.method==='POST' && /^\/v1\/invoices\/[^/]+$/.test(path) && String(init.body)==='auto_advance=false';
+        // The request also closes an open checkout of the owner (owner decision O10).
+        const closing=init.method==='POST' && /^\/v1\/checkout\/sessions\/[^/]+\/expire$/.test(path);
+        if(closing){
+          const found=(fixture.checkouts || []).find(c=>path==='/v1/checkout/sessions/'+c.id+'/expire');
+          // Paid in the moment before it could be closed.
+          if(fixture.completeOnExpire && found)found.status='complete';
+          if(fixture.expireFails || found?.status!=='open')return {status:400,json:{error:{message:'private checkout diagnostic'}}};
+          found.status='expired';return {json:found};
+        }
+        const checkoutRead=/^\/v1\/checkout\/sessions\/([^/]+)$/.exec(path);
+        if(checkoutRead)return {json:(fixture.checkouts || []).find(c=>c.id===checkoutRead[1])};
+        assert.ok(init.method==='GET' || init.method===undefined || pausedInvoice || (init.method==='POST' &&
           (target || /^\/v1\/subscription_schedules\/[^/]+\/release$/.test(path))),'unexpected billing write '+init.method+' '+path);
         if(fixture.renewalFails)return {status:503,json:{error:'private billing diagnostic'}};
+        if(pausedInvoice){
+          if(fixture.invoicePauseFails)return {status:503,json:{error:'private billing diagnostic'}};
+          const found=fixture.invoices.find(i=>path.endsWith('/'+i.id));found.auto_advance=false;return {json:found};
+        }
+        const invoiceRead=/^\/v1\/invoices\/([^/]+)$/.exec(path);
+        if(invoiceRead)return {json:(fixture.invoices || []).find(i=>i.id===invoiceRead[1])};
+        if(path==='/v1/invoices')return {json:{data:(fixture.invoices || []).filter(i=>i.status===(new URL(url).searchParams.get('status') || i.status)),has_more:false}};
         if(init.method==='POST' && path.endsWith('/release')){fixture.sub.schedule=null;return {json:{id:path.split('/')[3],status:'released'}};}
         if(init.method==='POST') {
           assert.equal(String(init.body),'cancel_at_period_end=true');
@@ -95,6 +119,11 @@ function setup(t) {
       }
       if(fixture.billingWait)await fixture.billingWait();
       if(fixture.billingFails)return {status:503,json:{error:'private billing diagnostic'}};
+      if(path==='/v1/invoices')return {json:{data:fixture.invoices || [],has_more:false}};
+      if(path==='/v1/invoice_payments')return {json:{data:[],has_more:false}};
+      if(init.method==='POST' && /^\/v1\/invoices\/[^/]+\/void$/.test(path)) {
+        const found=fixture.invoices.find(i=>path==='/v1/invoices/'+i.id+'/void');found.status='void';return {json:found};
+      }
       if(init.method==='DELETE'){fixture.sub.status='canceled';return {json:fixture.sub};}
       const customer={id:'cus_owner',metadata:{firebaseUid:fixture.customerOwner || 'owner'}};
       if(path==='/v1/customers/cus_owner')return {json:customer};
@@ -214,6 +243,99 @@ test('actual processor saves manifest, settles billing, verifies identity remova
   const count=f.stub.calls.length;delete f.env.JOBHACKAI_KV;delete f.env.STRIPE_SECRET_KEY;delete f.env.FIREBASE_SERVICE_ACCOUNT_JSON;
   assert.equal((await f.run()).status,'complete');assert.equal(f.stub.calls.length,count);
   assert.equal(await f.count('account_deletion_notifications'),1);
+});
+
+// Owner decision O11: an account whose address is not verified can delete
+// itself, and no deletion email goes to that address. The mark is saved with
+// the request (migration 039), set only by an unverified request and never
+// cleared, so a later verified retry or a resumed run cannot send it.
+const MIGRATION_039=readFileSync(new URL('../../../db/migrations/039_deletion_unverified_address.sql',import.meta.url),'utf8');
+const requestAs=(f,emailVerified,more={})=>processAccountDeletion(f.env,{uid:'owner',email:'owner@example.test',requestedByUser:true,emailVerified,...more});
+const unverifiedMark=f=>f.db.prepare("SELECT email_unverified FROM account_deletion_admissions WHERE auth_id='owner'").first('email_unverified');
+const noticeRows=async f=>(await f.db.prepare('SELECT email,state FROM account_deletion_notifications').all()).results;
+// Every statement prepared from here on, for checking what a request wrote.
+function recordStatements(f) {
+  const seen=[],prepare=f.db.prepare.bind(f.db);
+  f.db.prepare=sql=>{seen.push(sql);return prepare(sql);};
+  return seen;
+}
+// A statement that writes the mark (the notice statement only reads it).
+const marksUnverified=sql=>/^\s*(INSERT INTO|UPDATE) account_deletion_admissions/i.test(sql) && /email_unverified/.test(sql);
+
+test('an unverified request is marked when saved and completes without a deletion notice',async t=>{
+  const f=setup(t);f.db.exec(MIGRATION_039);
+  const result=await requestAs(f,false);
+  assert.equal(result.status,'complete');assert.equal(result.identityRemoved,true);
+  assert.equal(await f.count('users'),0);assert.equal(f.fixture.exists,false);
+  assert.equal(await unverifiedMark(f),1);
+  assert.deepEqual(await noticeRows(f),[]);
+  const job=await f.row();assert.equal(job.phase,'complete');assert.equal(job.email,null);
+  assert.equal(await f.count('deleted_auth_ids'),1,'the tombstone is written as for any deletion');
+  assert.equal((await requestAs(f,false)).status,'complete');assert.deepEqual(await noticeRows(f),[]);
+});
+
+test('a verified request writes no mark and queues its notice, with or without migration 039',async t=>{
+  for(const migrated of [true,false]) for(const emailVerified of [true,undefined]) {
+    const f=setup(t);if(migrated)f.db.exec(MIGRATION_039);
+    const seen=recordStatements(f);
+    const result=await processAccountDeletion(f.env,{uid:'owner',email:'owner@example.test',requestedByUser:true,
+      ...(emailVerified===undefined?{}:{emailVerified})});
+    assert.equal(result.status,'complete');
+    assert.deepEqual(seen.filter(marksUnverified),[],'a verified request runs no new write');
+    if(migrated)assert.equal(await unverifiedMark(f),0);
+    assert.deepEqual(await noticeRows(f),[{email:'owner@example.test',state:'pending'}]);
+  }
+});
+
+test('the mark is never cleared: a verified retry of an unverified request sends no notice',async t=>{
+  const f=setup(t);f.db.exec(MIGRATION_039);
+  const claim=await admitAccountOperation(f.env,'owner','billing');
+  const held=await requestAs(f,false);assert.equal(held.code,'waiting_for_operations');
+  assert.equal(await unverifiedMark(f),1);
+  await settleAccountOperation(f.env,claim,'finished');
+  const seen=recordStatements(f);
+  const done=await requestAs(f,true);assert.equal(done.status,'complete');assert.equal(done.reference,held.reference);
+  assert.deepEqual(seen.filter(marksUnverified),[]);
+  assert.equal(await unverifiedMark(f),1);assert.deepEqual(await noticeRows(f),[]);
+});
+
+test('an unverified retry marks a request that was saved verified, and a resumed run keeps the mark',async t=>{
+  const f=setup(t);f.db.exec(MIGRATION_039);
+  const claim=await admitAccountOperation(f.env,'owner','billing');
+  assert.equal((await requestAs(f,true)).code,'waiting_for_operations');assert.equal(await unverifiedMark(f),0);
+  assert.equal((await requestAs(f,false)).code,'waiting_for_operations');assert.equal(await unverifiedMark(f),1);
+  await settleAccountOperation(f.env,claim,'finished');
+  // The scheduled cleaner resumes a saved request without a caller.
+  assert.equal((await f.resume()).status,'complete');
+  assert.equal(await unverifiedMark(f),1);assert.deepEqual(await noticeRows(f),[]);
+});
+
+test('an unverified request fails closed when its mark cannot be saved',async t=>{
+  // Without migration 039 nothing is saved at all: the request stays unmade.
+  const f=setup(t);
+  await assert.rejects(requestAs(f,false),/no such column|has no column/i);
+  assert.equal(await f.count('account_deletion_admissions'),0);assert.equal(await f.count('users'),1);
+  assert.equal(f.fixture.exists,true);assert.ok(!f.events.includes('identity-delete'));assert.deepEqual(await noticeRows(f),[]);
+  // With the migration, a failed mark on a request saved earlier stops before
+  // any billing, identity or content change.
+  const g=setup(t);g.db.exec(MIGRATION_039);
+  const claim=await admitAccountOperation(g.env,'owner','billing');
+  assert.equal((await requestAs(g,true)).code,'waiting_for_operations');
+  await settleAccountOperation(g.env,claim,'finished');
+  const prepare=g.db.prepare.bind(g.db);
+  g.db.prepare=sql=>/SET email_unverified=1/.test(sql)?{bind:()=>({run:async()=>{throw Error('synthetic database outage');}})}:prepare(sql);
+  let afterAdmission=0;
+  await assert.rejects(requestAs(g,false,{afterAdmission:async()=>{afterAdmission++;}}),/synthetic database outage/);
+  assert.equal(afterAdmission,0,'nothing runs after a failed mark');
+  assert.equal(g.stub.calls.length,0);assert.equal(await g.count('users'),1);assert.equal(g.fixture.exists,true);
+  assert.equal(await g.count('account_deletion_jobs'),0);
+});
+
+test('the address state must be a boolean and only an owner request can be unverified',async t=>{
+  const f=setup(t);f.db.exec(MIGRATION_039);
+  for(const emailVerified of ['false',0,null,1])await assert.rejects(requestAs(f,emailVerified),/deletion_request_invalid/);
+  await assert.rejects(processAccountDeletion(f.env,{uid:'owner',emailVerified:false}),/deletion_request_invalid/);
+  assert.equal(await f.count('account_deletion_admissions'),0);
 });
 
 test('billing failure preserves identity/content and returns the durable pending reference without diagnostics',async t=>{
@@ -401,8 +523,8 @@ test('actual request handler uses only verified UID, returns 202 for pending and
   // Billing is down for the deletion run and for the renewal stop alike.
   const f=setup(t);f.fixture.renewalStop=true;f.fixture.renewalFails=true;
   const source=readFileSync(new URL('../../api/user/delete.js',import.meta.url),'utf8');
-  const sandbox={Response,processAccountDeletion,stopRenewalsForPendingDeletion,getBearer:request=>request.headers.get('authorization'),
-    verifyFirebaseIdToken:async token=>{if(token!=='valid')throw Error('private auth');return {uid:'owner',payload:{email:'owner@example.test'}};}};
+  const sandbox={Response,processAccountDeletion,stopRenewalsForPendingDeletion,isTokenAddressVerified,getBearer:request=>request.headers.get('authorization'),
+    verifyFirebaseIdToken:async token=>{if(token!=='valid')throw Error('private auth');return {uid:'owner',payload:{email:'owner@example.test',email_verified:true}};}};
   vm.createContext(sandbox);vm.runInContext(source.replace(/^import .*;\n/gm,'').replace('export async function','async function')+'\nglobalThis.handler=onRequest;',sandbox);
   const run=token=>sandbox.handler({env:f.env,request:new Request('https://qa.jobhackai.io/api/user/delete',{
     method:'POST',headers:token?{authorization:token}:{},body:JSON.stringify({uid:'other'})})});
@@ -413,6 +535,263 @@ test('actual request handler uses only verified UID, returns 202 for pending and
   assert.equal(await f.db.prepare('SELECT auth_id FROM account_deletion_admissions').first('auth_id'),'owner');
   f.env.FIREBASE_SERVICE_ACCOUNT_JSON='private invalid credentials';
   const error=await run('valid');assert.equal(error.status,503);assert.ok(!(await error.text()).includes('private invalid'));
+});
+
+// The actual handler with a token whose claims the fixture sets; the token is
+// verified as before. A token that says the address is not verified is
+// checked against the live account (the fixture's Firebase lookup).
+const SIGNED_IN_AT=1800000000;
+const unverifiedClaims=(provider='password',more={})=>({email:'owner@example.test',email_verified:false,
+  auth_time:SIGNED_IN_AT,firebase:{sign_in_provider:provider},...more});
+// The live account as Firebase's accounts:lookup describes it.
+const liveAccount=(more={})=>({email:'owner@example.test',providerUserInfo:[{providerId:'password'}],validSince:String(SIGNED_IN_AT-60),...more});
+function deleteHandler(f,payload,{process=processAccountDeletion}={}) {
+  const source=readFileSync(new URL('../../api/user/delete.js',import.meta.url),'utf8');
+  const sandbox={Response,Promise,processAccountDeletion:process,stopRenewalsForPendingDeletion,isTokenAddressVerified,checkUnverifiedRequester,
+    getBearer:request=>request.headers.get('authorization'),
+    verifyFirebaseIdToken:async token=>{if(token!=='valid')throw Error('private auth');return {uid:'owner',payload};}};
+  vm.createContext(sandbox);vm.runInContext(source.replace(/^import .*;\n/gm,'').replace('export async function','async function')+'\nglobalThis.handler=onRequest;',sandbox);
+  return (token='valid')=>sandbox.handler({env:f.env,request:new Request('https://qa.jobhackai.io/api/user/delete',{
+    method:'POST',headers:token?{authorization:token}:{},body:JSON.stringify({uid:'other',emailVerified:true})})});
+}
+
+test('actual request handler deletes for a signed in owner whose address is not verified, and sends no notice',async t=>{
+  const password={sign_in_provider:'password'},linkedin={sign_in_provider:'oidc.linkedin.com'};
+  for(const [payload,verified,live] of [
+    [unverifiedClaims('password'),false,liveAccount()],
+    [unverifiedClaims('oidc.linkedin.com'),false,liveAccount({providerUserInfo:[{providerId:'oidc.linkedin.com'}]})],
+    [{email:'owner@example.test',email_verified:true,firebase:password},true,{}],
+    [{email:'owner@example.test',firebase:linkedin},true,{}]
+  ]) {
+    const f=setup(t);f.db.exec(MIGRATION_039);f.fixture.activity=live;
+    const run=deleteHandler(f,payload);
+    assert.equal((await run(null)).status,401);assert.equal((await run('bad')).status,401);
+    assert.equal(await f.count('account_deletion_admissions'),0);
+    const response=await run();assert.equal(response.status,200,JSON.stringify(payload));
+    assert.equal((await response.json()).status,'complete');
+    assert.equal(await f.count('users'),0);assert.equal(f.fixture.exists,false);
+    assert.equal(await unverifiedMark(f),verified?0:1,'a body field cannot claim a verified address');
+    assert.deepEqual(await noticeRows(f),verified?[{email:'owner@example.test',state:'pending'}]:[]);
+  }
+});
+
+test('actual request handler deletes an unverified account that has no database record yet',async t=>{
+  const f=setup(t);f.db.exec(MIGRATION_039);f.db.exec("DELETE FROM users WHERE auth_id='owner'");f.fixture.activity=liveAccount();
+  const response=await deleteHandler(f,unverifiedClaims())();
+  assert.equal(response.status,200);assert.equal((await response.json()).status,'complete');
+  assert.equal(f.fixture.exists,false);assert.equal((await f.row()).phase,'complete');assert.equal((await f.row()).user_id,null);
+  assert.equal(await unverifiedMark(f),1);assert.deepEqual(await noticeRows(f),[]);
+});
+
+test('actual request handler answers 503 when an unverified request cannot be marked, after the renewal stop',async t=>{
+  // Migration 039 is missing: nothing is saved, so the stop finds no request.
+  const f=setup(t);f.fixture.renewalStop=true;f.fixture.activity=liveAccount();
+  const response=await deleteHandler(f,unverifiedClaims())();
+  assert.equal(response.status,503);const body=await response.text();
+  assert.ok(!/column|private|sql/i.test(body),'no database detail escapes');
+  assert.ok(f.events.includes('lookup'),'the live account was confirmed first');
+  assert.equal(await f.count('account_deletion_admissions'),0);assert.equal(f.fixture.exists,true);
+  assert.deepEqual(f.events.filter(e=>/^stripe:(POST|DELETE)/.test(e)),[]);assert.deepEqual(await noticeRows(f),[]);
+});
+
+// Review finding: the claim alone can be stale (up to an hour) and Firebase
+// lets a Google sign in take over an unverified password account (same uid,
+// password unlinked). A token that says unverified is therefore checked
+// against the live account, and the mark comes from that check.
+test('the live account check: only the same unverified account with the token sign in method and no later revocation passes',()=>{
+  const claims=unverifiedClaims();
+  const account={email:'owner@example.test',emailVerified:false,providers:['password'],validSince:SIGNED_IN_AT-60};
+  assert.equal(isLiveAccountStillUnverified(claims,account),true);
+  assert.equal(isLiveAccountStillUnverified(claims,{...account,validSince:null}),true,'no revocation on record');
+  assert.equal(isLiveAccountStillUnverified(claims,{...account,validSince:SIGNED_IN_AT}),true,'signed in at the revocation time');
+  assert.equal(isLiveAccountStillUnverified({...claims,email:' Owner@Example.test '},account),true,'addresses compare trimmed and lowercased');
+  assert.equal(isLiveAccountStillUnverified(unverifiedClaims('oidc.linkedin.com'),{...account,providers:['oidc.linkedin.com']}),true);
+  for(const [name,payload,live] of [
+    ['no account',claims,null],
+    ['verified now',claims,{...account,emailVerified:true}],
+    ['verified state unknown',claims,{...account,emailVerified:undefined}],
+    ['another address',claims,{...account,email:'someone@example.test'}],
+    ['no address on the account',claims,{...account,email:null}],
+    ['password unlinked by a Google sign in',claims,{...account,providers:['google.com']}],
+    ['token issued for another sign in method',unverifiedClaims('google.com'),account],
+    ['no sign in method in the token',{...claims,firebase:{}},account],
+    ['token predates a revocation',claims,{...account,validSince:SIGNED_IN_AT+1}],
+    ['malformed revocation time',claims,{...account,validSince:'later'}],
+    ['no sign in time in the token',{...claims,auth_time:undefined},account],
+    ['malformed sign in time',{...claims,auth_time:String(SIGNED_IN_AT)},account],
+    ['no claims',null,account]
+  ]) assert.equal(isLiveAccountStillUnverified(payload,live),false,name);
+});
+
+test('Firebase addressState returns only the address, its state, sign in methods and revocation time',async t=>{
+  const f=setup(t),client=await createFirebaseDeletionClient(credentials,'fixture-project');
+  f.fixture.lookupReply={users:[{localId:'owner',email:'owner@example.test',emailVerified:true,passwordHash:'private-hash',
+    providerUserInfo:[{providerId:'password',rawId:'private'},{providerId:'google.com'},{providerId:'password'}],validSince:'1700000000',disabled:false}]};
+  assert.deepEqual(await client.addressState('owner'),{email:'owner@example.test',emailVerified:true,providers:['password','google.com'],validSince:1700000000});
+  // Firebase leaves out a false or empty field.
+  f.fixture.lookupReply={users:[{localId:'owner'}]};
+  assert.deepEqual(await client.addressState('owner'),{email:null,emailVerified:false,providers:[],validSince:null});
+  f.fixture.lookupReply={};assert.equal(await client.addressState('owner'),null);
+  for(const user of [{emailVerified:'false'},{email:7},{providerUserInfo:'password'},{providerUserInfo:[{}]},{providerUserInfo:[{providerId:''}]},
+    {validSince:1700000000},{validSince:'soon'},{validSince:'-1'},{validSince:'1.5'}]) {
+    f.fixture.lookupReply={users:[{localId:'owner',...user}]};
+    await assert.rejects(client.addressState('owner'),error=>error.message==='identity_response_invalid',JSON.stringify(user));
+  }
+  for(const reply of [{users:[{localId:'other'}]},{users:[{localId:'owner',tenantId:'foreign'}]}]) {
+    f.fixture.lookupReply=reply;await assert.rejects(client.addressState('owner'),/identity_response_invalid/);
+  }
+  f.fixture.lookupReply=null;f.fixture.lookupFails=true;
+  await assert.rejects(client.addressState('owner'),error=>error.message==='identity_request_unconfirmed');
+  assert.equal(f.events.filter(event=>event==='identity-delete'||event.startsWith('stripe:')).length,0);
+});
+
+// What a refused or unconfirmed request leaves behind: nothing.
+async function assertNothingChanged(f,label) {
+  assert.equal(await f.count('account_deletion_admissions'),0,label);assert.equal(await f.count('account_deletion_jobs'),0,label);
+  assert.equal(await f.count('users'),1,label);assert.equal(f.fixture.exists,true,label);
+  assert.ok(!f.events.includes('identity-delete'),label);
+  assert.deepEqual(f.events.filter(e=>e.startsWith('stripe:')),[],label+': no billing call');
+  assert.deepEqual(await noticeRows(f),[],label);
+  assert.equal(await f.count('deleted_auth_ids'),0,label);
+}
+
+test('actual request handler refuses with 401 when the live account is not the unverified account of the token, saving nothing',async t=>{
+  for(const [label,payload,live] of [
+    ['verified on another device since the token was issued',unverifiedClaims(),liveAccount({emailVerified:true})],
+    ['a Google sign in took the account over',unverifiedClaims(),liveAccount({emailVerified:true,providerUserInfo:[{providerId:'google.com'}]})],
+    ['the password was unlinked',unverifiedClaims(),liveAccount({providerUserInfo:[{providerId:'google.com'}]})],
+    ['the address changed',unverifiedClaims(),liveAccount({email:'someone@example.test'})],
+    ['tokens were revoked after this sign in',unverifiedClaims(),liveAccount({validSince:String(SIGNED_IN_AT+1)})],
+    ['the token has no sign in time',unverifiedClaims('password',{auth_time:undefined}),liveAccount()]
+  ]) {
+    const f=setup(t);f.db.exec(MIGRATION_039);f.fixture.renewalStop=true;f.fixture.activity=live;
+    const response=await deleteHandler(f,payload)();
+    assert.equal(response.status,401,label);
+    const body=await response.json();
+    assert.equal(body.code,'sign_in_again',label);assert.equal(body.ok,false);assert.match(body.error,/^Nothing was deleted\..*sign in again/i);
+    assert.ok(!/owner|example\.test|password|google/i.test(JSON.stringify(body)),'no account detail escapes');
+    assert.deepEqual(f.events,['lookup'],label+': one lookup and nothing else');
+    await assertNothingChanged(f,label);
+  }
+  // No account any more.
+  const f=setup(t);f.db.exec(MIGRATION_039);f.fixture.exists=false;
+  const response=await deleteHandler(f,unverifiedClaims())();
+  assert.equal(response.status,401);assert.equal((await response.json()).code,'sign_in_again');
+  assert.equal(await f.count('account_deletion_admissions'),0);assert.deepEqual(f.events,['lookup']);
+});
+
+test('actual request handler answers 503 and saves nothing when the live account cannot be read',async t=>{
+  const cases=[
+    ['the lookup fails',f=>{f.fixture.lookupFails=true;}],
+    ['the lookup times out',f=>{f.stub.restore();const timeout=stubStripeFetch([{match:'oauth2.googleapis.com/token',reply:()=>({json:{access_token:'fixture-token'}})},
+      {match:'accounts:lookup',reply:()=>{f.events.push('lookup');throw new DOMException('The operation timed out.','TimeoutError');}}]);t.after(()=>timeout.restore());}],
+    ['the lookup answer is malformed',f=>{f.fixture.activity=liveAccount({validSince:'soon'});}],
+    ['the lookup names another account',f=>{f.fixture.lookupReply={users:[{localId:'other',email:'owner@example.test'}]};}],
+    ['the Admin credentials are refused',f=>{f.stub.restore();const refused=stubStripeFetch([{match:'oauth2.googleapis.com/token',reply:()=>({status:400,json:{error:'invalid_grant'}})}]);t.after(()=>refused.restore());}],
+    ['the Admin credentials are missing',f=>{delete f.env.FIREBASE_SERVICE_ACCOUNT_JSON;}]
+  ];
+  for(const [label,arrange] of cases) {
+    const f=setup(t);f.db.exec(MIGRATION_039);f.fixture.renewalStop=true;f.fixture.activity=liveAccount();arrange(f);
+    const response=await deleteHandler(f,unverifiedClaims())();
+    assert.equal(response.status,503,label);
+    const body=await response.json();
+    assert.equal(body.code,'sign_in_check_unavailable',label);assert.match(body.error,/^Nothing was deleted\./);
+    assert.ok(!/private|grant|timed out|identity_/i.test(JSON.stringify(body)),'no provider detail escapes');
+    await assertNothingChanged(f,label);
+  }
+});
+
+// Second review: a press repeated after the account is already gone (the
+// answer of a completed deletion was lost, or its cleanup stopped part way)
+// can only send the cached unverified token. The saved request goes on as
+// before and keeps its own mark; no false "Nothing was deleted".
+test('a press repeated once the account is gone continues the saved request and keeps its mark',async t=>{
+  const verifiedClaims={email:'owner@example.test',email_verified:true,firebase:{sign_in_provider:'password'},auth_time:SIGNED_IN_AT};
+  for(const [label,first,stopCleanup,mark,notices] of [
+    ['an unverified deletion that completed',unverifiedClaims(),false,1,[]],
+    ['an unverified deletion whose cleanup stopped after sign in was removed',unverifiedClaims(),true,1,[]],
+    ['a verified deletion whose cleanup stopped after sign in was removed',verifiedClaims,true,0,[{email:'owner@example.test',state:'pending'}]]
+  ]) {
+    const f=setup(t);f.db.exec(MIGRATION_039);f.fixture.activity=liveAccount();
+    const remove=f.kv.delete;if(stopCleanup)f.kv.delete=async()=>{throw Error('private KV diagnostic');};
+    const answer=await deleteHandler(f,first)();const body=await answer.json();
+    assert.equal(body.identityRemoved,true,label);assert.equal(f.fixture.exists,false,label);
+    if(stopCleanup){assert.equal(answer.status,202,label);assert.equal(body.code,'cleanup_pending',label);assert.equal((await f.row()).phase,'identity_removed',label);}
+    else assert.equal(answer.status,200,label);
+    f.kv.delete=remove;
+    const deletes=f.events.filter(e=>e==='identity-delete').length;
+    const again=await deleteHandler(f,unverifiedClaims())();
+    assert.equal(again.status,200,label);assert.equal((await again.json()).status,'complete',label);
+    assert.equal(f.events.filter(e=>e==='identity-delete').length,deletes,label+': sign in is not removed twice');
+    assert.equal((await f.row()).phase,'complete',label);assert.equal(await f.count('users'),0,label);
+    assert.equal(await unverifiedMark(f),mark,label+': the saved request keeps its own mark');
+    assert.deepEqual(await noticeRows(f),notices,label);
+  }
+});
+
+test('a refused press still reasserts the renewal stop of a request saved earlier, and saves nothing new',async t=>{
+  for(const [label,arrange,status] of [
+    ['the address was verified on another device since',f=>{f.fixture.activity=liveAccount({emailVerified:true});},401],
+    ['the live account cannot be read',f=>{f.fixture.lookupFails=true;},503]
+  ]) {
+    // The first press is saved and held behind earlier work, with renewal off.
+    const f=setup(t);f.db.exec(MIGRATION_039);await admitAccountOperation(f.env,'owner','billing');
+    f.fixture.renewalStop=true;f.fixture.activity=liveAccount();
+    const first=await deleteHandler(f,unverifiedClaims())();
+    assert.equal(first.status,202,label);assert.equal(f.fixture.sub.cancel_at_period_end,true,label);
+    // Renewal was turned back on outside the app; the next press is refused.
+    f.fixture.sub.cancel_at_period_end=false;arrange(f);
+    const refused=await deleteHandler(f,unverifiedClaims())();
+    assert.equal(refused.status,status,label);
+    assert.equal(f.fixture.sub.cancel_at_period_end,true,label+': the stop was reasserted');
+    assert.equal(await f.count('account_deletion_admissions'),1,label);assert.equal(await f.count('account_deletion_jobs'),0,label);
+    assert.equal(f.fixture.exists,true,label);assert.equal(f.fixture.sub.status,'active',label);
+  }
+});
+
+test('a token that says verified is taken as before: no lookup, and the request is not marked',async t=>{
+  for(const payload of [{email:'owner@example.test',email_verified:true,firebase:{sign_in_provider:'password'},auth_time:SIGNED_IN_AT},
+    {email:'owner@example.test',firebase:{sign_in_provider:'oidc.linkedin.com'}}]) {
+    const f=setup(t);f.db.exec(MIGRATION_039);
+    const seen=[];
+    const response=await deleteHandler(f,payload,{process:async(env,options)=>{seen.push(options.emailVerified);
+      return {ok:true,status:'complete',reference:'fixture-reference',identityRemoved:true,message:'done'};}})();
+    assert.equal(response.status,200);assert.deepEqual(seen,[true]);
+    assert.deepEqual(f.stub.calls.map(call=>call.url),[],'no Firebase or other request');
+  }
+  // With the real deletion, the only lookups are the deletion's own.
+  const counted=[];
+  for(const payload of [{email:'owner@example.test',email_verified:true,firebase:{sign_in_provider:'password'}},unverifiedClaims()]) {
+    const f=setup(t);f.db.exec(MIGRATION_039);f.fixture.activity=liveAccount();
+    assert.equal((await deleteHandler(f,payload)()).status,200);
+    counted.push(f.events.filter(e=>e==='lookup').length);
+  }
+  assert.equal(counted[1],counted[0]+1,'exactly one extra lookup, for the unverified token only');
+});
+
+// Review finding: deleting an unverified account must not take the free
+// trial away from whoever really owns that address. Its tombstone keeps the
+// address hash only when the account used a trial or paid.
+test('an unverified deletion leaves the address free for a trial unless the account used one or paid',async t=>{
+  const laterAccount=f=>isTrialEligible(f.env,'later-account','owner@example.test');
+  const tombstone=f=>f.db.prepare("SELECT email FROM deleted_auth_ids WHERE auth_id='owner'").first('email');
+  const hash=await tombstoneEmailHash('owner@example.test');
+  for(const [label,verified,arrange,keeps] of [
+    ['unverified, no trial and no payment',false,()=>{},false],
+    ['unverified, a trial was used',false,f=>f.db.exec("UPDATE users SET trial_ends_at='2026-12-01T00:00:00Z'"),true],
+    ['unverified, paid before',false,f=>f.db.exec('UPDATE users SET has_ever_paid=1'),true],
+    ['unverified, a Stripe customer on record',false,f=>f.db.exec("UPDATE users SET stripe_customer_id='cus_owner'"),true],
+    ['unverified, a subscription on record',false,f=>f.db.exec("UPDATE users SET stripe_subscription_id='sub_owner',plan='trial',subscription_status='trialing'"),true],
+    ['unverified, a Stripe customer cached only',false,f=>f.kv.put('cusByUid:owner','cus_owner'),true],
+    ['verified, no trial and no payment',true,()=>{},true]
+  ]) {
+    const f=setup(t);f.db.exec(MIGRATION_039);f.db.exec('UPDATE users SET stripe_customer_id=NULL');await arrange(f);
+    assert.equal(await laterAccount(f),true,label+': eligible before');
+    assert.equal((await requestAs(f,verified)).status,'complete',label);
+    assert.equal(await f.count('deleted_auth_ids'),1,label+': the uid tombstone is always written');
+    assert.equal(await tombstone(f),keeps?hash:null,label);
+    assert.equal(await laterAccount(f),!keeps,label+': a later account with that address');
+  }
 });
 
 test('a bounded wait does not wait for an operation whose outcome is uncertain',async t=>{
@@ -448,8 +827,8 @@ test('a saved request held by an uncertain operation stops renewals once, withou
 const handlerFor=(f,{wait=50}={})=>{
   const source=readFileSync(new URL('../../api/user/delete.js',import.meta.url),'utf8');
   const sandbox={Response,Promise,processAccountDeletion:(env,options)=>f.process?f.process(env,options):processAccountDeletion(env,options),
-    stopRenewalsForPendingDeletion,getBearer:request=>request.headers.get('authorization'),
-    verifyFirebaseIdToken:async()=>({uid:'owner',payload:{email:'owner@example.test'}})};
+    stopRenewalsForPendingDeletion,isTokenAddressVerified,getBearer:request=>request.headers.get('authorization'),
+    verifyFirebaseIdToken:async()=>({uid:'owner',payload:{email:'owner@example.test',email_verified:true}})};
   vm.createContext(sandbox);vm.runInContext(source.replace(/^import .*;\n/gm,'').replace('export async function','async function').replace('const OPERATIONS_WAIT_MS=8000','const OPERATIONS_WAIT_MS='+wait)+'\nglobalThis.handler=onRequest;',sandbox);
   return ()=>sandbox.handler({env:f.env,request:new Request('https://qa.jobhackai.io/api/user/delete',{method:'POST',headers:{authorization:'valid'}})});
 };
@@ -526,7 +905,10 @@ test('a late writer cannot undo the renewal stop: the next billing event for the
   // owned checkout that was already open completes into a new subscription.
   const f=await savedRequest(t,{state:'active'});
   f.fixture.checkouts=[{id:'cs_test_open',customer:'cus_owner',status:'open',mode:'subscription',payment_status:'unpaid',metadata:{firebaseUid:'owner',environment:'qa'}}];
-  assert.equal(await stop(f),'stopped_checkout_open','an open checkout is reported, not hidden');
+  // The request closes an open checkout of the owner at once (owner decision O10).
+  assert.equal(await stop(f),'stopped_checkout_closed','an open checkout is closed and the owner is told');
+  assert.equal(f.fixture.checkouts[0].status,'expired');
+  // Suppose it had completed first, in a race with the request.
   f.fixture.sub.cancel_at_period_end=false;
   f.fixture.lateSubs=[{id:'sub_late',customer:'cus_owner',status:'active',metadata:{firebaseUid:'owner',environment:'qa'}}];
   f.fixture.checkouts[0].status='complete';f.fixture.checkouts[0].payment_status='paid';
@@ -548,7 +930,9 @@ test('a late writer cannot undo the renewal stop: the next billing event for the
   assert.deepEqual(await reassertRenewalStopForWebhook(g.env,'owner'),{retry:false,renewals:'not_applicable'});assert.equal(g.stub.calls.length,0);
   const source=readFileSync(new URL('../../api/stripe-webhook.js',import.meta.url),'utf8');
   assert.equal(source.split("return noop('account_deletion_pending_or_deleted')").length-1,0,'every fenced webhook path reasserts the stop');
-  assert.equal(source.split('return fencedByDeletion(env, uid)').length-1,5);
+  assert.equal(source.split('return fencedByDeletion(env, uid)').length-1,4);
+  // A completed checkout first settles a payment made after the request (O10).
+  assert.equal(source.split('return late || fencedByDeletion(env, uid)').length-1,1);
 });
 
 test('a deletion run marked as at work never puts the renewal stop off',async t=>{
@@ -617,9 +1001,29 @@ test('what cannot be proven or is merely open is reported exactly, never as a st
   // account or environment is not this account's to report.
   const c=await savedRequest(t);c.fixture.sub.status='canceled';
   c.fixture.checkouts=[{id:'cs_test_open',customer:'cus_owner',status:'open',mode:'subscription',payment_status:'unpaid',metadata:{firebaseUid:'owner',environment:'qa'}}];
-  assert.equal(await stop(c),'checkout_open');assert.equal(stripeWrites(c).length,0);
-  c.fixture.checkouts[0].metadata={firebaseUid:'owner',environment:'dev'};assert.equal(await stop(c),'none');
-  c.fixture.checkouts[0].metadata={firebaseUid:'someone-else',environment:'qa'};assert.equal(await stop(c),'none');
+  // An open checkout that cannot be closed is reported as open, and the next
+  // billing event tries again; once closed it is reported as closed.
+  c.fixture.expireFails=true;
+  assert.equal(await stop(c),'checkout_open');assert.equal(c.fixture.checkouts[0].status,'open');
+  assert.deepEqual(await reassertRenewalStopForWebhook(c.env,'owner'),{retry:true,renewals:'checkout_open'});
+  c.fixture.expireFails=false;
+  assert.equal(await stop(c),'checkout_closed');assert.equal(c.fixture.checkouts[0].status,'expired');
+  // A pack checkout is closed the same way.
+  c.fixture.checkouts[0]={...c.fixture.checkouts[0],mode:'payment',status:'open'};
+  assert.equal(await stop(c),'checkout_closed');assert.equal(c.fixture.checkouts[0].status,'expired');
+  assert.deepEqual(stripeWrites(c),Array(4).fill('stripe:POST:/v1/checkout/sessions/cs_test_open/expire'),'only the owner\'s checkout is written');
+  // A checkout paid in the moment before it could be closed is not called
+  // closed (its billing event refunds it) and is not tried again.
+  const race=await savedRequest(t);race.fixture.sub.status='canceled';race.fixture.completeOnExpire=true;
+  race.fixture.checkouts=[{id:'cs_test_open',customer:'cus_owner',status:'open',mode:'payment',payment_status:'unpaid',metadata:{firebaseUid:'owner',environment:'qa'}}];
+  assert.equal(await stop(race),'none');assert.equal(race.fixture.checkouts[0].status,'complete');
+  for (const [metadata,over] of [[{firebaseUid:'owner',environment:'dev'}],[{firebaseUid:'someone-else',environment:'qa'}],[{environment:'qa'}],
+    [{firebaseUid:'owner',environment:'qa'},{customer:'cus_other'}],[{firebaseUid:'owner',environment:'qa'},{mode:'setup'}],
+    [{firebaseUid:'owner',environment:'qa'},{client_reference_id:'someone-else'}]]) {
+    const before=stripeWrites(c).length;
+    c.fixture.checkouts[0]={...c.fixture.checkouts[0],customer:'cus_owner',mode:'subscription',client_reference_id:null,status:'open',metadata,...over};
+    assert.equal(await stop(c),'none');assert.equal(stripeWrites(c).length,before,'another account\'s or environment\'s checkout is left alone');
+  }
   // An outage is not a schedule refusal: the scheduled change is kept.
   const d=await savedRequest(t);d.fixture.sub.schedule='sub_sched_owner';d.fixture.writeFails=true;
   assert.equal(await stop(d),'unconfirmed');assert.equal(d.fixture.sub.schedule,'sub_sched_owner');
@@ -657,8 +1061,8 @@ test('actual request handler stops renewals for a held request and says so, for 
   const f=setup(t),claim=await admitAccountOperation(f.env,'owner','billing');await settleAccountOperation(f.env,claim,'uncertain');
   f.fixture.renewalStop=true;
   const source=readFileSync(new URL('../../api/user/delete.js',import.meta.url),'utf8');
-  const sandbox={Response,Promise,processAccountDeletion,stopRenewalsForPendingDeletion,getBearer:request=>request.headers.get('authorization'),
-    verifyFirebaseIdToken:async()=>({uid:'owner',payload:{email:'owner@example.test'}})};
+  const sandbox={Response,Promise,processAccountDeletion,stopRenewalsForPendingDeletion,isTokenAddressVerified,getBearer:request=>request.headers.get('authorization'),
+    verifyFirebaseIdToken:async()=>({uid:'owner',payload:{email:'owner@example.test',email_verified:true}})};
   vm.createContext(sandbox);vm.runInContext(source.replace(/^import .*;\n/gm,'').replace('export async function','async function')+'\nglobalThis.handler=onRequest;',sandbox);
   const run=()=>sandbox.handler({env:f.env,request:new Request('https://qa.jobhackai.io/api/user/delete',{
     method:'POST',headers:{authorization:'valid'},body:JSON.stringify({uid:'other',customer:'cus_other'})})});
@@ -674,8 +1078,8 @@ test('actual request handler stops renewals for a held request and says so, for 
 test('actual request handler waits for an earlier operation, holds the invocation and answers complete',async t=>{
   const f=setup(t),claim=await admitAccountOperation(f.env,'owner','billing');
   const source=readFileSync(new URL('../../api/user/delete.js',import.meta.url),'utf8');
-  const sandbox={Response,Promise,processAccountDeletion,stopRenewalsForPendingDeletion,getBearer:request=>request.headers.get('authorization'),
-    verifyFirebaseIdToken:async()=>({uid:'owner',payload:{email:'owner@example.test'}})};
+  const sandbox={Response,Promise,processAccountDeletion,stopRenewalsForPendingDeletion,isTokenAddressVerified,getBearer:request=>request.headers.get('authorization'),
+    verifyFirebaseIdToken:async()=>({uid:'owner',payload:{email:'owner@example.test',email_verified:true}})};
   vm.createContext(sandbox);vm.runInContext(source.replace(/^import .*;\n/gm,'').replace('export async function','async function')+'\nglobalThis.handler=onRequest;',sandbox);
   const holds=[];let held=0;
   const context={env:f.env,waitUntil(p){held++;holds.push(Promise.resolve(p).then(()=>{held--;}));},
@@ -689,10 +1093,24 @@ test('actual request handler waits for an earlier operation, holds the invocatio
   assert.equal(await f.count('users'),0);
 });
 
-test('actual account UI keeps trying by itself while earlier activity finishes, then completes',async()=>{
+// The dialog and its request live in one shared script, loaded by account
+// settings and by the verify email page. The tests run the actual file.
+const DIALOG_SCRIPT=readFileSync(new URL('../../../../js/account-deletion-dialog-v1.js',import.meta.url),'utf8');
+function deletionUi(sandbox) {
+  vm.createContext(sandbox);vm.runInContext(DIALOG_SCRIPT,sandbox);
+  return sandbox.window.JobHackAIAccountDeletion;
+}
+
+test('account settings opens the shared deletion dialog with its own defaults and keeps no copy',()=>{
   const html=readFileSync(new URL('../../../../account-setting.html',import.meta.url),'utf8');
-  const marker="document.getElementById('delete-modal-confirm').addEventListener('click', async function() {";
-  const body=html.slice(html.indexOf(marker)+marker.length).split('\n      });\n    }\n  </script>')[0];
+  assert.match(html,/<script src="js\/account-deletion-dialog-v1\.js"><\/script>/);
+  assert.match(html,/window\.JobHackAIAccountDeletion\.open\(\);/);
+  for(const copied of ['delete-modal-confirm','/api/user/delete','Check Deletion Status'])assert.ok(!html.includes(copied),copied);
+  // A new file name, never an address an earlier release used.
+  assert.ok(!/account-deletion-dialog-v1\.js\?/.test(html));
+});
+
+test('actual account UI keeps trying by itself while earlier activity finishes, then completes',async()=>{
   const make=replies=>{
     const alerts=[],calls=[],texts=[],state={now:0,text:''};
     const button={get textContent(){return state.text;},set textContent(v){state.text=v;texts.push(v);}};
@@ -702,17 +1120,17 @@ test('actual account UI keeps trying by itself while earlier activity finishes, 
         getCurrentUser:()=>({getIdToken:async()=>'fixture'}),signOut:async()=>calls.push('signout')}},
       fetch:async()=>{calls.push('fetch');state.now+=1000;const r=replies.length>1?replies.shift():replies[0];
         return Response.json(r,{status:r.status==='pending'?202:200});}};
-    vm.createContext(sandbox);vm.runInContext('globalThis.click=async function(){'+body+'};',sandbox);
-    return {alerts,calls,texts,button,sandbox,state};
+    const ui=deletionUi(sandbox);
+    return {alerts,calls,texts,button,sandbox,state,click:()=>ui.requestDeletion(button)};
   };
   const waiting={status:'pending',code:'waiting_for_operations',identityRemoved:false,message:'Saved and waiting',reference:'fixture-reference'};
   const a=make([waiting,waiting,{status:'complete',identityRemoved:true}]);
-  await a.sandbox.click.call(a.button);
+  await a.click();
   assert.equal(a.calls.filter(x=>x==='fetch').length,3);assert.equal(a.alerts.length,0,'no dead end dialog while it keeps trying');
   assert.equal(a.calls.filter(x=>x==='signout').length,1);assert.equal(a.sandbox.window.location.href,'index.html');
   assert.ok(a.texts.some(x=>/finishing/i.test(x)),'progress is visible');
   const b=make([waiting]);
-  await b.sandbox.click.call(b.button);
+  await b.click();
   const tries=b.calls.filter(x=>x==='fetch').length;
   assert.ok(tries>=2 && tries<=40,'retries are bounded: '+tries);assert.ok(b.state.now<=150000,'gives up within the limit');
   assert.equal(b.alerts.length,1);assert.match(b.alerts[0],/fixture-reference/);
@@ -720,28 +1138,143 @@ test('actual account UI keeps trying by itself while earlier activity finishes, 
   assert.equal(b.sandbox.window.location.href,'unchanged');
   const d=make([waiting,{status:'error'}]);
   d.sandbox.fetch=(inner=>async()=>{const r=await inner();return d.calls.filter(x=>x==='fetch').length>1?Response.json({error:'private'},{status:503}):r;})(d.sandbox.fetch);
-  await d.sandbox.click.call(d.button);
+  await d.click();
   assert.equal(d.alerts.length,1);assert.match(d.alerts[0],/Saved and waiting/);assert.match(d.alerts[0],/fixture-reference/);
   assert.equal(d.button.textContent,'Check Deletion Status','a later failure still shows the saved request');
   const c=make([{status:'pending',code:'execution_in_progress',identityRemoved:false,message:'Review',reference:'fixture-reference'}]);
-  await c.sandbox.click.call(c.button);
+  await c.click();
   assert.equal(c.calls.filter(x=>x==='fetch').length,1,'other pending reasons are not retried');assert.equal(c.alerts.length,1);
 });
 
 test('actual account UI preserves pending sign-in and never labels unfinished cleanup deleted',async()=>{
-  const html=readFileSync(new URL('../../../../account-setting.html',import.meta.url),'utf8');
-  const marker="document.getElementById('delete-modal-confirm').addEventListener('click', async function() {";
-  const body=html.slice(html.indexOf(marker)+marker.length).split('\n      });\n    }\n  </script>')[0];
   for(const [status,removed,signouts] of [['pending',false,0],['pending',null,0],['pending',true,1],['complete',true,1]]) {
     const alerts=[],calls=[],button={},sandbox={alert:text=>alerts.push(text),console:{error(){}},
       localStorage:{clear:()=>calls.push('clear')},window:{location:{href:'unchanged'},FirebaseAuthManager:{
         getCurrentUser:()=>({getIdToken:async()=> 'fixture'}),signOut:async()=>calls.push('signout')}},
       fetch:async()=>Response.json({status,identityRemoved:removed,message:'Pending cleanup',reference:'fixture-reference'},{status:status==='pending'?202:200})};
-    vm.createContext(sandbox);vm.runInContext('globalThis.click=async function(){'+body+'};',sandbox);
-    await sandbox.click.call(button);assert.equal(calls.filter(x=>x==='signout').length,signouts);
+    await deletionUi(sandbox).requestDeletion(button);assert.equal(calls.filter(x=>x==='signout').length,signouts);
     if(status==='pending') {assert.equal(alerts.length,1);assert.match(alerts[0],/fixture-reference/);}
     if(!signouts){assert.equal(button.textContent,'Check Deletion Status');assert.equal(sandbox.window.location.href,'unchanged');}
+    else {assert.deepEqual(calls,['signout','clear']);assert.equal(sandbox.window.location.href,'index.html');}
   }
+});
+
+test('the verify page runs the same request with its own sign in and its own completion',async()=>{
+  for(const [status,removed,done] of [['complete',true,1],['pending',true,0],['pending',false,0]]) {
+    const alerts=[],calls=[],button={},requests=[];
+    const sandbox={alert:text=>alerts.push(text),console:{error(){}},localStorage:{clear:()=>calls.push('clear')},
+      // The page passes its own auth module; the global one is not used.
+      window:{location:{href:'unchanged'},FirebaseAuthManager:{getCurrentUser:()=>{throw Error('global auth used');}}},
+      fetch:async(url,init)=>{requests.push([url,init.method,init.headers.Authorization]);
+        return Response.json({status,identityRemoved:removed,message:'Server wording',reference:'fixture-reference'},{status:status==='pending'?202:200});}};
+    await deletionUi(sandbox).requestDeletion(button,{completion:'login',
+      getUser:()=>({getIdToken:async()=>'page-token'}),signOut:async()=>calls.push('signout'),
+      onComplete:data=>calls.push('done:'+data.message)});
+    assert.deepEqual(requests,[['/api/user/delete','POST','Bearer page-token']]);
+    if(done)assert.deepEqual(calls,['signout','clear','done:Server wording']);
+    else if(removed){assert.deepEqual(calls,['signout','clear']);assert.equal(sandbox.window.location.href,'/login.html');}
+    else {assert.deepEqual(calls,[]);assert.equal(button.textContent,'Check Deletion Status');}
+    assert.equal(alerts.length,status==='pending'?1:0,'a held request shows its saved message, as on account settings');
+    if(alerts.length)assert.match(alerts[0],/Server wording[\s\S]*fixture-reference/);
+  }
+  // No sign in: nothing is sent and the person is sent to log in.
+  const alerts=[],sandbox={alert:text=>alerts.push(text),console:{error(){}},window:{location:{href:'unchanged'}},
+    fetch:async()=>{throw Error('no request without a sign in');}};
+  await deletionUi(sandbox).requestDeletion({},{getUser:()=>null});
+  assert.equal(alerts.length,1);assert.equal(sandbox.window.location.href,'/login.html');
+});
+
+// Review finding: the deletion request carries a token refreshed for it, so
+// that the server sees the account as it is now, and a server that asks for
+// a new sign in (a token that no longer matches the live account) is shown
+// as such, with nothing deleted.
+test('the deletion request asks for a fresh token first, and falls back to the current one when a refresh fails',async()=>{
+  const run=async(replies,getIdToken)=>{
+    const tokens=[],requests=[],alerts=[];
+    const sandbox={alert:text=>alerts.push(text),console:{error(){}},localStorage:{clear(){}},setTimeout:(fn)=>setTimeout(fn,0),
+      window:{location:{href:'unchanged'}},
+      fetch:async(url,init)=>{requests.push(init.headers.Authorization);const r=replies.length>1?replies.shift():replies[0];
+        return Response.json(r,{status:r.status==='pending'?202:200});}};
+    await deletionUi(sandbox).requestDeletion({},{getUser:()=>({getIdToken:async force=>{tokens.push(force===true);return getIdToken(force);}}),
+      signOut:async()=>{},onComplete(){}});
+    return {tokens,requests,alerts};
+  };
+  const waiting={status:'pending',code:'waiting_for_operations',identityRemoved:false,message:'Saved and waiting',reference:'fixture-reference'};
+  const fresh=await run([waiting,{status:'complete',identityRemoved:true}],force=>force?'fresh-token':'cached-token');
+  assert.deepEqual(fresh.tokens,[true,false],'the first request of a press is refreshed, its automatic retries reuse it');
+  assert.deepEqual(fresh.requests,['Bearer fresh-token','Bearer cached-token']);
+  const offline=await run([{status:'complete',identityRemoved:true}],force=>{if(force)throw Error('refresh failed');return 'cached-token';});
+  assert.deepEqual(offline.tokens,[true,false]);assert.deepEqual(offline.requests,['Bearer cached-token']);assert.deepEqual(offline.alerts,[]);
+});
+
+test('a request the server asks to sign in again for ends the session and says so, with the server text and nothing deleted',async()=>{
+  const signInAgain={ok:false,code:'sign_in_again',error:'Server <b>wording</b>'};
+  const make=(reply,status)=>{
+    const alerts=[],calls=[],button={};
+    const sandbox={alert:text=>alerts.push(text),console:{error(){}},localStorage:{clear:()=>calls.push('clear')},
+      window:{location:{href:'unchanged'}},fetch:async()=>{calls.push('fetch');return Response.json(reply,{status});}};
+    return {alerts,calls,button,sandbox,ui:deletionUi(sandbox)};
+  };
+  // With a handler (the dialog passes one): the handler gets the text.
+  const a=make(signInAgain,401),shown=[];
+  await a.ui.requestDeletion(a.button,{getUser:()=>({getIdToken:async()=>'token'}),signOut:async()=>a.calls.push('signout'),
+    onSignInAgain:text=>shown.push(text),onComplete:()=>a.calls.push('complete')});
+  assert.deepEqual(shown,['Server <b>wording</b>']);assert.deepEqual(a.calls,['fetch','signout'],'one request, then sign out; nothing cleared');
+  assert.deepEqual(a.alerts,[]);assert.equal(a.sandbox.window.location.href,'unchanged');
+  // Without one: an alert with the text, then the login page.
+  const b=make({ok:false,code:'sign_in_again'},401);
+  await b.ui.requestDeletion(b.button,{getUser:()=>({getIdToken:async()=>'token'}),signOut:async()=>{throw Error('offline');}});
+  assert.equal(b.alerts.length,1);assert.match(b.alerts[0],/^Nothing was deleted\..*sign in again/i);assert.equal(b.sandbox.window.location.href,'/login.html');
+  // Any other refusal is still an error, and the button can be pressed again.
+  for(const [reply,status] of [[{error:'Invalid token'},401],[{ok:false,code:'sign_in_check_unavailable',error:'Nothing was deleted. Try later.'},503]]) {
+    const c=make(reply,status);
+    await c.ui.requestDeletion(c.button,{getUser:()=>({getIdToken:async()=>'token'}),signOut:async()=>c.calls.push('signout'),onSignInAgain:()=>c.calls.push('again')});
+    assert.equal(c.alerts.length,1);assert.ok(c.alerts[0].includes(reply.error));
+    assert.deepEqual(c.calls,['fetch']);assert.equal(c.button.textContent,'Delete My Account');assert.equal(c.button.disabled,false);
+  }
+});
+
+// QA-F34 shows an unpaid balance before confirmation. Its endpoint may not be
+// deployed yet: any failure, 404 or slow answer shows nothing extra.
+test('the dialog states an unpaid balance only from a known positive amount',()=>{
+  const ui=deletionUi({window:{},console});
+  const text=answer=>ui.unpaidBalanceText(answer);
+  const tail=' Deleting your account cancels this balance, and you will not be charged for it.';
+  assert.equal(text({ok:true,unpaid:{known:true,amounts:[{currency:'usd',amountDue:1234}]}}),'Unpaid balance: $12.34.'+tail);
+  assert.equal(text({ok:true,unpaid:{known:true,amounts:[{currency:'usd',amountDue:1234},{currency:'usd',amountDue:0},{currency:'jpy',amountDue:300}]}}),
+    'Unpaid balance: $12.34 and ¥300.'+tail);
+  for(const answer of [null,{},{ok:false,unpaid:{known:true,amounts:[{currency:'usd',amountDue:1234}]}},{ok:true,unpaid:{known:false}},
+    {ok:true,unpaid:{known:true,amounts:[]}},{ok:true,unpaid:{known:true,amounts:[{currency:'usd',amountDue:0}]}},
+    {ok:true,unpaid:{known:true,amounts:[{currency:'usd',amountDue:-5}]}},{ok:true,unpaid:{known:true,amounts:[{currency:'usd',amountDue:'1234'}]}},
+    {ok:true,unpaid:{known:'yes',amounts:[{currency:'usd',amountDue:1234}]}},{ok:true,unpaid:{known:true,amounts:'1234'}}]) {
+    assert.equal(text(answer),'',JSON.stringify(answer));
+  }
+  assert.equal(text({ok:true,unpaid:{known:true,amounts:[{currency:'not a currency',amountDue:1234}]}}),'This account has an unpaid balance.'+tail);
+});
+
+test('the unpaid balance check asks with the bearer token and gives up quietly',async()=>{
+  const waits=[];
+  const make=reply=>{
+    const requests=[];
+    // The 5 second limit is kept, only shortened for the test.
+    const sandbox={window:{},console,AbortController,clearTimeout,
+      setTimeout:(fn,ms)=>{waits.push(ms);return setTimeout(fn,ms===5000?20:ms);},
+      fetch:async(url,init)=>{requests.push([url,init.method,init.headers.Authorization,typeof init.signal]);return reply(init);}};
+    return {requests,ui:deletionUi(sandbox)};
+  };
+  const user={getIdToken:async()=>'fixture-token'};
+  const ok=make(()=>Response.json({ok:true,unpaid:{known:true,amounts:[{currency:'usd',amountDue:250}]}}));
+  assert.match(await ok.ui.loadUnpaidBalance(user),/^Unpaid balance: \$2\.50\./);
+  assert.deepEqual(ok.requests,[['/api/user/delete-preview','GET','Bearer fixture-token','object']]);
+  assert.ok(waits.includes(5000),'the wait is bounded at 5 seconds');
+  for(const reply of [()=>new Response('not found',{status:404}),()=>Response.json({ok:true,unpaid:{known:false}}),
+    ()=>{throw Error('offline');},()=>new Response('<html>',{status:200}),()=>Response.json({error:'private'},{status:503}),
+    init=>new Promise((_,reject)=>init.signal.addEventListener('abort',()=>reject(Error('aborted')))),
+    ()=>new Promise(()=>{})]) {
+    assert.equal(await make(reply).ui.loadUnpaidBalance(user),'');
+  }
+  assert.equal(await make(()=>{throw Error('not asked');}).ui.loadUnpaidBalance(null),'');
+  assert.equal(await make(()=>{throw Error('not asked');}).ui.loadUnpaidBalance({getIdToken:async()=>{throw Error('expired');}}),'');
 });
 
 async function seedTrackedVoiceCall(f,{id='call-attempt',sessionId='voice-interview',state='active'}={}) {
@@ -794,4 +1327,83 @@ test('inactivity rechecks returning-user activity before closing a tracked voice
   assert.equal(f.events.includes('voice-hangup'),false);
   assert.equal(await f.db.prepare("SELECT state FROM voice_provider_calls").first('state'),'active');
   assert.equal(await f.count('account_deletion_admissions'),0);
+});
+
+// Owner decision O9 (QA-F34) with the real processor: the unpaid invoice of a
+// past due subscription is voided after the cancellation and before the sign
+// in is removed; while a request is held it is only kept from being collected.
+const unpaidInvoice=()=>({id:'in_owner',customer:'cus_owner',status:'open',currency:'usd',amount_remaining:1700,amount_paid:0,auto_advance:true,
+  parent:{type:'subscription_details',subscription_details:{subscription:'sub_owner',metadata:{environment:'qa'}}}});
+test('an unpaid invoice no longer holds an owner deletion: it is voided after the cancellation, then the sign in goes',async t=>{
+  const f=setup(t);f.fixture.sub.status='past_due';f.fixture.invoices=[unpaidInvoice()];
+  assert.equal((await f.run()).status,'complete');
+  assert.equal(f.fixture.invoices[0].status,'void');
+  const order=['stripe:DELETE:/v1/subscriptions/sub_owner','stripe:POST:/v1/invoices/in_owner/void','identity-delete'].map(e=>f.events.indexOf(e));
+  assert.ok(order.every(i=>i>=0) && order[0]<order[1] && order[1]<order[2],'cancel, then void, then remove the sign in');
+});
+test('a held owner request keeps its unpaid invoice from being collected and voids nothing',async t=>{
+  const f=setup(t);await admitAccountOperation(f.env,'owner','billing');f.fixture.renewalStop=true;
+  f.fixture.sub.status='past_due';f.fixture.invoices=[unpaidInvoice()];
+  assert.equal((await f.run()).code,'waiting_for_operations');
+  assert.equal(await stopRenewalsForPendingDeletion(f.env,{uid:'owner'}),'stopped');
+  assert.equal(f.fixture.invoices[0].auto_advance,false);assert.equal(f.fixture.invoices[0].status,'open');
+  assert.ok(!f.events.some(e=>e.includes('/void')||e.startsWith('stripe:DELETE')||e==='identity-delete'));
+});
+test('a held request whose invoice pause cannot be confirmed says so, not that renewal is on, and billing events retry it',async t=>{
+  const f=setup(t);await admitAccountOperation(f.env,'owner','billing');f.fixture.renewalStop=true;
+  f.fixture.sub.status='past_due';f.fixture.invoices=[unpaidInvoice()];f.fixture.invoicePauseFails=true;
+  assert.equal((await f.run()).code,'waiting_for_operations');
+  assert.equal(await stopRenewalsForPendingDeletion(f.env,{uid:'owner'}),'collection_unconfirmed');
+  assert.equal(f.fixture.sub.cancel_at_period_end,true,'renewal itself is stopped');
+  assert.deepEqual(await reassertRenewalStopForWebhook(f.env,'owner'),{retry:true,renewals:'collection_unconfirmed'});
+  f.fixture.invoicePauseFails=false;
+  assert.deepEqual(await reassertRenewalStopForWebhook(f.env,'owner'),{retry:false,renewals:'stopped'});
+  assert.equal(f.fixture.invoices[0].auto_advance,false);assert.equal(f.fixture.invoices[0].status,'open');
+});
+test('an invoice that cannot be proven does not stop billing events retrying the pause of an owned one',async t=>{
+  // Review finding: the unverifiable outcome used to hide a retryable failure
+  // next to it, so the event was acknowledged and collection stayed on.
+  const f=setup(t);await admitAccountOperation(f.env,'owner','billing');f.fixture.renewalStop=true;
+  const unstamped={...unpaidInvoice(),id:'in_unstamped',parent:{type:'subscription_details',subscription_details:{subscription:'sub_owner',metadata:{}}}};
+  f.fixture.sub.status='past_due';f.fixture.invoices=[unpaidInvoice(),unstamped];f.fixture.invoicePauseFails=true;
+  assert.equal((await f.run()).code,'waiting_for_operations');
+  assert.equal(await stopRenewalsForPendingDeletion(f.env,{uid:'owner'}),'unverifiable','the owner is told what cannot be verified');
+  assert.deepEqual(await reassertRenewalStopForWebhook(f.env,'owner'),{retry:true,renewals:'unverifiable'},'and Stripe delivers again');
+  f.fixture.invoicePauseFails=false;
+  assert.deepEqual(await reassertRenewalStopForWebhook(f.env,'owner'),{retry:false,renewals:'unverifiable'},'once paused, no endless redelivery');
+  assert.equal(f.fixture.invoices[0].auto_advance,false);
+  assert.equal(f.fixture.invoices[1].auto_advance,true,'the unproven invoice is never written');
+});
+test('an object that needs review does not stop billing events retrying a checkout that could not be closed',async t=>{
+  const f=setup(t);await admitAccountOperation(f.env,'owner','billing');f.fixture.renewalStop=true;
+  const unstamped={...unpaidInvoice(),id:'in_unstamped',parent:{type:'subscription_details',subscription_details:{subscription:'sub_owner',metadata:{}}}};
+  f.fixture.invoices=[unstamped];f.fixture.expireFails=true;
+  f.fixture.checkouts=[{id:'cs_test_open',customer:'cus_owner',status:'open',mode:'payment',payment_status:'unpaid',metadata:{firebaseUid:'owner',environment:'qa'}}];
+  assert.equal((await f.run()).code,'waiting_for_operations');
+  // The owner is still warned about the open checkout next to the review.
+  assert.deepEqual(await reassertRenewalStopForWebhook(f.env,'owner'),{retry:true,renewals:'unverifiable_checkout_open'});
+  f.fixture.expireFails=false;
+  assert.deepEqual(await reassertRenewalStopForWebhook(f.env,'owner'),{retry:false,renewals:'unverifiable'});
+  assert.equal(f.fixture.checkouts[0].status,'expired');assert.equal(f.fixture.invoices[0].auto_advance,true);
+});
+test('the deletion preview endpoint answers the forgivable amount for the verified caller only, with reads only',async t=>{
+  const f=setup(t);f.fixture.renewalStop=true;f.fixture.invoices=[unpaidInvoice()];
+  const source=readFileSync(new URL('../../api/user/delete-preview.js',import.meta.url),'utf8');
+  const billing=await import('../account-deletion-billing.js');
+  const sandbox={Response,getDb:env=>env.DB,previewUnpaidInvoicesForDeletion:billing.previewUnpaidInvoicesForDeletion,
+    getBearer:request=>request.headers.get('authorization'),
+    verifyFirebaseIdToken:async token=>{if(token!=='valid')throw Error('private auth');return {uid:'owner',payload:{email:'owner@example.test'}};}};
+  vm.createContext(sandbox);vm.runInContext(source.replace(/^import .*;\n/gm,'').replace('export async function','async function')+'\nglobalThis.handler=onRequest;',sandbox);
+  const run=(token,method='GET')=>sandbox.handler({env:f.env,request:new Request('https://qa.jobhackai.io/api/user/delete-preview?uid=other',{
+    method,headers:token?{authorization:token}:{}})});
+  assert.equal((await run(null)).status,401);assert.equal((await run('bad')).status,401);assert.equal((await run('valid','POST')).status,405);
+  const answer=await run('valid');assert.equal(answer.status,200);
+  const text=await answer.text();
+  assert.deepEqual(JSON.parse(text),{ok:true,unpaid:{known:true,amounts:[{currency:'usd',amountDue:1700}]}});
+  assert.ok(!/in_owner|cus_owner|sub_owner|owner@/.test(text),'amounts only, no identifiers');
+  assert.ok(f.events.some(e=>e.startsWith('stripe:')));assert.deepEqual(stripeWrites(f),[],'reads only');
+  assert.equal(f.fixture.invoices[0].status,'open');assert.equal(f.fixture.invoices[0].auto_advance,true);
+  assert.equal(await f.count('account_deletion_admissions'),0,'a preview saves no request');
+  f.fixture.renewalFails=true;
+  assert.deepEqual(await (await run('valid')).json(),{ok:true,unpaid:{known:false}});
 });

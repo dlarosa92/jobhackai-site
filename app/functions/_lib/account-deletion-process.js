@@ -6,13 +6,14 @@ import { inactiveAccountEligibility } from './account-inactivity-policy.js';
 import { assertStripeKeyMatchesEnvironment } from './stripe-environment.js';
 import { createFirebaseDeletionClient } from '../../../shared/firebase-deletion-client.js';
 import { closeOneVoiceCallForDeletion } from './voice-provider-calls.js';
+import { isLiveAccountStillUnverified } from './token-address.js';
 
 const messages = {
   waiting_for_operations: 'Your deletion request is saved and is waiting for earlier account activity to finish. Sign-in has not been removed and no subscription has been canceled yet.',
   operations_need_review: 'Your deletion request is saved, but earlier account activity could not be confirmed finished and needs review before deletion can continue. Sign-in has not been removed and no subscription has been canceled yet.',
   waiting_for_voice: 'Your deletion request is saved, but a voice connection has not yet been confirmed closed. Account erasure is waiting for that confirmation.',
   execution_in_progress: 'Your deletion request is saved. Another cleanup attempt needs to finish or be reviewed before it can continue.',
-  billing_unconfirmed: 'Your deletion request is saved, but billing is not yet confirmed settled. Sign-in has not been removed. Some subscriptions may already be canceled and open checkouts may have expired.',
+  billing_unconfirmed: 'Your deletion request is saved, but billing is not yet confirmed settled. Sign-in has not been removed. Some subscriptions may already be canceled, open checkouts may have expired and unpaid invoices may already have been forgiven.',
   identity_unconfirmed: 'Your deletion request is saved. Sign-in removal is not yet confirmed, and stored content has not been erased.',
   cleanup_pending: 'Sign-in access has been removed. Your deletion request is saved, but stored-content cleanup is not yet complete.',
   inactivity_billing_unconfirmed: 'Automatic inactivity cleanup is waiting for billing verification. It has not canceled subscriptions or expired checkouts.',
@@ -71,31 +72,56 @@ async function operationsFinished(env,uid,waitMs) {
 // a billing event, which reasserts the stop. In a rare collision the other
 // operation's own write can fail; it is then held as uncertain, as designed.
 //
-// Returns 'stopped', 'stopped_checkout_open' (stopped, but an open checkout
-// could still start a new subscription), 'none' (nothing renews),
-// 'checkout_open' (nothing renews now, same caveat), 'unconfirmed' (a later
-// try may settle it), 'unverifiable' (ownership or data cannot be proven; no
-// retry can settle it) or 'not_applicable' (no held request of the owner
-// before billing is verified).
+// Returns 'stopped', 'stopped_checkout_closed' (stopped, and an open checkout
+// of the owner was closed), 'stopped_checkout_open' (stopped, but an open
+// checkout could not be closed yet), 'none' (nothing renews),
+// 'checkout_closed' and 'checkout_open' (nothing renews; the same about a
+// checkout), 'unconfirmed' (a later try may settle it),
+// 'collection_unconfirmed' (renewal is settled, but turning off automatic
+// collection of an open invoice could not be confirmed; a later try may
+// settle it), 'unverifiable' (ownership or data cannot be proven; no retry can
+// settle it) or 'not_applicable' (no held request of the owner before billing
+// is verified). 'unconfirmed', 'collection_unconfirmed' and 'unverifiable'
+// carry the suffix '_checkout_open' when a checkout could not be closed
+// either, so the owner is still warned about it. A checkout that could not be
+// closed is tried again on the next status check and billing event.
 export async function stopRenewalsForPendingDeletion(env, {uid,email=null}) {
+  return (await pendingRenewalStop(env,{uid,email})).status;
+}
+
+// The status, and whether a later try may still settle part of it. These are
+// kept apart: an outcome reported as unverifiable for one object can still hold
+// a retryable failure for another (an open invoice whose automatic collection
+// could not be confirmed off, or an open checkout that could not be closed),
+// and that one must still be tried again.
+async function pendingRenewalStop(env, {uid,email=null}) {
   if (typeof uid!=='string' || !uid || uid.length>128) throw new Error('deletion_identity_invalid');
   const db=getDb(env);
   if (!db) throw new Error('deletion_configuration_unavailable');
   const state=await db.prepare(`SELECT a.origin,a.state,j.phase,COALESCE(j.email,a.email) AS job_email
     FROM account_deletion_admissions a LEFT JOIN account_deletion_jobs j ON j.auth_id=a.auth_id
     WHERE a.auth_id=?1`).bind(uid).first();
-  if (!state || state.origin!=='user_request' || state.state!=='requested') return 'not_applicable';
-  if (state.phase && state.phase!=='prepared') return 'not_applicable';
+  const notApplicable={status:'not_applicable',retry:false};
+  if (!state || state.origin!=='user_request' || state.state!=='requested') return notApplicable;
+  if (state.phase && state.phase!=='prepared') return notApplicable;
   try {
     const user=await db.prepare('SELECT id,auth_id,email,stripe_customer_id FROM users WHERE auth_id=?').bind(uid).first();
     const outcome=await stopRenewalsWhileDeletionPending(env,{uid,user,email:state.job_email || email});
-    if (outcome.unconfirmed) return 'unconfirmed';
-    if (outcome.unprovable) return 'unverifiable';
+    // A checkout that could not be closed yet is tried again with the event.
+    const retry=outcome.unconfirmed>0 || outcome.collectionUnconfirmed>0 || outcome.openCheckouts>0;
+    const result=status=>({status,retry});
+    // The warning about a checkout still open is kept whatever else could not
+    // be confirmed.
+    const open=outcome.openCheckouts?'_checkout_open':'';
+    if (outcome.unconfirmed) return result('unconfirmed'+open);
+    if (outcome.unprovable) return result('unverifiable'+open);
+    if (outcome.collectionUnconfirmed) return result('collection_unconfirmed'+open);
     const stopped=outcome.stopped+outcome.already>0;
-    if (outcome.openCheckouts) return stopped?'stopped_checkout_open':'checkout_open';
-    return stopped?'stopped':'none';
+    if (outcome.openCheckouts) return result(stopped?'stopped_checkout_open':'checkout_open');
+    if (outcome.closedCheckouts) return result(stopped?'stopped_checkout_closed':'checkout_closed');
+    return result(stopped?'stopped':'none');
   } catch (_) {
-    return 'unconfirmed';
+    return {status:'unconfirmed',retry:true};
   }
 }
 
@@ -109,11 +135,42 @@ export async function stopRenewalsForPendingDeletion(env, {uid,email=null}) {
 // either: if that run is killed, nothing else would apply it. For an ordinary
 // deletion the event finds nothing left to stop.
 export async function reassertRenewalStopForWebhook(env, uid) {
-  const renewals=await stopRenewalsForPendingDeletion(env,{uid}).catch(()=>'unconfirmed');
-  // What no retry can settle is not asked for again: it is logged for an
-  // operator (no identifiers) and the owner is told on each status check.
-  if (renewals==='unverifiable') console.error('[ACCOUNT-DELETION] renewal stop for a held deletion cannot be verified; operator review needed');
-  return {retry:renewals==='unconfirmed',renewals};
+  const {status:renewals,retry}=await pendingRenewalStop(env,{uid}).catch(()=>({status:'unconfirmed',retry:true}));
+  // What no retry can settle is not asked for again by itself: it is logged
+  // for an operator (no identifiers) and the owner is told on each status
+  // check. A retryable failure next to it is still asked for again.
+  if (renewals.startsWith('unverifiable')) console.error('[ACCOUNT-DELETION] renewal stop for a held deletion cannot be verified; operator review needed');
+  return {retry,renewals};
+}
+
+// For an owner's request whose verified token says the address is not
+// verified (token-address.js), before anything is saved. The token's claims
+// can be up to an hour old, so the live Firebase account decides, read with
+// the same Admin client and credentials as identity removal: 'unverified'
+// when it still is the unverified account the token was issued for (see
+// isLiveAccountStillUnverified), 'sign_in_again' when it is not (verified
+// now, another address, the token's sign in method removed, or tokens
+// revoked since sign in). With no account any more: 'saved_request' when a
+// deletion request of this uid is already saved (one that removed sign in
+// and then lost its answer, or stopped before its cleanup finished), so the
+// request goes on as before and the saved request keeps its own mark;
+// otherwise 'sign_in_again'. A takeover keeps the account, so it never
+// reaches that branch. A lookup or read that fails or times out throws, so
+// the caller answers 503 and saves nothing. A verified token never comes
+// here: that path is unchanged and makes no lookup.
+const ADDRESS_LOOKUP_TIMEOUT_MS=5000;
+export async function checkUnverifiedRequester(env, {uid,payload}) {
+  if (typeof uid!=='string' || !uid || uid.length>128) throw new Error('deletion_identity_invalid');
+  const identity=await createFirebaseDeletionClient(env.FIREBASE_SERVICE_ACCOUNT_JSON,env.FIREBASE_PROJECT_ID,{timeoutMs:ADDRESS_LOOKUP_TIMEOUT_MS});
+  const account=await identity.addressState(uid);
+  if (account===null) {
+    const db=getDb(env);
+    if (!db) throw new Error('deletion_configuration_unavailable');
+    const saved=await db.prepare(`SELECT 1 FROM account_deletion_admissions WHERE auth_id=?1
+      UNION ALL SELECT 1 FROM account_deletion_jobs WHERE auth_id=?1 LIMIT 1`).bind(uid).first();
+    return saved?'saved_request':'sign_in_again';
+  }
+  return isLiveAccountStillUnverified(payload,account)?'unverified':'sign_in_again';
 }
 
 // Invoked only with a verified request UID, or by a future authenticated runner
@@ -121,9 +178,16 @@ export async function reassertRenewalStopForWebhook(env, uid) {
 // `afterAdmission` (owner requests only) runs once the request is saved and
 // before any wait or deletion work, so that what must not depend on this
 // invocation surviving (the renewal stop) is done first.
-export async function processAccountDeletion(env, {uid,email=null,requestedByUser=false,waitForOperationsMs=0,afterAdmission=null}) {
+// `emailVerified` (owner requests only) is false only for a request whose
+// token says the address is not verified and whose live account
+// checkUnverifiedRequester confirmed still unverified. Such a request marks
+// its saved request (migration 039) before anything else runs, and
+// completion then queues no deletion email (owner decision O11). The mark is
+// never cleared.
+export async function processAccountDeletion(env, {uid,email=null,requestedByUser=false,waitForOperationsMs=0,afterAdmission=null,emailVerified=true}) {
   if (typeof uid!=='string' || !uid || uid.length>128) throw new Error('deletion_identity_invalid');
   if (typeof requestedByUser!=='boolean') throw new Error('deletion_request_invalid');
+  if (typeof emailVerified!=='boolean' || (!emailVerified && !requestedByUser)) throw new Error('deletion_request_invalid');
   if (afterAdmission!==null && (typeof afterAdmission!=='function' || !requestedByUser)) throw new Error('deletion_request_invalid');
   if (!Number.isInteger(waitForOperationsMs) || waitForOperationsMs<0 || waitForOperationsMs>MAX_OPERATIONS_WAIT_MS) throw new Error('deletion_request_invalid');
   const db=getDb(env);
@@ -140,7 +204,13 @@ export async function processAccountDeletion(env, {uid,email=null,requestedByUse
     // pins its project to the same project used for Firebase token verification.
     identity=await createFirebaseDeletionClient(env.FIREBASE_SERVICE_ACCOUNT_JSON,env.FIREBASE_PROJECT_ID);
   }
-  if (requestedByUser) admission=await beginDeletionAdmission(env,{uid,email,origin:'user_request'});
+  if (requestedByUser) admission=await beginDeletionAdmission(env,{uid,email,origin:'user_request',emailUnverified:!emailVerified});
+  if (requestedByUser && !emailVerified) {
+    // A new request is saved with the mark in the same statement above; this
+    // marks one that was saved earlier. A failure stops here, before the
+    // renewal stop, any wait or any deletion work (the endpoint answers 503).
+    await db.prepare("UPDATE account_deletion_admissions SET email_unverified=1 WHERE auth_id=? AND origin='user_request'").bind(uid).run();
+  }
   if (!['user_request','inactivity'].includes(admission?.origin)) throw new Error('deletion_origin_invalid');
   const inactivity=admission.origin==='inactivity';
   if (afterAdmission) await afterAdmission();
