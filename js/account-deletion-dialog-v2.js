@@ -55,21 +55,42 @@
     return !!a && !!b && (a === b || (typeof a.uid === 'string' && a.uid !== '' && a.uid === b.uid));
   }
 
+  // Resolves once the sign in module has loaded (window.FirebaseAuthManager
+  // exists, or it announces firebase-auth-ready), or at the deadline.
+  function signInModuleLoaded(deadline) {
+    return new Promise(function (resolve) {
+      var poll = null, timer = null;
+      var done = function () {
+        clearInterval(poll);
+        clearTimeout(timer);
+        document.removeEventListener('firebase-auth-ready', done);
+        resolve();
+      };
+      document.addEventListener('firebase-auth-ready', done);
+      poll = setInterval(function () { if (window.FirebaseAuthManager) done(); }, 100);
+      timer = setTimeout(done, Math.max(0, deadline - Date.now()));
+    });
+  }
+
   // QA-F40. Account settings shows its Delete button from the cached session,
-  // so the dialog can open before Firebase has restored the signed in user.
-  // Wait for that (at most USER_WAIT_MS) instead of skipping the balance
-  // check. A page that passes its own getUser has its user already.
+  // so the dialog can open before the sign in module has loaded, or before
+  // Firebase has restored the signed in user. Wait for both (at most
+  // USER_WAIT_MS in all) instead of skipping the balance check. A page that
+  // passes its own getUser has its user already.
   async function waitForUser(options) {
     var opts = options || {};
     var user = currentUser(opts);
     if (isUser(user) || typeof opts.getUser === 'function') return isUser(user) ? user : null;
+    var deadline = Date.now() + USER_WAIT_MS;
+    if (!window.FirebaseAuthManager) await signInModuleLoaded(deadline);
     var manager = window.FirebaseAuthManager;
-    if (manager && typeof manager.waitForAuthReady === 'function') {
+    var left = deadline - Date.now();
+    if (manager && typeof manager.waitForAuthReady === 'function' && left > 0) {
       var timer = null;
       try {
         await Promise.race([
-          Promise.resolve(manager.waitForAuthReady(USER_WAIT_MS)).catch(function () {}),
-          new Promise(function (resolve) { timer = setTimeout(resolve, USER_WAIT_MS); })
+          Promise.resolve().then(function () { return manager.waitForAuthReady(left); }).catch(function () {}),
+          new Promise(function (resolve) { timer = setTimeout(resolve, left); })
         ]);
       } finally {
         clearTimeout(timer);
@@ -367,6 +388,8 @@
       if (isUser(user) && !sameUser(user, checkedUser)) {
         if (await checkBalance(user)) return;
         if (running || finished || !overlay.isConnected) return;
+        // The account changed during the check: the next press checks it.
+        if (!sameUser(currentUser(request), user)) return;
       }
       running = true;
       try {
