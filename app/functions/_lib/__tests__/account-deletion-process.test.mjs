@@ -75,9 +75,19 @@ function setup(t) {
       // 'first': the stop's rules apply until a deletion run holds its token.
       if(fixture.renewalStop && !(fixture.renewalStop==='first' && (await row())?.execution_token)) {
         const subs=[fixture.sub,...(fixture.lateSubs || [])],target=subs.find(s=>path==='/v1/subscriptions/'+s.id);
-        assert.ok(init.method==='GET' || init.method===undefined || (init.method==='POST' &&
+        // A held request may also turn off collection of an open invoice
+        // (owner decision O9), never void it.
+        const pausedInvoice=init.method==='POST' && /^\/v1\/invoices\/[^/]+$/.test(path) && String(init.body)==='auto_advance=false';
+        assert.ok(init.method==='GET' || init.method===undefined || pausedInvoice || (init.method==='POST' &&
           (target || /^\/v1\/subscription_schedules\/[^/]+\/release$/.test(path))),'unexpected billing write '+init.method+' '+path);
         if(fixture.renewalFails)return {status:503,json:{error:'private billing diagnostic'}};
+        if(pausedInvoice){
+          if(fixture.invoicePauseFails)return {status:503,json:{error:'private billing diagnostic'}};
+          const found=fixture.invoices.find(i=>path.endsWith('/'+i.id));found.auto_advance=false;return {json:found};
+        }
+        const invoiceRead=/^\/v1\/invoices\/([^/]+)$/.exec(path);
+        if(invoiceRead)return {json:(fixture.invoices || []).find(i=>i.id===invoiceRead[1])};
+        if(path==='/v1/invoices')return {json:{data:(fixture.invoices || []).filter(i=>i.status===(new URL(url).searchParams.get('status') || i.status)),has_more:false}};
         if(init.method==='POST' && path.endsWith('/release')){fixture.sub.schedule=null;return {json:{id:path.split('/')[3],status:'released'}};}
         if(init.method==='POST') {
           assert.equal(String(init.body),'cancel_at_period_end=true');
@@ -95,6 +105,11 @@ function setup(t) {
       }
       if(fixture.billingWait)await fixture.billingWait();
       if(fixture.billingFails)return {status:503,json:{error:'private billing diagnostic'}};
+      if(path==='/v1/invoices')return {json:{data:fixture.invoices || [],has_more:false}};
+      if(path==='/v1/invoice_payments')return {json:{data:[],has_more:false}};
+      if(init.method==='POST' && /^\/v1\/invoices\/[^/]+\/void$/.test(path)) {
+        const found=fixture.invoices.find(i=>path==='/v1/invoices/'+i.id+'/void');found.status='void';return {json:found};
+      }
       if(init.method==='DELETE'){fixture.sub.status='canceled';return {json:fixture.sub};}
       const customer={id:'cus_owner',metadata:{firebaseUid:fixture.customerOwner || 'owner'}};
       if(path==='/v1/customers/cus_owner')return {json:customer};
@@ -794,4 +809,71 @@ test('inactivity rechecks returning-user activity before closing a tracked voice
   assert.equal(f.events.includes('voice-hangup'),false);
   assert.equal(await f.db.prepare("SELECT state FROM voice_provider_calls").first('state'),'active');
   assert.equal(await f.count('account_deletion_admissions'),0);
+});
+
+// Owner decision O9 (QA-F34) with the real processor: the unpaid invoice of a
+// past due subscription is voided after the cancellation and before the sign
+// in is removed; while a request is held it is only kept from being collected.
+const unpaidInvoice=()=>({id:'in_owner',customer:'cus_owner',status:'open',currency:'usd',amount_remaining:1700,amount_paid:0,auto_advance:true,
+  parent:{type:'subscription_details',subscription_details:{subscription:'sub_owner',metadata:{environment:'qa'}}}});
+test('an unpaid invoice no longer holds an owner deletion: it is voided after the cancellation, then the sign in goes',async t=>{
+  const f=setup(t);f.fixture.sub.status='past_due';f.fixture.invoices=[unpaidInvoice()];
+  assert.equal((await f.run()).status,'complete');
+  assert.equal(f.fixture.invoices[0].status,'void');
+  const order=['stripe:DELETE:/v1/subscriptions/sub_owner','stripe:POST:/v1/invoices/in_owner/void','identity-delete'].map(e=>f.events.indexOf(e));
+  assert.ok(order.every(i=>i>=0) && order[0]<order[1] && order[1]<order[2],'cancel, then void, then remove the sign in');
+});
+test('a held owner request keeps its unpaid invoice from being collected and voids nothing',async t=>{
+  const f=setup(t);await admitAccountOperation(f.env,'owner','billing');f.fixture.renewalStop=true;
+  f.fixture.sub.status='past_due';f.fixture.invoices=[unpaidInvoice()];
+  assert.equal((await f.run()).code,'waiting_for_operations');
+  assert.equal(await stopRenewalsForPendingDeletion(f.env,{uid:'owner'}),'stopped');
+  assert.equal(f.fixture.invoices[0].auto_advance,false);assert.equal(f.fixture.invoices[0].status,'open');
+  assert.ok(!f.events.some(e=>e.includes('/void')||e.startsWith('stripe:DELETE')||e==='identity-delete'));
+});
+test('a held request whose invoice pause cannot be confirmed says so, not that renewal is on, and billing events retry it',async t=>{
+  const f=setup(t);await admitAccountOperation(f.env,'owner','billing');f.fixture.renewalStop=true;
+  f.fixture.sub.status='past_due';f.fixture.invoices=[unpaidInvoice()];f.fixture.invoicePauseFails=true;
+  assert.equal((await f.run()).code,'waiting_for_operations');
+  assert.equal(await stopRenewalsForPendingDeletion(f.env,{uid:'owner'}),'collection_unconfirmed');
+  assert.equal(f.fixture.sub.cancel_at_period_end,true,'renewal itself is stopped');
+  assert.deepEqual(await reassertRenewalStopForWebhook(f.env,'owner'),{retry:true,renewals:'collection_unconfirmed'});
+  f.fixture.invoicePauseFails=false;
+  assert.deepEqual(await reassertRenewalStopForWebhook(f.env,'owner'),{retry:false,renewals:'stopped'});
+  assert.equal(f.fixture.invoices[0].auto_advance,false);assert.equal(f.fixture.invoices[0].status,'open');
+});
+test('an invoice that cannot be proven does not stop billing events retrying the pause of an owned one',async t=>{
+  // Review finding: the unverifiable outcome used to hide a retryable failure
+  // next to it, so the event was acknowledged and collection stayed on.
+  const f=setup(t);await admitAccountOperation(f.env,'owner','billing');f.fixture.renewalStop=true;
+  const unstamped={...unpaidInvoice(),id:'in_unstamped',parent:{type:'subscription_details',subscription_details:{subscription:'sub_owner',metadata:{}}}};
+  f.fixture.sub.status='past_due';f.fixture.invoices=[unpaidInvoice(),unstamped];f.fixture.invoicePauseFails=true;
+  assert.equal((await f.run()).code,'waiting_for_operations');
+  assert.equal(await stopRenewalsForPendingDeletion(f.env,{uid:'owner'}),'unverifiable','the owner is told what cannot be verified');
+  assert.deepEqual(await reassertRenewalStopForWebhook(f.env,'owner'),{retry:true,renewals:'unverifiable'},'and Stripe delivers again');
+  f.fixture.invoicePauseFails=false;
+  assert.deepEqual(await reassertRenewalStopForWebhook(f.env,'owner'),{retry:false,renewals:'unverifiable'},'once paused, no endless redelivery');
+  assert.equal(f.fixture.invoices[0].auto_advance,false);
+  assert.equal(f.fixture.invoices[1].auto_advance,true,'the unproven invoice is never written');
+});
+test('the deletion preview endpoint answers the forgivable amount for the verified caller only, with reads only',async t=>{
+  const f=setup(t);f.fixture.renewalStop=true;f.fixture.invoices=[unpaidInvoice()];
+  const source=readFileSync(new URL('../../api/user/delete-preview.js',import.meta.url),'utf8');
+  const billing=await import('../account-deletion-billing.js');
+  const sandbox={Response,getDb:env=>env.DB,previewUnpaidInvoicesForDeletion:billing.previewUnpaidInvoicesForDeletion,
+    getBearer:request=>request.headers.get('authorization'),
+    verifyFirebaseIdToken:async token=>{if(token!=='valid')throw Error('private auth');return {uid:'owner',payload:{email:'owner@example.test'}};}};
+  vm.createContext(sandbox);vm.runInContext(source.replace(/^import .*;\n/gm,'').replace('export async function','async function')+'\nglobalThis.handler=onRequest;',sandbox);
+  const run=(token,method='GET')=>sandbox.handler({env:f.env,request:new Request('https://qa.jobhackai.io/api/user/delete-preview?uid=other',{
+    method,headers:token?{authorization:token}:{}})});
+  assert.equal((await run(null)).status,401);assert.equal((await run('bad')).status,401);assert.equal((await run('valid','POST')).status,405);
+  const answer=await run('valid');assert.equal(answer.status,200);
+  const text=await answer.text();
+  assert.deepEqual(JSON.parse(text),{ok:true,unpaid:{known:true,amounts:[{currency:'usd',amountDue:1700}]}});
+  assert.ok(!/in_owner|cus_owner|sub_owner|owner@/.test(text),'amounts only, no identifiers');
+  assert.ok(f.events.some(e=>e.startsWith('stripe:')));assert.deepEqual(stripeWrites(f),[],'reads only');
+  assert.equal(f.fixture.invoices[0].status,'open');assert.equal(f.fixture.invoices[0].auto_advance,true);
+  assert.equal(await f.count('account_deletion_admissions'),0,'a preview saves no request');
+  f.fixture.renewalFails=true;
+  assert.deepEqual(await (await run('valid')).json(),{ok:true,unpaid:{known:false}});
 });

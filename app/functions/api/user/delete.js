@@ -16,6 +16,7 @@ const renewalNotes={
   stopped_checkout_open:'Subscription renewal has been turned off. '+checkoutNote,
   checkout_open:checkoutNote,
   unconfirmed:unconfirmedNote,
+  collection_unconfirmed:'We could not confirm that automatic payment of an unpaid invoice is paused.',
   unverifiable:unconfirmedNote
 };
 
