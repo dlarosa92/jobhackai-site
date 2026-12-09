@@ -8,6 +8,8 @@ import { beginDeletionAdmission, admitAccountOperation, settleAccountOperation }
 import { prepareDeletionRecovery, advanceDeletionRecovery, withdrawInactiveDeletion } from '../account-deletion-recovery.js';
 import { createFirebaseDeletionClient } from '../../../../shared/firebase-deletion-client.js';
 import { isTokenAddressVerified } from '../token-address.js';
+import { isTrialEligible } from '../db.js';
+import { tombstoneEmailHash } from '../tombstone-email.js';
 import { sqliteD1 } from './sqlite-d1-helper.mjs';
 import { createFakeKV, stubStripeFetch } from './billing-test-helper.mjs';
 import { inspectionSql, inspectReport, planReconciliation } from '../../../scripts/lib/deletion-execution-reconcile-core.mjs';
@@ -257,7 +259,8 @@ function recordStatements(f) {
   f.db.prepare=sql=>{seen.push(sql);return prepare(sql);};
   return seen;
 }
-const marksUnverified=sql=>/email_unverified/.test(sql) && !/^\s*SELECT/i.test(sql);
+// A statement that writes the mark (the notice statement only reads it).
+const marksUnverified=sql=>/^\s*(INSERT INTO|UPDATE) account_deletion_admissions/i.test(sql) && /email_unverified/.test(sql);
 
 test('an unverified request is marked when saved and completes without a deletion notice',async t=>{
   const f=setup(t);f.db.exec(MIGRATION_039);
@@ -582,6 +585,31 @@ test('actual request handler answers 503 when an unverified request cannot be ma
   assert.ok(!/column|private|sql/i.test(body),'no database detail escapes');
   assert.equal(await f.count('account_deletion_admissions'),0);assert.equal(f.fixture.exists,true);
   assert.deepEqual(f.events.filter(e=>/^stripe:(POST|DELETE)/.test(e)),[]);assert.deepEqual(await noticeRows(f),[]);
+});
+
+// Review finding: deleting an unverified account must not take the free
+// trial away from whoever really owns that address. Its tombstone keeps the
+// address hash only when the account used a trial or paid.
+test('an unverified deletion leaves the address free for a trial unless the account used one or paid',async t=>{
+  const laterAccount=f=>isTrialEligible(f.env,'later-account','owner@example.test');
+  const tombstone=f=>f.db.prepare("SELECT email FROM deleted_auth_ids WHERE auth_id='owner'").first('email');
+  const hash=await tombstoneEmailHash('owner@example.test');
+  for(const [label,verified,arrange,keeps] of [
+    ['unverified, no trial and no payment',false,()=>{},false],
+    ['unverified, a trial was used',false,f=>f.db.exec("UPDATE users SET trial_ends_at='2026-12-01T00:00:00Z'"),true],
+    ['unverified, paid before',false,f=>f.db.exec('UPDATE users SET has_ever_paid=1'),true],
+    ['unverified, a Stripe customer on record',false,f=>f.db.exec("UPDATE users SET stripe_customer_id='cus_owner'"),true],
+    ['unverified, a subscription on record',false,f=>f.db.exec("UPDATE users SET stripe_subscription_id='sub_owner',plan='trial',subscription_status='trialing'"),true],
+    ['unverified, a Stripe customer cached only',false,f=>f.kv.put('cusByUid:owner','cus_owner'),true],
+    ['verified, no trial and no payment',true,()=>{},true]
+  ]) {
+    const f=setup(t);f.db.exec(MIGRATION_039);f.db.exec('UPDATE users SET stripe_customer_id=NULL');await arrange(f);
+    assert.equal(await laterAccount(f),true,label+': eligible before');
+    assert.equal((await requestAs(f,verified)).status,'complete',label);
+    assert.equal(await f.count('deleted_auth_ids'),1,label+': the uid tombstone is always written');
+    assert.equal(await tombstone(f),keeps?hash:null,label);
+    assert.equal(await laterAccount(f),!keeps,label+': a later account with that address');
+  }
 });
 
 test('a bounded wait does not wait for an operation whose outcome is uncertain',async t=>{
