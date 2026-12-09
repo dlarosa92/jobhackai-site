@@ -149,15 +149,27 @@ export async function reassertRenewalStopForWebhook(env, uid) {
 // the same Admin client and credentials as identity removal: 'unverified'
 // when it still is the unverified account the token was issued for (see
 // isLiveAccountStillUnverified), 'sign_in_again' when it is not (verified
-// now, another address, the token's sign in method removed, tokens revoked
-// since sign in, or no account). A lookup that fails or times out throws,
-// so the caller answers 503 and saves nothing. A verified token never comes
+// now, another address, the token's sign in method removed, or tokens
+// revoked since sign in). With no account any more: 'saved_request' when a
+// deletion request of this uid is already saved (one that removed sign in
+// and then lost its answer, or stopped before its cleanup finished), so the
+// request goes on as before and the saved request keeps its own mark;
+// otherwise 'sign_in_again'. A takeover keeps the account, so it never
+// reaches that branch. A lookup or read that fails or times out throws, so
+// the caller answers 503 and saves nothing. A verified token never comes
 // here: that path is unchanged and makes no lookup.
 const ADDRESS_LOOKUP_TIMEOUT_MS=5000;
 export async function checkUnverifiedRequester(env, {uid,payload}) {
   if (typeof uid!=='string' || !uid || uid.length>128) throw new Error('deletion_identity_invalid');
   const identity=await createFirebaseDeletionClient(env.FIREBASE_SERVICE_ACCOUNT_JSON,env.FIREBASE_PROJECT_ID,{timeoutMs:ADDRESS_LOOKUP_TIMEOUT_MS});
   const account=await identity.addressState(uid);
+  if (account===null) {
+    const db=getDb(env);
+    if (!db) throw new Error('deletion_configuration_unavailable');
+    const saved=await db.prepare(`SELECT 1 FROM account_deletion_admissions WHERE auth_id=?1
+      UNION ALL SELECT 1 FROM account_deletion_jobs WHERE auth_id=?1 LIMIT 1`).bind(uid).first();
+    return saved?'saved_request':'sign_in_again';
+  }
   return isLiveAccountStillUnverified(payload,account)?'unverified':'sign_in_again';
 }
 

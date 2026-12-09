@@ -52,25 +52,29 @@ export async function onRequest(context) {
   // last up to an hour) or may belong to an account that a Google sign in
   // has since taken over, so the live account decides before anything is
   // saved, and the mark comes from that lookup, not from the claim.
-  let emailVerified=true;
-  if(!isTokenAddressVerified(verified.payload)) {
-    let live;
-    try { live=await checkUnverifiedRequester(env,{uid:verified.uid,payload:verified.payload}); }
-    catch(_) { return Response.json(signInCheckUnavailable,{status:503,headers}); }
-    if(live!=='unverified') return Response.json(signInAgain,{status:401,headers});
-    emailVerified=false;
-  }
-  // All deletion work still happens before the answer. The hold only gives
-  // the invocation its remaining allowance (up to 30 seconds) if the browser
-  // disconnects while this request waits or is part way through the deletion.
-  let release=()=>{};
-  if(typeof context.waitUntil==='function') context.waitUntil(new Promise(resolve=>{release=resolve;}));
   const identity={uid:verified.uid,email:verified.payload?.email || null};
   // The request is saved but held with sign-in intact, so in-app cancellation
   // is refused. Renewals are stopped for the verified caller. The stop checks
   // for itself that a request of the owner is saved and billing not verified.
   const held=result=>result.status!=='complete' && result.identityRemoved===false;
   const stopRenewals=()=>stopRenewalsForPendingDeletion(env,identity).catch(()=>'unconfirmed');
+  // A refusal below saves nothing new. It still reasserts the renewal stop
+  // for a request this account saved earlier, as every request does.
+  let emailVerified=true;
+  if(!isTokenAddressVerified(verified.payload)) {
+    let live;
+    try { live=await checkUnverifiedRequester(env,{uid:verified.uid,payload:verified.payload}); }
+    catch(_) { await stopRenewals(); return Response.json(signInCheckUnavailable,{status:503,headers}); }
+    // 'saved_request': the account is gone and its request is saved; the
+    // request goes on as before, and the saved request keeps its own mark.
+    if(live==='unverified') emailVerified=false;
+    else if(live!=='saved_request') { await stopRenewals(); return Response.json(signInAgain,{status:401,headers}); }
+  }
+  // All deletion work still happens before the answer. The hold only gives
+  // the invocation its remaining allowance (up to 30 seconds) if the browser
+  // disconnects while this request waits or is part way through the deletion.
+  let release=()=>{};
+  if(typeof context.waitUntil==='function') context.waitUntil(new Promise(resolve=>{release=resolve;}));
   try {
     // The stop runs as soon as the request is saved and before any wait or
     // deletion work, for every request: whatever then ends this invocation

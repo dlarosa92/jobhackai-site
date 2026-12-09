@@ -701,6 +701,54 @@ test('actual request handler answers 503 and saves nothing when the live account
   }
 });
 
+// Second review: a press repeated after the account is already gone (the
+// answer of a completed deletion was lost, or its cleanup stopped part way)
+// can only send the cached unverified token. The saved request goes on as
+// before and keeps its own mark; no false "Nothing was deleted".
+test('a press repeated once the account is gone continues the saved request and keeps its mark',async t=>{
+  const verifiedClaims={email:'owner@example.test',email_verified:true,firebase:{sign_in_provider:'password'},auth_time:SIGNED_IN_AT};
+  for(const [label,first,stopCleanup,mark,notices] of [
+    ['an unverified deletion that completed',unverifiedClaims(),false,1,[]],
+    ['an unverified deletion whose cleanup stopped after sign in was removed',unverifiedClaims(),true,1,[]],
+    ['a verified deletion whose cleanup stopped after sign in was removed',verifiedClaims,true,0,[{email:'owner@example.test',state:'pending'}]]
+  ]) {
+    const f=setup(t);f.db.exec(MIGRATION_039);f.fixture.activity=liveAccount();
+    const remove=f.kv.delete;if(stopCleanup)f.kv.delete=async()=>{throw Error('private KV diagnostic');};
+    const answer=await deleteHandler(f,first)();const body=await answer.json();
+    assert.equal(body.identityRemoved,true,label);assert.equal(f.fixture.exists,false,label);
+    if(stopCleanup){assert.equal(answer.status,202,label);assert.equal(body.code,'cleanup_pending',label);assert.equal((await f.row()).phase,'identity_removed',label);}
+    else assert.equal(answer.status,200,label);
+    f.kv.delete=remove;
+    const deletes=f.events.filter(e=>e==='identity-delete').length;
+    const again=await deleteHandler(f,unverifiedClaims())();
+    assert.equal(again.status,200,label);assert.equal((await again.json()).status,'complete',label);
+    assert.equal(f.events.filter(e=>e==='identity-delete').length,deletes,label+': sign in is not removed twice');
+    assert.equal((await f.row()).phase,'complete',label);assert.equal(await f.count('users'),0,label);
+    assert.equal(await unverifiedMark(f),mark,label+': the saved request keeps its own mark');
+    assert.deepEqual(await noticeRows(f),notices,label);
+  }
+});
+
+test('a refused press still reasserts the renewal stop of a request saved earlier, and saves nothing new',async t=>{
+  for(const [label,arrange,status] of [
+    ['the address was verified on another device since',f=>{f.fixture.activity=liveAccount({emailVerified:true});},401],
+    ['the live account cannot be read',f=>{f.fixture.lookupFails=true;},503]
+  ]) {
+    // The first press is saved and held behind earlier work, with renewal off.
+    const f=setup(t);f.db.exec(MIGRATION_039);await admitAccountOperation(f.env,'owner','billing');
+    f.fixture.renewalStop=true;f.fixture.activity=liveAccount();
+    const first=await deleteHandler(f,unverifiedClaims())();
+    assert.equal(first.status,202,label);assert.equal(f.fixture.sub.cancel_at_period_end,true,label);
+    // Renewal was turned back on outside the app; the next press is refused.
+    f.fixture.sub.cancel_at_period_end=false;arrange(f);
+    const refused=await deleteHandler(f,unverifiedClaims())();
+    assert.equal(refused.status,status,label);
+    assert.equal(f.fixture.sub.cancel_at_period_end,true,label+': the stop was reasserted');
+    assert.equal(await f.count('account_deletion_admissions'),1,label);assert.equal(await f.count('account_deletion_jobs'),0,label);
+    assert.equal(f.fixture.exists,true,label);assert.equal(f.fixture.sub.status,'active',label);
+  }
+});
+
 test('a token that says verified is taken as before: no lookup, and the request is not marked',async t=>{
   for(const payload of [{email:'owner@example.test',email_verified:true,firebase:{sign_in_provider:'password'},auth_time:SIGNED_IN_AT},
     {email:'owner@example.test',firebase:{sign_in_provider:'oidc.linkedin.com'}}]) {
