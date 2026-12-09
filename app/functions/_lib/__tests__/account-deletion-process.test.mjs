@@ -1095,7 +1095,7 @@ test('actual request handler waits for an earlier operation, holds the invocatio
 
 // The dialog and its request live in one shared script, loaded by account
 // settings and by the verify email page. The tests run the actual file.
-const DIALOG_SCRIPT=readFileSync(new URL('../../../../js/account-deletion-dialog-v1.js',import.meta.url),'utf8');
+const DIALOG_SCRIPT=readFileSync(new URL('../../../../js/account-deletion-dialog-v2.js',import.meta.url),'utf8');
 function deletionUi(sandbox) {
   vm.createContext(sandbox);vm.runInContext(DIALOG_SCRIPT,sandbox);
   return sandbox.window.JobHackAIAccountDeletion;
@@ -1103,11 +1103,11 @@ function deletionUi(sandbox) {
 
 test('account settings opens the shared deletion dialog with its own defaults and keeps no copy',()=>{
   const html=readFileSync(new URL('../../../../account-setting.html',import.meta.url),'utf8');
-  assert.match(html,/<script src="js\/account-deletion-dialog-v1\.js"><\/script>/);
+  assert.match(html,/<script src="js\/account-deletion-dialog-v2\.js"><\/script>/);
   assert.match(html,/window\.JobHackAIAccountDeletion\.open\(\);/);
   for(const copied of ['delete-modal-confirm','/api/user/delete','Check Deletion Status'])assert.ok(!html.includes(copied),copied);
   // A new file name, never an address an earlier release used.
-  assert.ok(!/account-deletion-dialog-v1\.js\?/.test(html));
+  assert.ok(!/account-deletion-dialog-v2\.js\?/.test(html));
 });
 
 test('actual account UI keeps trying by itself while earlier activity finishes, then completes',async()=>{

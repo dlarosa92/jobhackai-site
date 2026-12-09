@@ -1,6 +1,6 @@
 // QA-F37: an account whose address is not verified deletes itself from the
 // verify email page. The shipped page, js/verify-email.js and the shared
-// js/account-deletion-dialog-v1.js run intact; Firebase is a fixture and every
+// js/account-deletion-dialog-v2.js run intact; Firebase is a fixture and every
 // API answer is synthetic. No request leaves the machine and no email is sent
 // (the fixture's sendVerificationEmail throws if anything calls it).
 const { test, before, after } = require('node:test');
@@ -12,7 +12,7 @@ const root = process.env.UI_SOURCE_ROOT || path.resolve(__dirname, '../../..');
 const origin = 'http://localhost:4182';
 const browserType = process.env.AUTH_TEST_BROWSER === 'webkit' ? webkit : chromium;
 // Scripts served from the repository; every other /js/ file answers empty.
-const SHIPPED = ['/js/verify-email.js', '/js/auth-tool-return.js', '/js/signup-follow-up.js', '/js/signup-receipt.js', '/js/account-deletion-dialog-v1.js'];
+const SHIPPED = ['/js/verify-email.js', '/js/auth-tool-return.js', '/js/signup-follow-up.js', '/js/signup-receipt.js', '/js/account-deletion-dialog-v2.js'];
 const DELETED = 'Your account and saved tool content have been deleted. Required billing and security records are retained.';
 const UNPAID = 'Unpaid balance: $12.34. Deleting your account cancels this balance, and you will not be charged for it.';
 let browser;
