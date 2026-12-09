@@ -118,7 +118,7 @@ export async function assertNoCrossUserStripeIds(env, { uid, stripeCustomerId, s
   ).bind(stripeCustomerId ?? null, stripeSubscriptionId ?? null, uid).first();
 
   if (row) {
-    console.error(`[STRIPE-IDENTITY] cross-user id conflict: row ${row.id} already holds ${redactId(stripeCustomerId)}/${redactId(stripeSubscriptionId)}; refusing write for ${redactId(uid)}`);
+    console.error(`[STRIPE-IDENTITY] cross-user id conflict: another account already holds ${redactId(stripeCustomerId)}/${redactId(stripeSubscriptionId)}; refusing write for ${redactId(uid)}`);
     return { ok: false, conflictRowId: row.id };
   }
   return { ok: true };

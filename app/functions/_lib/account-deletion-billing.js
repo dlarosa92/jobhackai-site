@@ -414,17 +414,23 @@ export async function previewUnpaidInvoicesForDeletion(env, { uid, user, email }
 /** Stop renewals for a saved, user requested deletion that cannot run yet.
  * This is deliberately much less than cancelBillingBeforeDeletion: it only
  * sets cancel at period end (releasing a scheduled plan change when Stripe
- * requires that first) and turns off automatic collection of open invoices.
- * It never cancels a subscription, expires a checkout, voids an invoice,
- * touches a payment, or writes to an object whose ownership by this account
- * is not proven. It is safe to repeat. The caller decides when
+ * requires that first), turns off automatic collection of open invoices, and
+ * closes (expires) the account's open checkouts, so that no new purchase can
+ * start from one (owner decision O10). It never cancels a subscription, voids
+ * an invoice, touches a payment, or writes to an object whose ownership by
+ * this account is not proven. It is safe to repeat. The caller decides when
  * it may run; anything this cannot prove is reported, never guessed:
  * `unconfirmed` counts what a later try may settle (a failed write or read),
  * `unprovable` what no retry can (ownership or data that cannot be proven),
- * and `collectionUnconfirmed` an open invoice whose automatic collection could
- * not be confirmed off (kept apart, so that renewal is not misreported). */
+ * `collectionUnconfirmed` an open invoice whose automatic collection could
+ * not be confirmed off (kept apart, so that renewal is not misreported),
+ * `closedCheckouts` the checkouts confirmed closed (expired), and
+ * `openCheckouts` those still open because closing them could not be
+ * confirmed (a later try may). A checkout that completed before it could be
+ * closed is neither: its billing event refunds it, so the owner is not told
+ * that it was closed. */
 export async function stopRenewalsWhileDeletionPending(env, { uid, user, email }) {
-  const result = { stopped: 0, already: 0, unconfirmed: 0, unprovable: 0, openCheckouts: 0, pausedInvoices: 0, collectionUnconfirmed: 0 };
+  const result = { stopped: 0, already: 0, unconfirmed: 0, unprovable: 0, openCheckouts: 0, closedCheckouts: 0, pausedInvoices: 0, collectionUnconfirmed: 0 };
   const { mapped, customers } = await candidateCustomers(env, { uid, user, email });
   for (const customer of customers.values()) {
     // Only a customer explicitly stamped with this account is ever written.
@@ -482,16 +488,40 @@ export async function stopRenewalsWhileDeletionPending(env, { uid, user, email }
       if (await pauseInvoiceCollection(env, invoice, customer.id)) result.pausedInvoices++;
       else result.collectionUnconfirmed++;
     }
-    // An open subscription checkout is left alone (expiring it can race with
-    // its payment) but reported: if it completes, its subscription is new.
-    for (const session of await listAll(env, `/checkout/sessions?customer=${encodeURIComponent(customer.id)}`)) {
+    // An open checkout of the owner is closed at once, so that no payment can
+    // start from it (owner decision O10). One that completes anyway, in a race
+    // with this request, is refunded by the billing event that reports it
+    // (account-deletion-refund.js). Only a checkout proven to be this
+    // account's and this environment's is closed; another one is left alone.
+    for (const session of await listAll(env, `/checkout/sessions?customer=${encodeURIComponent(customer.id)}&status=open`)) {
       const stamp = session?.metadata?.environment;
-      if (session?.status === 'open' && session.mode === 'subscription' && session.metadata?.firebaseUid === uid &&
-          !isForeignEnvironmentStamp(env, stamp) &&
-          (canonicalEnvironmentName(env) === 'prod' || canonicalizeEnvironmentStamp(stamp))) result.openCheckouts++;
+      if (!session?.id || session.status !== 'open' || objectId(session.customer) !== customer.id ||
+          !['payment', 'subscription'].includes(session.mode) || session.metadata?.firebaseUid !== uid ||
+          (session.client_reference_id && session.client_reference_id !== uid) || isForeignEnvironmentStamp(env, stamp) ||
+          (canonicalEnvironmentName(env) !== 'prod' && !canonicalizeEnvironmentStamp(stamp))) continue;
+      const closed = await closeCheckout(env, session, customer.id);
+      if (closed === 'expired') result.closedCheckouts++;
+      else if (closed !== 'complete') result.openCheckouts++;
     }
   }
   return result;
+}
+
+// Answers 'expired' or 'complete' as confirmed by the answer, or by a fresh
+// read when the answer is lost or refused, and null when the checkout may
+// still be open. A checkout that completed meanwhile is no longer open either:
+// its billing event refunds it.
+async function closeCheckout(env, session, customerId) {
+  const path = `/checkout/sessions/${encodeURIComponent(session.id)}`;
+  const closed = body => body?.id === session.id && objectId(body.customer) === customerId &&
+    ['expired', 'complete'].includes(body.status) ? body.status : null;
+  try {
+    const res = await stripe(env, `${path}/expire`, { method: 'POST' });
+    const answer = res.ok ? closed(await res.json().catch(() => null)) : null;
+    if (answer) return answer;
+  } catch (_) { /* settled by the read below */ }
+  const read = await stripe(env, path).catch(() => null);
+  return read?.ok ? closed(await read.json().catch(() => null)) : null;
 }
 
 async function pauseInvoiceCollection(env, invoice, customerId) {

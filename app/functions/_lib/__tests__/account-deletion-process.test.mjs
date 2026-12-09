@@ -81,6 +81,17 @@ function setup(t) {
         // A held request may also turn off collection of an open invoice
         // (owner decision O9), never void it.
         const pausedInvoice=init.method==='POST' && /^\/v1\/invoices\/[^/]+$/.test(path) && String(init.body)==='auto_advance=false';
+        // The request also closes an open checkout of the owner (owner decision O10).
+        const closing=init.method==='POST' && /^\/v1\/checkout\/sessions\/[^/]+\/expire$/.test(path);
+        if(closing){
+          const found=(fixture.checkouts || []).find(c=>path==='/v1/checkout/sessions/'+c.id+'/expire');
+          // Paid in the moment before it could be closed.
+          if(fixture.completeOnExpire && found)found.status='complete';
+          if(fixture.expireFails || found?.status!=='open')return {status:400,json:{error:{message:'private checkout diagnostic'}}};
+          found.status='expired';return {json:found};
+        }
+        const checkoutRead=/^\/v1\/checkout\/sessions\/([^/]+)$/.exec(path);
+        if(checkoutRead)return {json:(fixture.checkouts || []).find(c=>c.id===checkoutRead[1])};
         assert.ok(init.method==='GET' || init.method===undefined || pausedInvoice || (init.method==='POST' &&
           (target || /^\/v1\/subscription_schedules\/[^/]+\/release$/.test(path))),'unexpected billing write '+init.method+' '+path);
         if(fixture.renewalFails)return {status:503,json:{error:'private billing diagnostic'}};
@@ -894,7 +905,10 @@ test('a late writer cannot undo the renewal stop: the next billing event for the
   // owned checkout that was already open completes into a new subscription.
   const f=await savedRequest(t,{state:'active'});
   f.fixture.checkouts=[{id:'cs_test_open',customer:'cus_owner',status:'open',mode:'subscription',payment_status:'unpaid',metadata:{firebaseUid:'owner',environment:'qa'}}];
-  assert.equal(await stop(f),'stopped_checkout_open','an open checkout is reported, not hidden');
+  // The request closes an open checkout of the owner at once (owner decision O10).
+  assert.equal(await stop(f),'stopped_checkout_closed','an open checkout is closed and the owner is told');
+  assert.equal(f.fixture.checkouts[0].status,'expired');
+  // Suppose it had completed first, in a race with the request.
   f.fixture.sub.cancel_at_period_end=false;
   f.fixture.lateSubs=[{id:'sub_late',customer:'cus_owner',status:'active',metadata:{firebaseUid:'owner',environment:'qa'}}];
   f.fixture.checkouts[0].status='complete';f.fixture.checkouts[0].payment_status='paid';
@@ -916,7 +930,9 @@ test('a late writer cannot undo the renewal stop: the next billing event for the
   assert.deepEqual(await reassertRenewalStopForWebhook(g.env,'owner'),{retry:false,renewals:'not_applicable'});assert.equal(g.stub.calls.length,0);
   const source=readFileSync(new URL('../../api/stripe-webhook.js',import.meta.url),'utf8');
   assert.equal(source.split("return noop('account_deletion_pending_or_deleted')").length-1,0,'every fenced webhook path reasserts the stop');
-  assert.equal(source.split('return fencedByDeletion(env, uid)').length-1,5);
+  assert.equal(source.split('return fencedByDeletion(env, uid)').length-1,4);
+  // A completed checkout first settles a payment made after the request (O10).
+  assert.equal(source.split('return late || fencedByDeletion(env, uid)').length-1,1);
 });
 
 test('a deletion run marked as at work never puts the renewal stop off',async t=>{
@@ -985,9 +1001,29 @@ test('what cannot be proven or is merely open is reported exactly, never as a st
   // account or environment is not this account's to report.
   const c=await savedRequest(t);c.fixture.sub.status='canceled';
   c.fixture.checkouts=[{id:'cs_test_open',customer:'cus_owner',status:'open',mode:'subscription',payment_status:'unpaid',metadata:{firebaseUid:'owner',environment:'qa'}}];
-  assert.equal(await stop(c),'checkout_open');assert.equal(stripeWrites(c).length,0);
-  c.fixture.checkouts[0].metadata={firebaseUid:'owner',environment:'dev'};assert.equal(await stop(c),'none');
-  c.fixture.checkouts[0].metadata={firebaseUid:'someone-else',environment:'qa'};assert.equal(await stop(c),'none');
+  // An open checkout that cannot be closed is reported as open, and the next
+  // billing event tries again; once closed it is reported as closed.
+  c.fixture.expireFails=true;
+  assert.equal(await stop(c),'checkout_open');assert.equal(c.fixture.checkouts[0].status,'open');
+  assert.deepEqual(await reassertRenewalStopForWebhook(c.env,'owner'),{retry:true,renewals:'checkout_open'});
+  c.fixture.expireFails=false;
+  assert.equal(await stop(c),'checkout_closed');assert.equal(c.fixture.checkouts[0].status,'expired');
+  // A pack checkout is closed the same way.
+  c.fixture.checkouts[0]={...c.fixture.checkouts[0],mode:'payment',status:'open'};
+  assert.equal(await stop(c),'checkout_closed');assert.equal(c.fixture.checkouts[0].status,'expired');
+  assert.deepEqual(stripeWrites(c),Array(4).fill('stripe:POST:/v1/checkout/sessions/cs_test_open/expire'),'only the owner\'s checkout is written');
+  // A checkout paid in the moment before it could be closed is not called
+  // closed (its billing event refunds it) and is not tried again.
+  const race=await savedRequest(t);race.fixture.sub.status='canceled';race.fixture.completeOnExpire=true;
+  race.fixture.checkouts=[{id:'cs_test_open',customer:'cus_owner',status:'open',mode:'payment',payment_status:'unpaid',metadata:{firebaseUid:'owner',environment:'qa'}}];
+  assert.equal(await stop(race),'none');assert.equal(race.fixture.checkouts[0].status,'complete');
+  for (const [metadata,over] of [[{firebaseUid:'owner',environment:'dev'}],[{firebaseUid:'someone-else',environment:'qa'}],[{environment:'qa'}],
+    [{firebaseUid:'owner',environment:'qa'},{customer:'cus_other'}],[{firebaseUid:'owner',environment:'qa'},{mode:'setup'}],
+    [{firebaseUid:'owner',environment:'qa'},{client_reference_id:'someone-else'}]]) {
+    const before=stripeWrites(c).length;
+    c.fixture.checkouts[0]={...c.fixture.checkouts[0],customer:'cus_owner',mode:'subscription',client_reference_id:null,status:'open',metadata,...over};
+    assert.equal(await stop(c),'none');assert.equal(stripeWrites(c).length,before,'another account\'s or environment\'s checkout is left alone');
+  }
   // An outage is not a schedule refusal: the scheduled change is kept.
   const d=await savedRequest(t);d.fixture.sub.schedule='sub_sched_owner';d.fixture.writeFails=true;
   assert.equal(await stop(d),'unconfirmed');assert.equal(d.fixture.sub.schedule,'sub_sched_owner');
@@ -1337,6 +1373,18 @@ test('an invoice that cannot be proven does not stop billing events retrying the
   assert.deepEqual(await reassertRenewalStopForWebhook(f.env,'owner'),{retry:false,renewals:'unverifiable'},'once paused, no endless redelivery');
   assert.equal(f.fixture.invoices[0].auto_advance,false);
   assert.equal(f.fixture.invoices[1].auto_advance,true,'the unproven invoice is never written');
+});
+test('an object that needs review does not stop billing events retrying a checkout that could not be closed',async t=>{
+  const f=setup(t);await admitAccountOperation(f.env,'owner','billing');f.fixture.renewalStop=true;
+  const unstamped={...unpaidInvoice(),id:'in_unstamped',parent:{type:'subscription_details',subscription_details:{subscription:'sub_owner',metadata:{}}}};
+  f.fixture.invoices=[unstamped];f.fixture.expireFails=true;
+  f.fixture.checkouts=[{id:'cs_test_open',customer:'cus_owner',status:'open',mode:'payment',payment_status:'unpaid',metadata:{firebaseUid:'owner',environment:'qa'}}];
+  assert.equal((await f.run()).code,'waiting_for_operations');
+  // The owner is still warned about the open checkout next to the review.
+  assert.deepEqual(await reassertRenewalStopForWebhook(f.env,'owner'),{retry:true,renewals:'unverifiable_checkout_open'});
+  f.fixture.expireFails=false;
+  assert.deepEqual(await reassertRenewalStopForWebhook(f.env,'owner'),{retry:false,renewals:'unverifiable'});
+  assert.equal(f.fixture.checkouts[0].status,'expired');assert.equal(f.fixture.invoices[0].auto_advance,true);
 });
 test('the deletion preview endpoint answers the forgivable amount for the verified caller only, with reads only',async t=>{
   const f=setup(t);f.fixture.renewalStop=true;f.fixture.invoices=[unpaidInvoice()];
