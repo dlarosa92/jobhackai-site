@@ -125,6 +125,12 @@ async function settleLateCheckout(env, event, session, uid) {
     // granted and nothing is refunded automatically.
     console.warn(`[ACCOUNT-DELETION] a payment completed for an account deleted with no saved request; nothing granted or refunded, operator review needed (evt=${redactId(event.id)})`);
   }
+  if (late.status === 'not_applicable' && late.reason === 'earlier_subscription' && event.type === 'checkout.session.async_payment_succeeded') {
+    // A delayed payment for a subscription started before the request settled
+    // after it. It is an earlier purchase and is not refunded; the deletion
+    // ends the subscription.
+    console.warn(`[ACCOUNT-DELETION] a delayed payment for a subscription started before a deletion request settled after it; not refunded, operator may review (evt=${redactId(event.id)})`);
+  }
   if (late.status === 'settled') {
     console.log(`[ACCOUNT-DELETION] payment completed after a deletion request: refunded=${late.refunded > 0} subscriptions_canceled=${late.canceled}`);
   }
@@ -320,16 +326,17 @@ async function processClaimedEvent(context, event, { respHeaders, seenKey, relea
 // A refund made for a payment completed after a deletion request can still
 // fail after it succeeded (for example on a closed card). Nothing retries it
 // by itself; the money history is recorded as for any refund.
-function flagFailedLateRefund(event) {
+function flagFailedLateRefund(env, event) {
   const refund = event.data?.object;
   if (!event.type.startsWith('refund.') || refund?.metadata?.purpose !== LATE_REFUND_PURPOSE) return;
+  if (isForeignEnvironmentStamp(env, refund.metadata.environment)) return;
   if (!['failed', 'canceled'].includes(refund.status)) return;
   console.error(`[ACCOUNT-DELETION] a refund for a payment completed after a deletion request did not go through; operator review needed (evt=${redactId(event.id)})`);
 }
 
 async function routeEvent(context, env, event, ctx) {
   if (REVENUE_EVENTS.has(event.type)) {
-    flagFailedLateRefund(event);
+    flagFailedLateRefund(env, event);
     return stageCollectedRevenue(env, event, ctx);
   }
   switch (event.type) {

@@ -80,8 +80,10 @@ async function operationsFinished(env,uid,waitMs) {
 // collection of an open invoice could not be confirmed; a later try may
 // settle it), 'unverifiable' (ownership or data cannot be proven; no retry can
 // settle it) or 'not_applicable' (no held request of the owner before billing
-// is verified). A checkout that could not be closed is tried again on the
-// next status check and billing event.
+// is verified). 'unconfirmed', 'collection_unconfirmed' and 'unverifiable'
+// carry the suffix '_checkout_open' when a checkout could not be closed
+// either, so the owner is still warned about it. A checkout that could not be
+// closed is tried again on the next status check and billing event.
 export async function stopRenewalsForPendingDeletion(env, {uid,email=null}) {
   return (await pendingRenewalStop(env,{uid,email})).status;
 }

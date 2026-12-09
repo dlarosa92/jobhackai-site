@@ -89,7 +89,8 @@ function setup(t, { origin = 'user_request', createdAt = REQUESTED } = {}) {
       // Stripe answers a repeated key with its first answer, as it was then.
       if (!s.answers[key]) {
         const refund = { id: 're_' + s.refunds.length, object: 'refund', key, payment_intent: body.get('payment_intent'),
-          amount: Number(body.get('amount')), status: s.refundStatus, reason: body.get('reason'), metadata: { purpose: body.get('metadata[purpose]') } };
+          amount: Number(body.get('amount')), status: s.refundStatus, reason: body.get('reason'),
+          metadata: { purpose: body.get('metadata[purpose]'), environment: body.get('metadata[environment]') } };
         s.refunds.push(refund);
         // answerSays: an answer that no longer matches the refund's state.
         s.answers[key] = { ...refund, ...(s.answerSays ? { status: s.answerSays } : {}) };
@@ -116,6 +117,7 @@ test('a pack paid after the request is refunded in full once; a repeated event r
   assert.deepEqual(f.s.writes, ['refund:pi_pack:3900']);
   assert.equal(f.s.refunds[0].reason, 'requested_by_customer');
   assert.equal(f.s.refunds[0].metadata.purpose, 'account_deletion_after_request');
+  assert.equal(f.s.refunds[0].metadata.environment, 'qa', 'stamped, so the other environment leaves its events alone');
   assert.match(f.s.refunds[0].key, /^account-deletion-refund-pi_pack-3900$/);
   // Stripe delivers the same event again, and the async success event follows:
   // both find the refund made and add none.
@@ -162,7 +164,7 @@ test('a subscription started before the request is never refunded when its delay
   f.s.subs.sub_late.created = requestedSeconds - 86400;
   // The session completed unpaid before the request; the debit settles days later.
   const late = { event: makeEvent('checkout.session.async_payment_succeeded', f.subscription(), { livemode: false, created: requestedSeconds + 3 * 86400 }), session: f.subscription() };
-  assert.deepEqual(await f.settle(late), { status: 'not_applicable' });
+  assert.deepEqual(await f.settle(late), { status: 'not_applicable', reason: 'earlier_subscription' });
   assert.deepEqual(f.s.writes, [], 'not canceled, not refunded');
   // A subscription whose start cannot be read is not guessed.
   delete f.s.subs.sub_late.created;
