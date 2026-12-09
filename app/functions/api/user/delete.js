@@ -1,5 +1,5 @@
 import { getBearer, verifyFirebaseIdToken } from '../../_lib/firebase-auth.js';
-import { processAccountDeletion, stopRenewalsForPendingDeletion } from '../../_lib/account-deletion-process.js';
+import { processAccountDeletion, stopRenewalsForPendingDeletion, checkUnverifiedRequester } from '../../_lib/account-deletion-process.js';
 import { isTokenAddressVerified } from '../../_lib/token-address.js';
 
 // How long one request waits for requests that started before it. Kept short
@@ -27,6 +27,13 @@ const renewalNotes={
   unverifiable:unconfirmedNote,
   unverifiable_checkout_open:unconfirmedNote+' '+checkoutNote
 };
+// Answers to a request whose token says the address is not verified, when
+// the live account does not confirm it (401) or cannot be read (503).
+// Nothing is saved or changed for either.
+const signInAgain={ok:false,code:'sign_in_again',
+  error:'Nothing was deleted. Your account has changed since you signed in. Please sign in again, then retry.'};
+const signInCheckUnavailable={ok:false,code:'sign_in_check_unavailable',
+  error:'Nothing was deleted. We could not check your sign-in right now. Please try again in a few minutes or contact privacy@jobhackai.io.'};
 
 export async function onRequest(context) {
   const { request, env } = context;
@@ -38,16 +45,27 @@ export async function onRequest(context) {
   let verified;
   try { verified=await verifyFirebaseIdToken(token,env.FIREBASE_PROJECT_ID); }
   catch(_) { return Response.json({error:'Invalid token'},{status:401,headers}); }
+  // A signed in account deletes itself whether or not its address is
+  // verified (the verify email page offers it), and no deletion email goes
+  // to an unverified address (O11). A token that says verified is taken as
+  // before, with no lookup. One that says unverified may be stale (claims
+  // last up to an hour) or may belong to an account that a Google sign in
+  // has since taken over, so the live account decides before anything is
+  // saved, and the mark comes from that lookup, not from the claim.
+  let emailVerified=true;
+  if(!isTokenAddressVerified(verified.payload)) {
+    let live;
+    try { live=await checkUnverifiedRequester(env,{uid:verified.uid,payload:verified.payload}); }
+    catch(_) { return Response.json(signInCheckUnavailable,{status:503,headers}); }
+    if(live!=='unverified') return Response.json(signInAgain,{status:401,headers});
+    emailVerified=false;
+  }
   // All deletion work still happens before the answer. The hold only gives
   // the invocation its remaining allowance (up to 30 seconds) if the browser
   // disconnects while this request waits or is part way through the deletion.
   let release=()=>{};
   if(typeof context.waitUntil==='function') context.waitUntil(new Promise(resolve=>{release=resolve;}));
   const identity={uid:verified.uid,email:verified.payload?.email || null};
-  // A signed in account deletes itself whether or not its address is
-  // verified (the verify email page offers it). The verified token alone
-  // says which: no deletion email goes to an unverified address (O11).
-  const emailVerified=isTokenAddressVerified(verified.payload);
   // The request is saved but held with sign-in intact, so in-app cancellation
   // is refused. Renewals are stopped for the verified caller. The stop checks
   // for itself that a request of the owner is saved and billing not verified.

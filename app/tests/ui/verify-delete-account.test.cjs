@@ -20,7 +20,8 @@ before(async () => { browser = await browserType.launch({ headless: true }); });
 after(async () => { await browser?.close(); });
 
 // preview: 'unpaid' | 'none' | 'missing' (404, an older server) | 'slow' (answers after the limit)
-// deletion: 'complete' | 'held'
+// deletion: 'complete' | 'held' | 'sign_in_again' (the live account no longer matches the token)
+const SIGN_IN_AGAIN = 'Nothing was deleted. Your account has changed since you signed in. <b>Please sign in again</b>, then retry.';
 async function verifyPage(t, { verified = false, preview = 'unpaid', previewDelayMs = 0, deletion = 'complete' } = {}) {
   const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
   context.setDefaultTimeout(8000);
@@ -28,9 +29,10 @@ async function verifyPage(t, { verified = false, preview = 'unpaid', previewDela
   const requests = [], errors = [], dialogs = [];
   await context.addInitScript(({ verified }) => {
     if (location.pathname !== '/verify-email.html') return;
+    window.__fixture = { signOuts: 0, tokens: [] };
+    // Records whether each token was asked for fresh (getIdToken(true)).
     let user = { uid: 'synthetic-user', email: 'synthetic@example.test', emailVerified: verified, provider: 'password',
-      getIdToken: async () => 'synthetic-token', reload: async () => {} };
-    window.__fixture = { signOuts: 0 };
+      getIdToken: async force => { window.__fixture.tokens.push(force === true ? 'fresh' : 'current'); return 'synthetic-token'; }, reload: async () => {} };
     window.__authFixture = {
       getCurrentUser: () => user,
       waitForAuthReady: async () => user,
@@ -53,6 +55,9 @@ async function verifyPage(t, { verified = false, preview = 'unpaid', previewDela
         return route.fulfill({ json: { ok: true, unpaid: { known: true, amounts } } }).catch(() => {});
       }
       if (url.pathname === '/api/user/delete' && req.method() === 'POST') {
+        if (deletion === 'sign_in_again') {
+          return route.fulfill({ status: 401, json: { ok: false, code: 'sign_in_again', error: SIGN_IN_AGAIN } });
+        }
         if (deletion === 'held') {
           return route.fulfill({ status: 202, json: { ok: true, status: 'pending', code: 'billing_unconfirmed', identityRemoved: false,
             reference: 'fixture-reference', message: 'Your deletion request is saved. Fixture held wording.' } });
@@ -98,6 +103,8 @@ test('an unverified account deletes itself from the verify page: balance shown, 
   await dialog.getByText(DELETED).waitFor();
   assert.equal(await page.evaluate(() => window.__fixture.signOuts), 1);
   assert.equal(await page.evaluate(() => localStorage.length), 0);
+  // Only the deletion request asks for a fresh token.
+  assert.deepEqual(await page.evaluate(() => window.__fixture.tokens), ['current', 'fresh']);
   // The confirmation stays until the person moves on (or a few seconds pass).
   await page.locator('#delete-modal-continue').click();
   await page.waitForURL(origin + '/login.html');
@@ -105,6 +112,25 @@ test('an unverified account deletes itself from the verify page: balance shown, 
     { path: '/api/user/delete-preview', method: 'GET', authorization: 'Bearer synthetic-token' },
     { path: '/api/user/delete', method: 'POST', authorization: 'Bearer synthetic-token' }
   ]);
+  assert.deepEqual(dialogs, []);
+  assert.deepEqual(errors, []);
+});
+
+test('a request the server asks to sign in again for says so in the dialog, signs out and goes to login, with nothing deleted', async t => {
+  const { page, requests, errors, dialogs } = await verifyPage(t, { preview: 'none', deletion: 'sign_in_again' });
+  await page.getByRole('link', { name: 'Delete this account' }).click();
+  await page.waitForFunction(() => document.getElementById('delete-modal-confirm')?.disabled === false);
+  await page.locator('#delete-modal-confirm').click();
+  const dialog = page.locator('#delete-account-modal');
+  await dialog.getByText('Please sign in again', { exact: true }).waitFor();
+  // The server's words are shown as text, never as markup.
+  assert.equal(await page.locator('#delete-modal-text').textContent(), SIGN_IN_AGAIN);
+  assert.equal(await page.locator('#delete-modal-text b').count(), 0);
+  assert.equal(await page.locator('#delete-modal-confirm').count(), 0);
+  assert.equal(await page.evaluate(() => window.__fixture.signOuts), 1);
+  await page.locator('#delete-modal-continue').click();
+  await page.waitForURL(origin + '/login.html');
+  assert.equal(requests.filter(r => r.path === '/api/user/delete').length, 1);
   assert.deepEqual(dialogs, []);
   assert.deepEqual(errors, []);
 });
