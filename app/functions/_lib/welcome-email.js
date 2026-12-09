@@ -49,8 +49,8 @@ import { RESEND_API_URL, RESEND_FROM } from './email.js';
 import { welcomeEmail } from './email-templates.js';
 import { canonicalEnvironmentName } from './stripe-environment.js';
 import { createFirebaseDeletionClient } from '../../../shared/firebase-deletion-client.js';
+import { isTokenAddressVerified } from './token-address.js';
 
-const LINKEDIN_PROVIDER = 'oidc.linkedin.com';
 // Each environment links only to its own frontend, as the deletion and
 // inactivity notices do.
 const FRONTEND_ORIGINS = Object.freeze({
@@ -107,12 +107,12 @@ function present(value) {
  * LinkedIn's email, while email_verified reflects whatever LinkedIn's id_token
  * stated and may be absent. As the owner decided, an absent (or null) claim
  * counts as verified for LinkedIn only. A claim that is present always
- * decides, so false never qualifies.
+ * decides, so false never qualifies. The rule is shared with the account
+ * deletion notice (token-address.js).
  */
 export function isWelcomeEmailEligible(payload) {
   if (!payload || typeof payload !== 'object' || !isAddress(payload.email)) return false;
-  if (payload.email_verified !== undefined && payload.email_verified !== null) return payload.email_verified === true;
-  return payload.firebase?.sign_in_provider === LINKEDIN_PROVIDER;
+  return isTokenAddressVerified(payload);
 }
 
 // Kill switch, off by default: only the exact string 'true' turns it on.

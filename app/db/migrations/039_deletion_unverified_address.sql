@@ -1,0 +1,37 @@
+-- Migration 039: mark a deletion requested from an unverified address.
+--
+-- An account whose address is not verified can delete itself from the verify
+-- email page, and no deletion email goes to that address (owner decision O11,
+-- QA-F37). The deletion request is saved in account_deletion_admissions
+-- (migration 028) and can complete in a later invocation, for example when
+-- the scheduled cleaner resumes it, so the request itself carries the mark:
+--   0  the request came from a verified address, or from the cleaner
+--   1  a request came from a token whose address is not verified
+-- api/user/delete.js decides from the verified token (token-address.js, the
+-- same rule as the welcome email). An unverified request is saved with the
+-- mark in one statement, and the mark is never cleared: a later verified
+-- retry of the same request does not undo it. finishDeletionRecovery reads it
+-- and queues no notice when it is 1. The row outlives the deletion with its
+-- address removed, so the mark stays with the receipt.
+--
+-- Why a column and not a suppressed notice row: the notice cleaner purges
+-- old notice rows, and a notice row needs the deletion job, which a held
+-- request does not have yet.
+--
+-- Without this column, code that has this release fails closed: a request
+-- from an unverified address is refused (503) and nothing is saved, while a
+-- verified request works and its completion still queues its notice.
+--
+-- Applying it, each step with the owner's approval: apply to dev, then QA,
+-- before the code that writes the mark is deployed there; apply to production
+-- right before the release merge into main. The ALTER runs once per database
+-- (SQLite has no ADD COLUMN IF NOT EXISTS); check first that the column is
+-- absent:
+--   npx wrangler d1 execute <db> --remote --command="SELECT COUNT(*) FROM pragma_table_info('account_deletion_admissions') WHERE name = 'email_unverified';"
+--
+-- Verify: the first query lists email_unverified; the second counts the
+-- marked requests (0 right after the migration).
+--   npx wrangler d1 execute <db> --remote --command="SELECT name FROM pragma_table_info('account_deletion_admissions');"
+--   npx wrangler d1 execute <db> --remote --command="SELECT COUNT(*) FROM account_deletion_admissions WHERE email_unverified = 1;"
+
+ALTER TABLE account_deletion_admissions ADD COLUMN email_unverified INTEGER NOT NULL DEFAULT 0 CHECK (email_unverified IN (0,1));

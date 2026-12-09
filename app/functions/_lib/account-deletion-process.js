@@ -121,9 +121,14 @@ export async function reassertRenewalStopForWebhook(env, uid) {
 // `afterAdmission` (owner requests only) runs once the request is saved and
 // before any wait or deletion work, so that what must not depend on this
 // invocation surviving (the renewal stop) is done first.
-export async function processAccountDeletion(env, {uid,email=null,requestedByUser=false,waitForOperationsMs=0,afterAdmission=null}) {
+// `emailVerified` (owner requests only) says whether the caller's verified
+// token shows a verified address. An unverified request marks its saved
+// request (migration 039) before anything else runs, and completion then
+// queues no deletion email (owner decision O11). The mark is never cleared.
+export async function processAccountDeletion(env, {uid,email=null,requestedByUser=false,waitForOperationsMs=0,afterAdmission=null,emailVerified=true}) {
   if (typeof uid!=='string' || !uid || uid.length>128) throw new Error('deletion_identity_invalid');
   if (typeof requestedByUser!=='boolean') throw new Error('deletion_request_invalid');
+  if (typeof emailVerified!=='boolean' || (!emailVerified && !requestedByUser)) throw new Error('deletion_request_invalid');
   if (afterAdmission!==null && (typeof afterAdmission!=='function' || !requestedByUser)) throw new Error('deletion_request_invalid');
   if (!Number.isInteger(waitForOperationsMs) || waitForOperationsMs<0 || waitForOperationsMs>MAX_OPERATIONS_WAIT_MS) throw new Error('deletion_request_invalid');
   const db=getDb(env);
@@ -140,7 +145,13 @@ export async function processAccountDeletion(env, {uid,email=null,requestedByUse
     // pins its project to the same project used for Firebase token verification.
     identity=await createFirebaseDeletionClient(env.FIREBASE_SERVICE_ACCOUNT_JSON,env.FIREBASE_PROJECT_ID);
   }
-  if (requestedByUser) admission=await beginDeletionAdmission(env,{uid,email,origin:'user_request'});
+  if (requestedByUser) admission=await beginDeletionAdmission(env,{uid,email,origin:'user_request',emailUnverified:!emailVerified});
+  if (requestedByUser && !emailVerified) {
+    // A new request is saved with the mark in the same statement above; this
+    // marks one that was saved earlier. A failure stops here, before the
+    // renewal stop, any wait or any deletion work (the endpoint answers 503).
+    await db.prepare("UPDATE account_deletion_admissions SET email_unverified=1 WHERE auth_id=? AND origin='user_request'").bind(uid).run();
+  }
   if (!['user_request','inactivity'].includes(admission?.origin)) throw new Error('deletion_origin_invalid');
   const inactivity=admission.origin==='inactivity';
   if (afterAdmission) await afterAdmission();

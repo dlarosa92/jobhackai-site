@@ -182,6 +182,18 @@ export async function finishDeletionRecovery(env, id) {
     for (const key of keys) await env.JOBHACKAI_KV.delete(key);
 
     stage = 'database';
+    // No deletion email to an address that was unverified when the deletion
+    // was requested (owner decision O11, migration 039). The mark is read here
+    // and bound into the notice statement below. A database without the
+    // column has no unverified request (one cannot be saved there), so it
+    // counts as none; any other failure stops before the transaction.
+    let emailUnverified = 0;
+    try {
+      const mark = await db.prepare('SELECT email_unverified FROM account_deletion_admissions WHERE id = ?').bind(id).first();
+      emailUnverified = mark?.email_unverified === 1 ? 1 : 0;
+    } catch (error) {
+      if (!/no such column/i.test(String(error?.message))) throw error;
+    }
     const statements = [];
     // A changed owner or phase makes this NOT NULL violation roll back the
     // entire batch. A preflight read alone cannot protect against a race.
@@ -207,7 +219,7 @@ export async function finishDeletionRecovery(env, id) {
     // notification outage must never undo erasure or lose its retry record.
     statements.push(db.prepare(`INSERT INTO account_deletion_notifications(job_id,email)
       SELECT id,email FROM account_deletion_jobs WHERE id=? AND phase='identity_removed'
-        AND email IS NOT NULL AND email<>'' ON CONFLICT(job_id) DO NOTHING`).bind(id));
+        AND email IS NOT NULL AND email<>'' AND ?=0 ON CONFLICT(job_id) DO NOTHING`).bind(id, emailUnverified));
     // The retained operational receipt contains no email or resume paths.
     statements.push(db.prepare(`UPDATE account_deletion_jobs SET phase = 'complete',
       email = NULL, kv_keys_json = '[]', last_error_code = NULL,

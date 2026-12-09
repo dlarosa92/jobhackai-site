@@ -86,6 +86,43 @@ test('complete cleanup erases content and attribution but retains financial hist
   const stored=await f.row(job.id);assert.equal(stored.phase,'complete');assert.equal(stored.email,null);assert.equal(stored.kv_keys_json,'[]');assert.ok(stored.completed_at);
   const n=f.deleted.length;assert.equal((await finishDeletionRecovery(f.env,job.id)).alreadyComplete,true);assert.equal(f.deleted.length,n);
 });
+// Owner decision O11: no deletion email to an address that was not verified
+// when the deletion was requested. The saved request carries the mark
+// (migration 039); completion reads it before its one transaction.
+const MIGRATION_039=readFileSync(new URL('../../../db/migrations/039_deletion_unverified_address.sql',import.meta.url),'utf8');
+const notices=async f=>(await f.db.prepare('SELECT email,state FROM account_deletion_notifications').all()).results;
+test('the completion notice is queued only for a request that did not come from an unverified address',async t=>{
+  for(const unverified of [0,1]) {
+    const f=setup(t);f.db.exec(MIGRATION_039);const job=await ready(f);
+    if(unverified)f.db.exec("UPDATE account_deletion_admissions SET email_unverified=1 WHERE auth_id='owner'");
+    assert.deepEqual(await finishDeletionRecovery(f.env,job.id),{complete:true,alreadyComplete:false});
+    const stored=await f.row(job.id);assert.equal(stored.phase,'complete');assert.equal(stored.email,null);
+    assert.equal(await f.count('users'),1);assert.ok(f.deleted.includes('raw:one'));
+    assert.equal(await f.count('deleted_auth_ids'),1,'the tombstone is kept either way');
+    assert.deepEqual(await notices(f),unverified?[]:[{email:'owner@example.test',state:'pending'}]);
+    const admission=await f.db.prepare("SELECT state,email,email_unverified FROM account_deletion_admissions WHERE auth_id='owner'").first();
+    assert.deepEqual({...admission},{state:'complete',email:null,email_unverified:unverified});
+    assert.equal((await finishDeletionRecovery(f.env,job.id)).alreadyComplete,true);
+    assert.deepEqual(await notices(f),unverified?[]:[{email:'owner@example.test',state:'pending'}]);
+  }
+});
+test('a database without migration 039 still queues the notice of a completed deletion',async t=>{
+  const f=setup(t),job=await ready(f);
+  assert.deepEqual(await finishDeletionRecovery(f.env,job.id),{complete:true,alreadyComplete:false});
+  assert.deepEqual(await notices(f),[{email:'owner@example.test',state:'pending'}]);
+});
+test('a failed read of the saved request leaves the job retryable and erases nothing in the database',async t=>{
+  const f=setup(t);f.db.exec(MIGRATION_039);const job=await ready(f);
+  const prepare=f.db.prepare.bind(f.db);
+  f.db.prepare=sql=>/SELECT email_unverified/.test(sql)
+    ?{bind:()=>({first:async()=>{throw Error('synthetic database outage');}})}:prepare(sql);
+  await assert.rejects(finishDeletionRecovery(f.env,job.id),/synthetic database outage/);
+  f.db.prepare=prepare;
+  const pending=await f.row(job.id);assert.equal(pending.phase,'identity_removed');assert.equal(pending.last_error_code,'cleanup_database_failed');
+  assert.equal(await f.count('users'),2);assert.equal(await f.count('resume_sessions'),2);assert.deepEqual(await notices(f),[]);
+  await finishDeletionRecovery(f.env,job.id);
+  assert.equal((await f.row(job.id)).phase,'complete');assert.deepEqual(await notices(f),[{email:'owner@example.test',state:'pending'}]);
+});
 test('individual billing-cache failure stays pending with all SQL references and succeeds on retry',async t=>{
   const f=setup(t),job=await ready(f);
   const remove=f.env.JOBHACKAI_KV.delete;

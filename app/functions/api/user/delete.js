@@ -1,5 +1,6 @@
 import { getBearer, verifyFirebaseIdToken } from '../../_lib/firebase-auth.js';
 import { processAccountDeletion, stopRenewalsForPendingDeletion } from '../../_lib/account-deletion-process.js';
+import { isTokenAddressVerified } from '../../_lib/token-address.js';
 
 // How long one request waits for requests that started before it. Kept short
 // because the page asks again by itself, and because after a browser
@@ -35,6 +36,10 @@ export async function onRequest(context) {
   let release=()=>{};
   if(typeof context.waitUntil==='function') context.waitUntil(new Promise(resolve=>{release=resolve;}));
   const identity={uid:verified.uid,email:verified.payload?.email || null};
+  // A signed in account deletes itself whether or not its address is
+  // verified (the verify email page offers it). The verified token alone
+  // says which: no deletion email goes to an unverified address (O11).
+  const emailVerified=isTokenAddressVerified(verified.payload);
   // The request is saved but held with sign-in intact, so in-app cancellation
   // is refused. Renewals are stopped for the verified caller. The stop checks
   // for itself that a request of the owner is saved and billing not verified.
@@ -46,7 +51,7 @@ export async function onRequest(context) {
     // (a closed page during the wait, a run cut off before it cancels
     // anything), renewal is already off and nothing later is relied on.
     let renewals;
-    const result=await processAccountDeletion(env,{...identity,requestedByUser:true,waitForOperationsMs:OPERATIONS_WAIT_MS,
+    const result=await processAccountDeletion(env,{...identity,emailVerified,requestedByUser:true,waitForOperationsMs:OPERATIONS_WAIT_MS,
       afterAdmission:async()=>{renewals=await stopRenewals();}});
     if(held(result)) {
       if(renewals===undefined) renewals=await stopRenewals();

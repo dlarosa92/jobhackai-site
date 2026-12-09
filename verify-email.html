@@ -96,6 +96,11 @@
 
       <div id="verifyStatus" style="margin-top:0.5rem; font-size:0.9rem; line-height:1.4; color:#6B7280; text-align:center;"></div>
 
+      <!-- Shown by js/verify-email.js to a signed in account whose address is not verified yet. -->
+      <p id="verifyDeleteAccount" hidden style="margin:1rem 0 0 0; font-size:0.9rem; text-align:center;">
+        <a href="#" id="verifyDeleteAccountLink" style="color:#B91C1C; font-weight:600; text-decoration:underline;">Delete this account</a>
+      </p>
+
       <div class="auth-footer" style="margin-top:2rem; font-size:0.95rem; color:#6B7280; text-align:center;">
         © 2026 JobHackAI. All rights reserved.<br />
         <a href="terms.html" style="color:#0077B5; text-decoration:none;">Terms</a> ·
@@ -130,8 +135,10 @@
   <script src="js/universal-logout.js?v=20261207-2" defer></script>
   <!-- crossorigin matches Cloudflare Pages' injected Early Hints preload credentials mode; without it, modules on fresh contexts intermittently fetch as ERR_ABORTED. -->
   <script src="js/main.js?v=20260505-2" type="module" crossorigin="anonymous"></script>
+  <!-- Account deletion dialog, shared with account settings -->
+  <script src="js/account-deletion-dialog-v1.js"></script>
   <!-- Verification Flow Script -->
-  <script src="js/verify-email.js?v=20261207-2" type="module" crossorigin="anonymous"></script>
+  <script src="js/verify-email.js?v=20261209-1" type="module" crossorigin="anonymous"></script>
   <script src="js/logo-link-env.js" defer></script>
   <script src="js/schedule-feedback-widget.js" defer></script>
 </body>

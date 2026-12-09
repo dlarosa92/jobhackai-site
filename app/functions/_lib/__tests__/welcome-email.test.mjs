@@ -13,6 +13,7 @@ import { assertDeletionOperationsFinished, beginDeletionAdmission } from '../acc
 import { ensureUserIdentity } from '../db.js';
 import { sendEmail } from '../email.js';
 import { isWelcomeEmailEligible, sendWelcomeEmail, welcomeEmailEnabled } from '../welcome-email.js';
+import { isTokenAddressVerified } from '../token-address.js';
 if (!globalThis.crypto) globalThis.crypto = webcrypto;
 
 const dbFile = name => readFileSync(new URL('../../../db/' + name, import.meta.url), 'utf8');
@@ -188,6 +189,30 @@ test('eligibility: a verified address, or a LinkedIn sign in whose token has no 
   assert.equal(isWelcomeEmailEligible({ email_verified: true }), false);
   assert.equal(isWelcomeEmailEligible({ email: 'not an address', email_verified: true }), false);
   for (const payload of [null, undefined, 'token', []]) assert.equal(isWelcomeEmailEligible(payload), false);
+});
+
+// The deletion request (api/user/delete.js) reads the same rule to decide
+// whether its completion notice may go to the address: one rule, two uses.
+test('the shared address rule: a present claim decides, an absent one counts only for LinkedIn', () => {
+  const linkedin = { sign_in_provider: 'oidc.linkedin.com' };
+  for (const [payload, expected] of [
+    [{ email_verified: true }, true],
+    [{ email_verified: false }, false],
+    [{ email_verified: 'true' }, false],
+    [{}, false],
+    [{ firebase: { sign_in_provider: 'password' } }, false],
+    [{ firebase: { sign_in_provider: 'google.com' } }, false],
+    [{ firebase: linkedin }, true],
+    [{ email_verified: null, firebase: linkedin }, true],
+    [{ email_verified: false, firebase: linkedin }, false],
+    [null, false], [undefined, false], ['token', false]
+  ]) {
+    assert.equal(isTokenAddressVerified(payload), expected, JSON.stringify(payload));
+    // The welcome email adds only the address check to the same rule.
+    if (payload && typeof payload === 'object') {
+      assert.equal(isWelcomeEmailEligible({ ...payload, email: 'person@example.test' }), expected, JSON.stringify(payload));
+    }
+  }
 });
 
 test('the kill switch is off unless WELCOME_EMAIL_ENABLED is exactly "true"', () => {
