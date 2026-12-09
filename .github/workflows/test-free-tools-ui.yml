@@ -12,6 +12,8 @@ on:
       - 'js/auth-tool-return.js'
       - 'js/login-page.js'
       - 'js/verify-email.js'
+      - 'verify-email.html'
+      - 'js/account-deletion-dialog-v1.js'
       - 'js/terms-acceptance.js'
       - 'js/signup-receipt.js'
       - 'js/signup-follow-up.js'
@@ -58,9 +60,9 @@ jobs:
       # Candidate fixtures only: no deployed auth, billing, or email requests.
       - run: npx playwright install --with-deps chromium webkit
         working-directory: app
-      - run: node --test tests/ui/linkedin-preview.test.cjs tests/ui/auth-tool-return.test.cjs tests/ui/logout-pages.test.cjs tests/ui/tool-preview.test.cjs tests/ui/tool-preview-telemetry.test.cjs tests/ui/dashboard-usage-token.test.cjs
+      - run: node --test tests/ui/linkedin-preview.test.cjs tests/ui/auth-tool-return.test.cjs tests/ui/logout-pages.test.cjs tests/ui/tool-preview.test.cjs tests/ui/tool-preview-telemetry.test.cjs tests/ui/dashboard-usage-token.test.cjs tests/ui/verify-delete-account.test.cjs
         working-directory: app
-      - run: node --test tests/ui/linkedin-preview.test.cjs tests/ui/auth-tool-return.test.cjs tests/ui/logout-pages.test.cjs tests/ui/tool-preview.test.cjs tests/ui/tool-preview-telemetry.test.cjs tests/ui/dashboard-usage-token.test.cjs
+      - run: node --test tests/ui/linkedin-preview.test.cjs tests/ui/auth-tool-return.test.cjs tests/ui/logout-pages.test.cjs tests/ui/tool-preview.test.cjs tests/ui/tool-preview-telemetry.test.cjs tests/ui/dashboard-usage-token.test.cjs tests/ui/verify-delete-account.test.cjs
         working-directory: app
         env:
           LINKEDIN_TEST_BROWSER: webkit
