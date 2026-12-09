@@ -1,7 +1,7 @@
 import { getDb } from './db.js';
 import { stripe } from './billing-utils.js';
 import { assertNoCrossUserStripeIds } from './stripe-identity.js';
-import { assertStripeKeyMatchesEnvironment, isForeignEnvironmentStamp, canonicalEnvironmentName, canonicalizeEnvironmentStamp } from './stripe-environment.js';
+import { assertStripeKeyMatchesEnvironment, isForeignEnvironmentStamp, canonicalEnvironmentName, canonicalizeEnvironmentStamp, environmentStampFields } from './stripe-environment.js';
 
 // A payment that completes after its owner asked for the account to be deleted
 // (owner decision O10, 2026-12-09).
@@ -144,8 +144,10 @@ function settledRefund(refund) {
 // Creates the refund of what is left. The answer to a repeated idempotency key
 // is a replay of the first answer, so the refund's current state is read.
 async function createRefund(env, paymentIntentId, remaining) {
+  // Stamped like checkouts, so that the other environment's webhook, which
+  // receives the same refund events, leaves it alone.
   const body = new URLSearchParams({ payment_intent: paymentIntentId, amount: String(remaining),
-    reason: 'requested_by_customer', 'metadata[purpose]': LATE_REFUND_PURPOSE });
+    reason: 'requested_by_customer', 'metadata[purpose]': LATE_REFUND_PURPOSE, ...environmentStampFields(env) });
   let res = null;
   try {
     res = await stripe(env, '/refunds', { method: 'POST', body: body.toString(), headers: {
@@ -214,7 +216,8 @@ async function refundRemainder(env, paymentIntentId, customerId) {
 /**
  * For a completed checkout whose owner's account is fenced by a deletion.
  * Returns { status: 'not_applicable' } when nothing is owed (with reason
- * 'no_saved_request' for an older deletion that left only a tombstone), { status:
+ * 'no_saved_request' for an older deletion that left only a tombstone, and
+ * 'earlier_subscription' for a subscription started before the request), { status:
  * 'settled', refunded, canceled } once the payment is refunded and its
  * subscription canceled, or { status: 'review', reason } when ownership or the
  * data cannot be proven. Throws LateCheckoutRetry when a later try may settle
@@ -258,7 +261,7 @@ export async function settleCheckoutAfterDeletionRequest(env, { uid, event, sess
       const subscription = await ownedSubscription(env, subscriptionId, customerId, uid);
       // A subscription started before the request is an earlier valid
       // purchase, even when a delayed payment for it settles only now.
-      if (subscription.created * 1000 < requestedAt) return { status: 'not_applicable' };
+      if (subscription.created * 1000 < requestedAt) return { status: 'not_applicable', reason: 'earlier_subscription' };
       canceled = await cancelLateSubscription(env, subscription);
     }
     let refunded = 0;

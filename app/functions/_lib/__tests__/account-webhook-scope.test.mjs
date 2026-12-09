@@ -172,9 +172,11 @@ test('a refund made after a deletion request that later fails is shown to an ope
   const flagged=() => errors.filter(line => line.includes('did not go through; operator review needed'));
   await f.send('refund.failed',{object:refund});
   assert.equal(flagged().length,1);
-  // Another refund that fails, or one of ours that went through, raises nothing.
+  // Another refund that fails, one of ours that went through, or one the
+  // other environment made raises nothing here.
   await f.send('refund.updated',{object:{...refund,id:'re_other',metadata:{}}});
   await f.send('refund.updated',{object:{...refund,id:'re_done',status:'succeeded'}});
+  await f.send('refund.failed',{object:{...refund,id:'re_dev',metadata:{...refund.metadata,environment:'dev'}}});
   assert.equal(flagged().length,1);
   assert.ok(flagged().every(line => !line.includes('re_late') && !line.includes('pi_owner')),'no identifier in the log');
 });
