@@ -32,14 +32,14 @@ function setup(t, path = '/api/stripe-checkout', token = 'valid', method = 'POST
     flush: async () => { let i=0; while (i<waits.length) await Promise.allSettled(waits.slice(i, i=waits.length)); }
   };
 }
-function middleware() {
+function middleware(payload) {
   const source = readFileSync(new URL('../../api/_middleware.js', import.meta.url), 'utf8');
   const sandbox = { URL, Response, Set, JSON, String, console, withAccountOperation, ensureUserIdentity,
     welcomeEmailWanted, queueWelcomeEmail,
     getBearer: request => request.headers.get('Authorization')?.replace(/^Bearer /, ''),
     verifyFirebaseIdToken: async token => {
       if (token !== 'valid') throw Error('private token diagnostic');
-      return { uid: 'owner' };
+      return payload ? { uid: 'owner', payload } : { uid: 'owner' };
     } };
   vm.createContext(sandbox);
   vm.runInContext(source.replace(/^import .*;\n/gm, '').replace('export async function', 'async function') + '\nglobalThis.handler=onRequest;', sandbox);
@@ -127,6 +127,30 @@ test('deletion retries, public callbacks and OPTIONS retain their own admission/
     assert.equal((await middleware()(f.context)).status,200); assert.equal(await f.count(),0);
   }
 });
+// QA-F37: an account whose address is not verified deletes itself from the
+// verify email page. The middleware checks the token, never the address
+// state; the deletion request passes it untouched, and the unpaid balance
+// preview runs as an ordinary admitted operation that creates a missing
+// account record first. Nothing here sends email (WELCOME_EMAIL_ENABLED unset).
+test('an unverified sign in reaches the deletion request and its preview; a missing record is created', async t => {
+  const unverified = { email: 'owner@example.test', email_verified: false, firebase: { sign_in_provider: 'password' } };
+  const schema = readFileSync(new URL('../../../db/schema.sql', import.meta.url), 'utf8');
+  const preview = setup(t, '/api/user/delete-preview', 'valid', 'GET'); preview.context.env.JOBHACKAI_DB.exec(schema);
+  let reached = 0; preview.context.next = async () => { reached++; return Response.json({ ok: true }); };
+  assert.equal((await middleware(unverified)(preview.context)).status, 200); await preview.flush();
+  assert.equal(reached, 1); assert.equal(await preview.state(), 'finished');
+  assert.equal(await preview.context.env.JOBHACKAI_DB.prepare("SELECT email FROM users WHERE auth_id='owner'").first('email'), 'owner@example.test');
+  // A request that is not signed in is refused before any handler or write.
+  const refused = setup(t, '/api/user/delete-preview', 'invalid', 'GET'); refused.context.next = async () => { throw Error('handler reached'); };
+  assert.equal((await middleware(unverified)(refused.context)).status, 401); assert.equal(await refused.count(), 0);
+  // The deletion request keeps its own admission: no claim, no record written here.
+  const removal = setup(t, '/api/user/delete', 'valid', 'POST'); removal.context.env.JOBHACKAI_DB.exec(schema);
+  removal.context.next = async () => new Response('own auth');
+  assert.equal(await (await middleware(unverified)(removal.context)).text(), 'own auth');
+  assert.equal(await removal.count(), 0);
+  assert.equal(await removal.context.env.JOBHACKAI_DB.prepare('SELECT COUNT(*) AS n FROM users').first('n'), 0);
+});
+
 test('failure to record settlement leaves an active claim for recovery', async t => {
   const f=setup(t);
   f.db.exec("CREATE TRIGGER deny_claim_settlement BEFORE UPDATE ON account_operation_claims BEGIN SELECT RAISE(ABORT,'private storage outage'); END;");

@@ -86,6 +86,103 @@ test('complete cleanup erases content and attribution but retains financial hist
   const stored=await f.row(job.id);assert.equal(stored.phase,'complete');assert.equal(stored.email,null);assert.equal(stored.kv_keys_json,'[]');assert.ok(stored.completed_at);
   const n=f.deleted.length;assert.equal((await finishDeletionRecovery(f.env,job.id)).alreadyComplete,true);assert.equal(f.deleted.length,n);
 });
+// Owner decision O11: no deletion email to an address that was not verified
+// when the deletion was requested. The saved request carries the mark
+// (migration 039); completion reads it before its one transaction.
+const MIGRATION_039=readFileSync(new URL('../../../db/migrations/039_deletion_unverified_address.sql',import.meta.url),'utf8');
+const notices=async f=>(await f.db.prepare('SELECT email,state FROM account_deletion_notifications').all()).results;
+test('the completion notice is queued only for a request that did not come from an unverified address',async t=>{
+  for(const unverified of [0,1]) {
+    const f=setup(t);f.db.exec(MIGRATION_039);const job=await ready(f);
+    if(unverified)f.db.exec("UPDATE account_deletion_admissions SET email_unverified=1 WHERE auth_id='owner'");
+    assert.deepEqual(await finishDeletionRecovery(f.env,job.id),{complete:true,alreadyComplete:false});
+    const stored=await f.row(job.id);assert.equal(stored.phase,'complete');assert.equal(stored.email,null);
+    assert.equal(await f.count('users'),1);assert.ok(f.deleted.includes('raw:one'));
+    assert.equal(await f.count('deleted_auth_ids'),1,'the tombstone is kept either way');
+    assert.deepEqual(await notices(f),unverified?[]:[{email:'owner@example.test',state:'pending'}]);
+    const admission=await f.db.prepare("SELECT state,email,email_unverified FROM account_deletion_admissions WHERE auth_id='owner'").first();
+    assert.deepEqual({...admission},{state:'complete',email:null,email_unverified:unverified});
+    assert.equal((await finishDeletionRecovery(f.env,job.id)).alreadyComplete,true);
+    assert.deepEqual(await notices(f),unverified?[]:[{email:'owner@example.test',state:'pending'}]);
+  }
+});
+test('a database without migration 039 still queues the notice of a completed deletion',async t=>{
+  const f=setup(t),job=await ready(f);
+  assert.deepEqual(await finishDeletionRecovery(f.env,job.id),{complete:true,alreadyComplete:false});
+  assert.deepEqual(await notices(f),[{email:'owner@example.test',state:'pending'}]);
+});
+test('a failed read of the saved request leaves the job retryable and erases nothing',async t=>{
+  const f=setup(t);f.db.exec(MIGRATION_039);const job=await ready(f);
+  const prepare=f.db.prepare.bind(f.db);
+  f.db.prepare=sql=>/SELECT email_unverified/.test(sql)
+    ?{bind:()=>({first:async()=>{throw Error('synthetic database outage');}})}:prepare(sql);
+  await assert.rejects(finishDeletionRecovery(f.env,job.id),/synthetic database outage/);
+  f.db.prepare=prepare;
+  // The mark is read before the tombstone, the cache and the transaction.
+  const pending=await f.row(job.id);assert.equal(pending.phase,'identity_removed');assert.equal(pending.last_error_code,'cleanup_tombstone_failed');
+  assert.equal(await f.count('users'),2);assert.equal(await f.count('resume_sessions'),2);assert.deepEqual(await notices(f),[]);
+  assert.equal(await f.count('deleted_auth_ids'),0);assert.deepEqual(f.deleted,[]);
+  await finishDeletionRecovery(f.env,job.id);
+  assert.equal((await f.row(job.id)).phase,'complete');assert.deepEqual(await notices(f),[{email:'owner@example.test',state:'pending'}]);
+});
+// Review finding: a concurrent unverified request can set the mark after
+// completion read it. The notice statement checks the mark itself, inside
+// the final transaction, so such a mark still suppresses the notice.
+test('a mark set after completion read it still suppresses the notice',async t=>{
+  const f=setup(t);f.db.exec(MIGRATION_039);const job=await ready(f);
+  const batch=f.db.batch.bind(f.db);let late=0;
+  f.db.batch=async statements=>{
+    late++;f.db.exec("UPDATE account_deletion_admissions SET email_unverified=1 WHERE auth_id='owner'");
+    return batch(statements);
+  };
+  assert.deepEqual(await finishDeletionRecovery(f.env,job.id),{complete:true,alreadyComplete:false});
+  assert.equal(late,1);assert.equal((await f.row(job.id)).phase,'complete');
+  assert.deepEqual(await notices(f),[]);
+});
+// Review finding: the tombstone of an unverified deletion keeps the address
+// hash (the one free trial guard) only when the account used a trial or
+// paid, so that a mistyped or borrowed address does not cost its real owner
+// a trial. Every deletion still writes the uid tombstone.
+const tombstoneOf=f=>f.db.prepare("SELECT email FROM deleted_auth_ids WHERE auth_id='owner'").first('email');
+const withKvReads=(f,values={})=>{f.env.JOBHACKAI_KV.get=async key=>values[key] ?? null;};
+const markOwner=f=>f.db.exec("UPDATE account_deletion_admissions SET email_unverified=1 WHERE auth_id='owner'");
+test('an unverified deletion with no trial, payment or customer writes the uid tombstone without an address hash',async t=>{
+  const hash=await tombstoneEmailHash('owner@example.test');
+  for(const [label,marked,arrange,keeps] of [
+    ['marked, nothing on record',true,f=>withKvReads(f),false],
+    ['not marked',false,f=>withKvReads(f),true],
+    ['marked, a trial in the account row',true,f=>{withKvReads(f);f.db.exec("ALTER TABLE users ADD COLUMN trial_ends_at TEXT;UPDATE users SET trial_ends_at='2026-12-01' WHERE auth_id='owner'");},true],
+    ['marked, paid before',true,f=>{withKvReads(f);f.db.exec("ALTER TABLE users ADD COLUMN has_ever_paid INTEGER NOT NULL DEFAULT 0;UPDATE users SET has_ever_paid=1 WHERE auth_id='owner'");},true],
+    ['marked, a paid plan',true,f=>{withKvReads(f);f.db.exec("ALTER TABLE users ADD COLUMN plan TEXT DEFAULT 'free';UPDATE users SET plan='pro' WHERE auth_id='owner'");},true],
+    ['marked, a free plan only',true,f=>{withKvReads(f);f.db.exec("ALTER TABLE users ADD COLUMN plan TEXT DEFAULT 'free'");},false],
+    ['marked, a trial cached only',true,f=>withKvReads(f,{'trialEndByUid:owner':'1790000000'}),true],
+    ['marked, a cache that cannot be read',true,()=>{},true],
+    ['marked, a failing cache read',true,f=>{f.env.JOBHACKAI_KV.get=async()=>{throw Error('synthetic cache outage');};},true],
+    ['marked, a failing account read',true,f=>{withKvReads(f);const prepare=f.db.prepare.bind(f.db);
+      f.db.prepare=sql=>/^SELECT \* FROM users WHERE id/.test(sql)?{bind:()=>({first:async()=>{throw Error('synthetic database outage');}})}:prepare(sql);},true]
+  ]) {
+    const f=setup(t);f.db.exec(MIGRATION_039);const job=await ready(f);
+    if(marked)markOwner(f);
+    await arrange(f);
+    assert.deepEqual(await finishDeletionRecovery(f.env,job.id),{complete:true,alreadyComplete:false},label);
+    assert.equal(await f.count('deleted_auth_ids'),1,label);
+    assert.equal(await tombstoneOf(f),keeps?hash:null,label);
+    assert.deepEqual(await notices(f),marked?[]:[{email:'owner@example.test',state:'pending'}],label);
+  }
+});
+test('a tombstone address hash once written is never replaced by an empty one on retry',async t=>{
+  const f=setup(t);f.db.exec(MIGRATION_039);const job=await ready(f);
+  withKvReads(f,{'cusByUid:owner':'cus_owner'});
+  // The first attempt sees the cached customer, then fails at the cache stage.
+  const remove=f.env.JOBHACKAI_KV.delete;f.env.JOBHACKAI_KV.delete=async()=>{throw Error('synthetic cache outage');};
+  markOwner(f);
+  await assert.rejects(finishDeletionRecovery(f.env,job.id),/synthetic cache outage/);
+  const hash=await tombstoneEmailHash('owner@example.test');assert.equal(await tombstoneOf(f),hash);
+  // The retry no longer sees it: the hash stays.
+  withKvReads(f);f.env.JOBHACKAI_KV.delete=remove;
+  assert.deepEqual(await finishDeletionRecovery(f.env,job.id),{complete:true,alreadyComplete:false});
+  assert.equal(await tombstoneOf(f),hash);assert.deepEqual(await notices(f),[]);
+});
 test('individual billing-cache failure stays pending with all SQL references and succeeds on retry',async t=>{
   const f=setup(t),job=await ready(f);
   const remove=f.env.JOBHACKAI_KV.delete;

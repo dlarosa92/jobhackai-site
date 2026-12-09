@@ -6,6 +6,7 @@ import { inactiveAccountEligibility } from './account-inactivity-policy.js';
 import { assertStripeKeyMatchesEnvironment } from './stripe-environment.js';
 import { createFirebaseDeletionClient } from '../../../shared/firebase-deletion-client.js';
 import { closeOneVoiceCallForDeletion } from './voice-provider-calls.js';
+import { isLiveAccountStillUnverified } from './token-address.js';
 
 const messages = {
   waiting_for_operations: 'Your deletion request is saved and is waiting for earlier account activity to finish. Sign-in has not been removed and no subscription has been canceled yet.',
@@ -142,14 +143,51 @@ export async function reassertRenewalStopForWebhook(env, uid) {
   return {retry,renewals};
 }
 
+// For an owner's request whose verified token says the address is not
+// verified (token-address.js), before anything is saved. The token's claims
+// can be up to an hour old, so the live Firebase account decides, read with
+// the same Admin client and credentials as identity removal: 'unverified'
+// when it still is the unverified account the token was issued for (see
+// isLiveAccountStillUnverified), 'sign_in_again' when it is not (verified
+// now, another address, the token's sign in method removed, or tokens
+// revoked since sign in). With no account any more: 'saved_request' when a
+// deletion request of this uid is already saved (one that removed sign in
+// and then lost its answer, or stopped before its cleanup finished), so the
+// request goes on as before and the saved request keeps its own mark;
+// otherwise 'sign_in_again'. A takeover keeps the account, so it never
+// reaches that branch. A lookup or read that fails or times out throws, so
+// the caller answers 503 and saves nothing. A verified token never comes
+// here: that path is unchanged and makes no lookup.
+const ADDRESS_LOOKUP_TIMEOUT_MS=5000;
+export async function checkUnverifiedRequester(env, {uid,payload}) {
+  if (typeof uid!=='string' || !uid || uid.length>128) throw new Error('deletion_identity_invalid');
+  const identity=await createFirebaseDeletionClient(env.FIREBASE_SERVICE_ACCOUNT_JSON,env.FIREBASE_PROJECT_ID,{timeoutMs:ADDRESS_LOOKUP_TIMEOUT_MS});
+  const account=await identity.addressState(uid);
+  if (account===null) {
+    const db=getDb(env);
+    if (!db) throw new Error('deletion_configuration_unavailable');
+    const saved=await db.prepare(`SELECT 1 FROM account_deletion_admissions WHERE auth_id=?1
+      UNION ALL SELECT 1 FROM account_deletion_jobs WHERE auth_id=?1 LIMIT 1`).bind(uid).first();
+    return saved?'saved_request':'sign_in_again';
+  }
+  return isLiveAccountStillUnverified(payload,account)?'unverified':'sign_in_again';
+}
+
 // Invoked only with a verified request UID, or by a future authenticated runner
 // using a stored intent. Never accept an arbitrary UID from an HTTP request body.
 // `afterAdmission` (owner requests only) runs once the request is saved and
 // before any wait or deletion work, so that what must not depend on this
 // invocation surviving (the renewal stop) is done first.
-export async function processAccountDeletion(env, {uid,email=null,requestedByUser=false,waitForOperationsMs=0,afterAdmission=null}) {
+// `emailVerified` (owner requests only) is false only for a request whose
+// token says the address is not verified and whose live account
+// checkUnverifiedRequester confirmed still unverified. Such a request marks
+// its saved request (migration 039) before anything else runs, and
+// completion then queues no deletion email (owner decision O11). The mark is
+// never cleared.
+export async function processAccountDeletion(env, {uid,email=null,requestedByUser=false,waitForOperationsMs=0,afterAdmission=null,emailVerified=true}) {
   if (typeof uid!=='string' || !uid || uid.length>128) throw new Error('deletion_identity_invalid');
   if (typeof requestedByUser!=='boolean') throw new Error('deletion_request_invalid');
+  if (typeof emailVerified!=='boolean' || (!emailVerified && !requestedByUser)) throw new Error('deletion_request_invalid');
   if (afterAdmission!==null && (typeof afterAdmission!=='function' || !requestedByUser)) throw new Error('deletion_request_invalid');
   if (!Number.isInteger(waitForOperationsMs) || waitForOperationsMs<0 || waitForOperationsMs>MAX_OPERATIONS_WAIT_MS) throw new Error('deletion_request_invalid');
   const db=getDb(env);
@@ -166,7 +204,13 @@ export async function processAccountDeletion(env, {uid,email=null,requestedByUse
     // pins its project to the same project used for Firebase token verification.
     identity=await createFirebaseDeletionClient(env.FIREBASE_SERVICE_ACCOUNT_JSON,env.FIREBASE_PROJECT_ID);
   }
-  if (requestedByUser) admission=await beginDeletionAdmission(env,{uid,email,origin:'user_request'});
+  if (requestedByUser) admission=await beginDeletionAdmission(env,{uid,email,origin:'user_request',emailUnverified:!emailVerified});
+  if (requestedByUser && !emailVerified) {
+    // A new request is saved with the mark in the same statement above; this
+    // marks one that was saved earlier. A failure stops here, before the
+    // renewal stop, any wait or any deletion work (the endpoint answers 503).
+    await db.prepare("UPDATE account_deletion_admissions SET email_unverified=1 WHERE auth_id=? AND origin='user_request'").bind(uid).run();
+  }
   if (!['user_request','inactivity'].includes(admission?.origin)) throw new Error('deletion_origin_invalid');
   const inactivity=admission.origin==='inactivity';
   if (afterAdmission) await afterAdmission();

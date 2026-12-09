@@ -718,6 +718,7 @@
   <!-- Account Settings Functionality -->
   <script src="js/plan-cache.js"></script>
   <script type="module" src="js/firebase-auth.js?v=20261207-3"></script>
+  <script src="js/account-deletion-dialog-v1.js"></script>
   <script>
     // --- BILLING PORTAL FUNCTION ---
     async function openBillingPortal() {
@@ -1281,116 +1282,10 @@
     });
 
     function showDeleteModal() {
-      // Remove existing modal if any
-      const existing = document.getElementById('delete-account-modal');
-      if (existing) existing.remove();
-
-      const overlay = document.createElement('div');
-      overlay.id = 'delete-account-modal';
-      overlay.style.cssText = 'position:fixed;inset:0;z-index:9999;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,0.4);';
-      overlay.innerHTML = `
-        <div style="background:#fff;border-radius:12px;padding:2rem;max-width:420px;width:90%;box-shadow:0 20px 60px rgba(0,0,0,0.15);">
-          <h3 style="margin:0 0 0.75rem;font-size:1.1rem;color:#1F2937;">Delete your account?</h3>
-          <p style="margin:0 0 1.5rem;font-size:0.9rem;color:#6B7280;line-height:1.5;">
-            This will permanently delete your account, cancel any active subscription, and remove your profile and saved tool content. Some billing, tax, and security records are retained as described in our Privacy Policy.
-          </p>
-          <div style="display:flex;gap:0.75rem;justify-content:flex-end;">
-            <button id="delete-modal-cancel" class="btn-outline" style="padding:0.5rem 1.25rem;font-size:0.9rem;">Cancel</button>
-            <button id="delete-modal-confirm" style="padding:0.5rem 1.25rem;font-size:0.9rem;background:#dc2626;color:#fff;border:none;border-radius:6px;cursor:pointer;font-weight:500;">Delete My Account</button>
-          </div>
-        </div>
-      `;
-
-      document.body.appendChild(overlay);
-
-      // Close on overlay click
-      // While a deletion request is running the dialog stays: closing it
-      // would not stop the request, and a second press would start another.
-      const deletionRunning = function() {
-        return document.getElementById('delete-modal-confirm')?.disabled === true;
-      };
-      overlay.addEventListener('click', function(e) {
-        if (e.target === overlay && !deletionRunning()) overlay.remove();
-      });
-
-      document.getElementById('delete-modal-cancel').addEventListener('click', function() {
-        if (!deletionRunning()) overlay.remove();
-      });
-
-      document.getElementById('delete-modal-confirm').addEventListener('click', async function() {
-        const btn = this;
-        btn.textContent = 'Deleting...';
-        btn.disabled = true;
-
-        try {
-          const user = window.FirebaseAuthManager?.getCurrentUser?.();
-          if (!user) {
-            alert('Your session has expired. Please log in again.');
-            window.location.href = '/login.html';
-            return;
-          }
-
-          // A request that was still running when Delete was pressed has to
-          // finish first. The server waits for it; keep asking for a bounded
-          // time so the deletion completes without a second press.
-          const retryUntil = Date.now() + 120000;
-          let data, saved = null;
-          for (;;) {
-            let res;
-            try {
-              const idToken = await user.getIdToken();
-              res = await fetch('/api/user/delete', {
-                method: 'POST',
-                headers: { 'Authorization': `Bearer ${idToken}` }
-              });
-              data = await res.json().catch(() => ({}));
-            } catch (requestError) {
-              // The request is already saved: show it instead of a failure.
-              if (saved) { data = saved; break; }
-              throw requestError;
-            }
-            if (!res.ok) {
-              if (saved) { data = saved; break; }
-              throw new Error(data.error || 'Deletion failed');
-            }
-
-            if (data.status !== 'complete' && data.status !== 'pending') {
-              throw new Error('Deletion status could not be confirmed. Please retry or contact privacy@jobhackai.io.');
-            }
-            if (data.status !== 'pending' || data.code !== 'waiting_for_operations' || Date.now() + 3000 > retryUntil) break;
-            saved = data;
-            btn.textContent = 'Finishing earlier activity...';
-            await new Promise(function(resolve) { setTimeout(resolve, 3000); });
-          }
-          if (data.status === 'pending') {
-            alert((data.message || 'Your deletion request is saved, but cleanup is not yet complete.') +
-              (data.reference ? '\n\nReference: ' + data.reference : ''));
-            if (data.identityRemoved !== true) {
-              // Keep the still-valid token so the owner can check the same
-              // deletion request, even when ordinary account work is fenced.
-              btn.textContent = 'Check Deletion Status';
-              btn.disabled = false;
-              return;
-            }
-          }
-
-          // Clear the local session only after confirmed sign-in removal.
-          try {
-            if (window.FirebaseAuthManager?.signOut) {
-              await window.FirebaseAuthManager.signOut();
-            }
-          } catch (_) {}
-
-          localStorage.clear();
-
-          window.location.href = 'index.html';
-        } catch (error) {
-          console.error('[ACCOUNT-SETTINGS] Delete account error:', error);
-          btn.textContent = 'Delete My Account';
-          btn.disabled = false;
-          alert('Failed to delete account: ' + (error.message || 'Unknown error'));
-        }
-      });
+      // The dialog and its request live in js/account-deletion-dialog-v1.js,
+      // shared with the verify email page. Its defaults are this page's:
+      // after the deletion, sign out and go to the home page.
+      window.JobHackAIAccountDeletion.open();
     }
   </script>
   

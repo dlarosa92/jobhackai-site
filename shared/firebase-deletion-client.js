@@ -83,6 +83,29 @@ export async function createFirebaseDeletionClient(saJson, expectedProjectId, { 
       if (milliseconds === null) throw new Error('identity_response_invalid');
       return milliseconds;
     },
+    async addressState(uid) {
+      // What the account deletion endpoint needs to confirm a request whose
+      // token says the address is not verified (owner decision O11): the
+      // live address, whether it is verified now, the sign in methods still
+      // linked and the time before which tokens are revoked (validSince, in
+      // epoch seconds). Null when the account does not exist. Nothing else
+      // of the account is returned (it may contain hashes), and any value
+      // that cannot be read is identity_response_invalid, never a guess.
+      const user = await lookup(uid);
+      if (!user) return null;
+      const providers = user.providerUserInfo === undefined ? [] : user.providerUserInfo;
+      if ((user.email !== undefined && typeof user.email !== 'string') ||
+          (user.emailVerified !== undefined && typeof user.emailVerified !== 'boolean') ||
+          !Array.isArray(providers) || providers.some(entry => typeof entry?.providerId !== 'string' || !entry.providerId)) {
+        throw new Error('identity_response_invalid');
+      }
+      let validSince = null;
+      if (user.validSince !== undefined) {
+        try { validSince = loginTime(user.validSince); } catch (_) { throw new Error('identity_response_invalid'); }
+      }
+      return { email: user.email ?? null, emailVerified: user.emailVerified === true,
+        providers: [...new Set(providers.map(entry => entry.providerId))], validSince };
+    },
     async remove(uid) {
       // Even a nominal success is followed by a fresh lookup by the processor.
       // A timeout or USER_NOT_FOUND is reconciled by lookup, never text matching.

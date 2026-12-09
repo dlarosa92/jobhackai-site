@@ -27,6 +27,24 @@ document.addEventListener('DOMContentLoaded', async () => {
   const emailEl = document.getElementById('verifyEmailText');
   if (emailEl) emailEl.textContent = user.email || '';
 
+  // An account whose address is not verified yet can delete itself here, with
+  // the dialog account settings uses (js/account-deletion-dialog-v1.js). On
+  // success it says so on screen, signs out and goes to the login page. The
+  // server sends no deletion email to an unverified address.
+  const deleteAccount = document.getElementById('verifyDeleteAccount');
+  const deleteAccountLink = document.getElementById('verifyDeleteAccountLink');
+  if (deleteAccount && deleteAccountLink && user.emailVerified !== true) {
+    deleteAccount.hidden = false;
+    deleteAccountLink.addEventListener('click', (e) => {
+      e.preventDefault();
+      window.JobHackAIAccountDeletion?.open({
+        completion: 'login',
+        getUser: () => authManager.getCurrentUser(),
+        signOut: () => authManager.signOut()
+      });
+    });
+  }
+
   const resendBtn = document.getElementById('resendVerifyBtn');
   const alreadyVerifiedLink = document.getElementById('alreadyVerifiedLink');
   const statusEl = document.getElementById('verifyStatus');

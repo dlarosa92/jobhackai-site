@@ -54,14 +54,22 @@ test('compiled Pages Worker enforces admission before real checkout handlers and
   await Promise.all(waits);
 });
 
-test('compiled deletion route verifies JWT and runs durable cleanup without admitting itself as account work',async t=>{
+// One deletion request through the compiled Pages Worker, signed in as owner
+// with the given token claims; every provider request is a fixture. `live` is
+// what Firebase's account lookup returns for the owner. `refused`: the
+// status the request is expected to be refused with, saving nothing.
+async function compiledDeletion(t,{claims,migrations=[],live={},refused=null}) {
   const db=sqliteD1();t.after(()=>db.close());
   const sql=name=>readFileSync(new URL('../../../db/'+name,import.meta.url),'utf8');
   db.exec(sql('schema.sql'));
   for(const name of ['002_add_feature_daily_usage','006_linkedin_runs','008_add_cookie_consents','009_role_templates',
-    '024_collected_payments','025_checkout_attribution','026_payment_campaign_links','027_analytics_delivery','028_account_deletion_recovery']) {
+    '024_collected_payments','025_checkout_attribution','026_payment_campaign_links','027_analytics_delivery','028_account_deletion_recovery',
+    ...migrations]) {
     db.exec(sql('migrations/'+name+'.sql'));
   }
+  const head=encode({alg:'RS256',kid:jwk.kid})+'.'+encode({sub:'owner',user_id:'owner',aud:'fixture',
+    iss:'https://securetoken.google.com/fixture',iat:now,exp:now+600,...claims});
+  const owner=head+'.'+Buffer.from(await crypto.subtle.sign('RSASSA-PKCS1-v1_5',pair.privateKey,new TextEncoder().encode(head))).toString('base64url');
   const cover=readFileSync(new URL('../../api/cover-letter/generate.js',import.meta.url),'utf8');
   db.exec(cover.match(/`(CREATE TABLE IF NOT EXISTS cover_letter_history[\s\S]+?)`/)[1]);
   db.exec("INSERT INTO users(id,auth_id,email) VALUES(1,'owner','owner@example.test')");
@@ -74,7 +82,7 @@ test('compiled deletion route verifies JWT and runs durable cleanup without admi
     if(url.startsWith('https://api.stripe.com/v1/customers?'))return Response.json({data:[],has_more:false});
     if(url==='https://oauth2.googleapis.com/token')return Response.json({access_token:'fixture-admin-token'});
     if(url==='https://identitytoolkit.googleapis.com/v1/projects/fixture/accounts:lookup') {
-      assert.deepEqual(JSON.parse(init.body),{localId:['owner']});return Response.json(exists?{users:[{localId:'owner'}]}:{});
+      assert.deepEqual(JSON.parse(init.body),{localId:['owner']});return Response.json(exists?{users:[{localId:'owner',...live}]}:{});
     }
     if(url==='https://identitytoolkit.googleapis.com/v1/projects/fixture/accounts:delete') {
       assert.deepEqual(JSON.parse(init.body),{localId:'owner'});
@@ -91,16 +99,54 @@ test('compiled deletion route verifies JWT and runs durable cleanup without admi
   const holds=[];let held=0;
   const context={waitUntil(p){held++;holds.push(Promise.resolve(p).then(()=>{held--;}));},passThroughOnException(){throw Error('fail open forbidden');}};
   const response=await worker.fetch(new Request('https://qa.jobhackai.io/api/user/delete',{
-    method:'POST',headers:{Authorization:'Bearer '+token},body:JSON.stringify({uid:'other'})
+    method:'POST',headers:{Authorization:'Bearer '+owner},body:JSON.stringify({uid:'other'})
   }),env,context);
+  if(refused) {
+    assert.equal(response.status,refused,await response.clone().text());
+    for(const table of ['account_deletion_admissions','account_deletion_jobs','account_deletion_notifications','deleted_auth_ids']) {
+      assert.equal(await db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).first('n'),0,table);
+    }
+    assert.equal(await db.prepare('SELECT COUNT(*) AS n FROM users').first('n'),1);assert.equal(exists,true);
+    assert.deepEqual(calls.filter(url=>!/securetoken|oauth2|accounts:lookup/.test(url)),[],'only the token check and the account lookup');
+    globalThis.fetch=originalFetch;
+    return db;
+  }
   await Promise.resolve();assert.equal(holds.length,1);assert.equal(held,0,'Deletion must persist before answering');
   assert.equal(await db.prepare('SELECT COUNT(*) AS n FROM users').first('n'),0,'erased before the answer');
   assert.equal(response.status,200,await response.clone().text());assert.equal((await response.json()).status,'complete');
   assert.equal(response.headers.get('x-qa-mw'),'hit');assert.match(response.headers.get('cache-control'),/no-store/);
   assert.equal(await db.prepare('SELECT COUNT(*) AS n FROM users').first('n'),0);
   assert.equal(await db.prepare('SELECT COUNT(*) AS n FROM account_operation_claims').first('n'),0);
-  assert.equal(await db.prepare('SELECT state FROM account_deletion_notifications').first('state'),'pending');
   assert.equal(calls.filter(url=>url.endsWith('accounts:delete')).length,1);
+  globalThis.fetch=originalFetch;
+  return db;
+}
+
+test('compiled deletion route verifies JWT and runs durable cleanup without admitting itself as account work',async t=>{
+  // A verified address gets the completion notice, with or without the
+  // unverified address mark (migration 039).
+  for (const migrations of [[],['039_deletion_unverified_address']]) {
+    const db=await compiledDeletion(t,{claims:{email:'owner@example.test',email_verified:true},migrations});
+    assert.equal(await db.prepare('SELECT state FROM account_deletion_notifications').first('state'),'pending');
+  }
+});
+
+// A token that says unverified is checked against the live account; it is
+// marked only when that account is still the same unverified password account.
+const unverifiedClaims={email:'owner@example.test',email_verified:false,auth_time:now,firebase:{sign_in_provider:'password'}};
+const unverifiedAccount={email:'owner@example.test',providerUserInfo:[{providerId:'password'}],validSince:String(now-60)};
+test('compiled deletion route deletes an unverified account and sends no email to its address',async t=>{
+  const db=await compiledDeletion(t,{claims:unverifiedClaims,live:unverifiedAccount,migrations:['039_deletion_unverified_address']});
+  assert.equal(await db.prepare('SELECT COUNT(*) AS n FROM account_deletion_notifications').first('n'),0);
+  assert.equal(await db.prepare("SELECT email_unverified FROM account_deletion_admissions WHERE origin='user_request'").first('email_unverified'),1);
+  // No trial, payment or customer: the uid tombstone keeps no address hash.
+  assert.equal(await db.prepare("SELECT email FROM deleted_auth_ids WHERE auth_id='owner'").first('email'),null);
+});
+
+test('compiled deletion route refuses an unverified token whose account was verified or taken over since, saving nothing',async t=>{
+  for(const live of [{...unverifiedAccount,emailVerified:true},{...unverifiedAccount,emailVerified:true,providerUserInfo:[{providerId:'google.com'}]}]) {
+    await compiledDeletion(t,{claims:unverifiedClaims,live,migrations:['039_deletion_unverified_address'],refused:401});
+  }
 });
 
 test('compiled managed voice route keeps its cutover gate, verifies JWT ownership and closes the recorded provider call',async t=>{
