@@ -122,6 +122,15 @@ export function createFakeD1(seed = {}) {
       const first = row ? { origin: row.origin || 'user_request', state: row.state || 'requested', phase: row.phase ?? null, job_email: row.email ?? null } : null;
       return { first, results: first ? [first] : [] };
     }
+    // Request time of a deletion, read when a checkout completes for a fenced
+    // account (owner decision O10). A seeded row without a time reads as saved
+    // now by its owner.
+    if (s.startsWith('SELECT origin, created_at FROM account_deletion_admissions WHERE auth_id')) {
+      const row = state.tables.account_deletion_admissions.find(row => row.auth_id === binds[0]);
+      const first = row ? { origin: row.origin || 'user_request',
+        created_at: row.created_at || new Date().toISOString().slice(0, 19).replace('T', ' ') } : null;
+      return { first, results: first ? [first] : [] };
+    }
     if (s.startsWith('SELECT state FROM account_operation_claims')) {
       const row = state.tables.account_operation_claims.find(row => row.id === binds[0] && row.auth_id === binds[1]);
       return { first: row ? { state: row.state } : null, results: row ? [{ state: row.state }] : [] };

@@ -71,14 +71,17 @@ async function operationsFinished(env,uid,waitMs) {
 // a billing event, which reasserts the stop. In a rare collision the other
 // operation's own write can fail; it is then held as uncertain, as designed.
 //
-// Returns 'stopped', 'stopped_checkout_open' (stopped, but an open checkout
-// could still start a new subscription), 'none' (nothing renews),
-// 'checkout_open' (nothing renews now, same caveat), 'unconfirmed' (a later
-// try may settle it), 'collection_unconfirmed' (renewal is settled, but turning
-// off automatic collection of an open invoice could not be confirmed; a later
-// try may settle it), 'unverifiable' (ownership or data cannot be proven; no
-// retry can settle it) or 'not_applicable' (no held request of the owner
-// before billing is verified).
+// Returns 'stopped', 'stopped_checkout_closed' (stopped, and an open checkout
+// of the owner was closed), 'stopped_checkout_open' (stopped, but an open
+// checkout could not be closed yet), 'none' (nothing renews),
+// 'checkout_closed' and 'checkout_open' (nothing renews; the same about a
+// checkout), 'unconfirmed' (a later try may settle it),
+// 'collection_unconfirmed' (renewal is settled, but turning off automatic
+// collection of an open invoice could not be confirmed; a later try may
+// settle it), 'unverifiable' (ownership or data cannot be proven; no retry can
+// settle it) or 'not_applicable' (no held request of the owner before billing
+// is verified). A checkout that could not be closed is tried again on the
+// next status check and billing event.
 export async function stopRenewalsForPendingDeletion(env, {uid,email=null}) {
   return (await pendingRenewalStop(env,{uid,email})).status;
 }
@@ -86,7 +89,8 @@ export async function stopRenewalsForPendingDeletion(env, {uid,email=null}) {
 // The status, and whether a later try may still settle part of it. These are
 // kept apart: an outcome reported as unverifiable for one object can still hold
 // a retryable failure for another (an open invoice whose automatic collection
-// could not be confirmed off), and that one must still be tried again.
+// could not be confirmed off, or an open checkout that could not be closed),
+// and that one must still be tried again.
 async function pendingRenewalStop(env, {uid,email=null}) {
   if (typeof uid!=='string' || !uid || uid.length>128) throw new Error('deletion_identity_invalid');
   const db=getDb(env);
@@ -100,13 +104,15 @@ async function pendingRenewalStop(env, {uid,email=null}) {
   try {
     const user=await db.prepare('SELECT id,auth_id,email,stripe_customer_id FROM users WHERE auth_id=?').bind(uid).first();
     const outcome=await stopRenewalsWhileDeletionPending(env,{uid,user,email:state.job_email || email});
-    const retry=outcome.unconfirmed>0 || outcome.collectionUnconfirmed>0;
+    // A checkout that could not be closed yet is tried again with the event.
+    const retry=outcome.unconfirmed>0 || outcome.collectionUnconfirmed>0 || outcome.openCheckouts>0;
     const result=status=>({status,retry});
     if (outcome.unconfirmed) return result('unconfirmed');
     if (outcome.unprovable) return result('unverifiable');
     if (outcome.collectionUnconfirmed) return result('collection_unconfirmed');
     const stopped=outcome.stopped+outcome.already>0;
     if (outcome.openCheckouts) return result(stopped?'stopped_checkout_open':'checkout_open');
+    if (outcome.closedCheckouts) return result(stopped?'stopped_checkout_closed':'checkout_closed');
     return result(stopped?'stopped':'none');
   } catch (_) {
     return {status:'unconfirmed',retry:true};
