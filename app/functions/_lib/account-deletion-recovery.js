@@ -69,6 +69,40 @@ async function uploadedResumeKeys(kv, uid) {
   throw new Error('deletion_manifest_invalid');
 }
 
+// Whether this deletion's tombstone keeps the hash of its address, the one
+// free trial guard (isTrialEligible in db.js refuses a trial to any later
+// account with that hash). It always does, except for a request marked as
+// coming from an unverified address (migration 039, owner decision O11) by an
+// account that shows no trial, no payment and no Stripe customer or
+// subscription: that address may belong to someone else, who must not lose
+// their trial because another person signed up with it and deleted the
+// account. Read before the final transaction removes the account row, on
+// every attempt. Anything that cannot be read keeps the hash, and a hash once
+// written is never replaced by NULL (see the tombstone upsert below).
+const TRIAL_EVIDENCE_KV_KEYS = uid => [`cusByUid:${uid}`, `trialEndByUid:${uid}`, `trialUsedByUid:${uid}`];
+function hadTrialOrPayment(user) {
+  const present = value => value !== undefined && value !== null && value !== '';
+  return present(user.trial_ends_at) || Number(user.has_ever_paid) === 1 ||
+    present(user.stripe_customer_id) || present(user.stripe_subscription_id) ||
+    present(user.subscription_status) || (present(user.plan) && user.plan !== 'free');
+}
+async function keepsTrialGuard(db, kv, job, marked) {
+  if (!marked) return true;
+  try {
+    if (job.user_id != null) {
+      const user = await db.prepare('SELECT * FROM users WHERE id = ? AND auth_id = ?').bind(job.user_id, job.auth_id).first();
+      if (user && hadTrialOrPayment(user)) return true;
+    }
+    if (typeof kv?.get !== 'function') return true;
+    for (const key of TRIAL_EVIDENCE_KV_KEYS(job.auth_id)) {
+      if ((await kv.get(key)) != null) return true;
+    }
+    return false;
+  } catch (_) {
+    return true;
+  }
+}
+
 /** Save the recoverable manifest before billing or identity side effects.
  * Callers must hold the account's deletion admission lock. Concurrent creation
  * is idempotent, but this function does not itself block application writes. */
@@ -166,12 +200,28 @@ export async function finishDeletionRecovery(env, id) {
       .bind(JSON.stringify(keys), id).run();
 
     stage = 'tombstone';
+    // Migration 039 marks a request that came from an unverified address
+    // (owner decision O11). This read tells whether the column exists and
+    // whether the tombstone keeps the address hash; the notice statement
+    // below checks the mark again inside the final transaction, so a mark
+    // set after this read still suppresses the notice. A database without
+    // the column has no marked request (none can be saved there). Any other
+    // failure stops here, before anything is deleted.
+    let markable = true, marked = false;
+    try {
+      const mark = await db.prepare('SELECT email_unverified FROM account_deletion_admissions WHERE id = ?').bind(id).first();
+      marked = mark?.email_unverified === 1;
+    } catch (error) {
+      if (!/no such column/i.test(String(error?.message))) throw error;
+      markable = false;
+    }
     // D1 is authoritative. Never continue if this write fails, including a
     // missing email column: the job stays retryable and nothing is deleted.
-    // The tombstone keeps only a one way hash of the normalized address. An
-    // existing hash is kept. An older raw address is replaced by the new hash;
-    // with no address to hash it stays for the cleaner's conversion.
-    const emailHash = await tombstoneEmailHash(job.email);
+    // The tombstone keeps only a one way hash of the normalized address, or
+    // no address at all (above). An existing hash is kept. An older raw
+    // address is replaced by the new hash; with no address to hash it stays
+    // for the cleaner's conversion.
+    const emailHash = await keepsTrialGuard(db, env.JOBHACKAI_KV, job, marked) ? await tombstoneEmailHash(job.email) : null;
     await db.prepare(`INSERT INTO deleted_auth_ids(auth_id, email, deleted_at)
       VALUES (?, ?, datetime('now')) ON CONFLICT(auth_id) DO UPDATE SET
       email = CASE WHEN ${tombstoneEmailHashSql('deleted_auth_ids.email')} THEN deleted_auth_ids.email
@@ -182,18 +232,6 @@ export async function finishDeletionRecovery(env, id) {
     for (const key of keys) await env.JOBHACKAI_KV.delete(key);
 
     stage = 'database';
-    // No deletion email to an address that was unverified when the deletion
-    // was requested (owner decision O11, migration 039). The mark is read here
-    // and bound into the notice statement below. A database without the
-    // column has no unverified request (one cannot be saved there), so it
-    // counts as none; any other failure stops before the transaction.
-    let emailUnverified = 0;
-    try {
-      const mark = await db.prepare('SELECT email_unverified FROM account_deletion_admissions WHERE id = ?').bind(id).first();
-      emailUnverified = mark?.email_unverified === 1 ? 1 : 0;
-    } catch (error) {
-      if (!/no such column/i.test(String(error?.message))) throw error;
-    }
     const statements = [];
     // A changed owner or phase makes this NOT NULL violation roll back the
     // entire batch. A preflight read alone cannot protect against a race.
@@ -217,9 +255,13 @@ export async function finishDeletionRecovery(env, id) {
     }
     // Save delivery information atomically before clearing the manifest. A
     // notification outage must never undo erasure or lose its retry record.
+    // No deletion email to an address that was unverified when the deletion
+    // was requested (owner decision O11): the mark is checked in this
+    // statement, so it decides as of this transaction.
+    const unmarked = markable ? ' AND NOT EXISTS(SELECT 1 FROM account_deletion_admissions WHERE id=? AND email_unverified=1)' : '';
     statements.push(db.prepare(`INSERT INTO account_deletion_notifications(job_id,email)
       SELECT id,email FROM account_deletion_jobs WHERE id=? AND phase='identity_removed'
-        AND email IS NOT NULL AND email<>'' AND ?=0 ON CONFLICT(job_id) DO NOTHING`).bind(id, emailUnverified));
+        AND email IS NOT NULL AND email<>''${unmarked} ON CONFLICT(job_id) DO NOTHING`).bind(...(markable ? [id, id] : [id])));
     // The retained operational receipt contains no email or resume paths.
     statements.push(db.prepare(`UPDATE account_deletion_jobs SET phase = 'complete',
       email = NULL, kv_keys_json = '[]', last_error_code = NULL,
