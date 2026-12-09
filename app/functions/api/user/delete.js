@@ -9,12 +9,15 @@ const OPERATIONS_WAIT_MS=8000;
 
 // Only what was confirmed is stated. Nothing here promises the future: a
 // later billing change is answered by reasserting the stop, not by wording.
-const checkoutNote='A checkout that was already started is still open. If it is completed it starts a subscription, and we will try to turn its renewal off.';
+const checkoutNote='A checkout that was already started could not be closed yet. Please do not complete it.';
+const closedNote='A checkout that was still open has been closed.';
 const unconfirmedNote='We could not confirm that subscription renewal is turned off.';
 const renewalNotes={
   stopped:'Subscription renewal has been turned off.',
   stopped_checkout_open:'Subscription renewal has been turned off. '+checkoutNote,
   checkout_open:checkoutNote,
+  stopped_checkout_closed:'Subscription renewal has been turned off. '+closedNote,
+  checkout_closed:closedNote,
   unconfirmed:unconfirmedNote,
   collection_unconfirmed:'We could not confirm that automatic payment of an unpaid invoice is paused.',
   unverifiable:unconfirmedNote

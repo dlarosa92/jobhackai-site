@@ -30,6 +30,7 @@ function setup(t) {
       line_items:{data:[{price:{id:'price_pack_test'}}]} },
     charge: { id:'ch_owner', customer:'cus_owner', payment_intent:'pi_owner', amount_captured:3900,
       currency:'usd',created:1789800000,status:'succeeded',paid:true,livemode:false },
+    paymentIntent: { id:'pi_owner', object:'payment_intent', customer:'cus_owner', status:'succeeded', amount_received:3900, currency:'usd' },
     refunds: [], email: async () => ({ json:{id:'email_fixture'} }),
     // Sees every URL the code under test fetches, before the stub answers it.
     fetched: () => {}
@@ -51,7 +52,24 @@ function setup(t) {
     { match:'/v1/checkout/sessions?', reply:() => ({json:{data:[fixture.session],has_more:false}}) },
     { match:'/v1/checkout/sessions/', reply:() => ({json:fixture.session}) },
     { match:'/v1/charges/', reply:() => ({json:fixture.charge}) },
-    { match:'/v1/refunds?', reply:() => ({json:{data:fixture.refunds,has_more:false}}) },
+    { match:'/v1/refunds?', reply:url => {
+      const query=new URL(url).searchParams;
+      const listed=fixture.refunds.filter(r => (!query.get('charge') || r.charge===query.get('charge')) &&
+        (!query.get('payment_intent') || r.payment_intent===query.get('payment_intent')));
+      return {json:{data:listed,has_more:false}};
+    } },
+    { match:'/v1/payment_intents/', reply:() => ({json:fixture.paymentIntent}) },
+    // A payment completed after its owner asked for deletion is refunded (O10).
+    { match:(url,init) => url.endsWith('/v1/refunds') && init.method === 'POST', reply:(url,init) => {
+      const body=new URLSearchParams(String(init.body));
+      assert.match(new Headers(init.headers).get('Idempotency-Key'),/^account-deletion-refund-pi_owner-\d+$/);
+      assert.equal(body.get('reason'),'requested_by_customer');
+      if (fixture.refundFails) return {status:500,json:{error:{message:'private billing diagnostic'}}};
+      const refund={id:'re_late_'+fixture.refunds.length,object:'refund',payment_intent:body.get('payment_intent'),charge:'ch_owner',
+        amount:Number(body.get('amount')),currency:'usd',status:'succeeded',created:1789802000};
+      fixture.refunds.push(refund);
+      return {json:refund};
+    } },
     // Open invoices of a held deletion: the renewal stop turns their automatic
     // collection off and never voids them.
     { match:'/v1/invoices?', reply:() => ({json:{data:(fixture.invoices || []).filter(i => i.status==='open'),has_more:false}}) },
@@ -109,6 +127,44 @@ test('every entitlement/dunning handler skips existing-account writes after dele
   assert.deepEqual(await f.db.prepare('SELECT plan,voice_sessions_remaining FROM users WHERE auth_id=?').bind('owner').first(),
     {plan:'monthly',voice_sessions_remaining:0});
   assert.equal(f.stub.calls.filter(call => call.url.includes('api.resend.com')).length,0);
+  // The pack paid after the request is refunded in full, once, across both
+  // checkout events (owner decision O10).
+  assert.deepEqual(f.fixture.refunds.map(r => [r.payment_intent,r.amount]),[['pi_owner',3900]]);
+});
+
+test('a payment completed after the deletion request is refunded once; an earlier one is not; what cannot be proven fails visibly', async t => {
+  const f=setup(t); await beginDeletionAdmission(f.env,{origin:'user_request',uid:'owner'});
+  const ledger=id => f.db.prepare('SELECT status FROM stripe_event_ledger WHERE event_id=?').bind(id).first('status');
+  const plan=() => f.db.prepare('SELECT plan,voice_sessions_remaining FROM users WHERE auth_id=?').bind('owner').first();
+  // Completed an hour before the request: an earlier valid purchase.
+  const earlier=await f.send('checkout.session.completed',{created:Math.floor(Date.now()/1000)-3600});
+  assert.equal(earlier.response.status,200);assert.deepEqual(f.fixture.refunds,[]);
+  // A payment that cannot be proven to be the owner's: nothing refunded, the
+  // event fails so it stays visible in Stripe for an operator.
+  f.fixture.paymentIntent.customer='cus_other';
+  const review=await f.send('checkout.session.completed');
+  assert.equal(review.response.status,500);assert.equal(await ledger(review.event.id),'failed');
+  assert.deepEqual(f.fixture.refunds,[]);
+  // A refund that cannot be confirmed yet: Stripe delivers the event again.
+  f.fixture.paymentIntent.customer='cus_owner';f.fixture.refundFails=true;
+  const retry=await f.send('checkout.session.completed',{id:review.event.id});
+  assert.equal(retry.response.status,503);assert.equal(await ledger(review.event.id),'failed');
+  f.fixture.refundFails=false;
+  const settled=await f.send('checkout.session.completed',{id:review.event.id});
+  assert.equal(settled.response.status,200);assert.equal(await ledger(review.event.id),'processed');
+  assert.deepEqual(f.fixture.refunds.map(r => [r.payment_intent,r.amount]),[['pi_owner',3900]]);
+  // Nothing was granted on any path, and no claim was left.
+  assert.deepEqual(await plan(),{plan:'monthly',voice_sessions_remaining:0});
+  assert.equal(await f.count('account_operation_claims'),0);
+  assert.equal(f.stub.calls.filter(call => call.url.includes('api.resend.com')).length,0);
+});
+
+test('an account with no deletion request is never refunded by a checkout', async t => {
+  const f=setup(t);
+  const {response}=await f.send('checkout.session.completed');
+  assert.equal(response.status,200);
+  assert.deepEqual(f.fixture.refunds,[]);
+  assert.equal(f.stub.calls.filter(call => call.url.includes('/v1/refunds') || call.url.includes('/v1/payment_intents/')).length,0);
 });
 
 test('a billing event for an account with a held deletion reasserts the renewal stop and is redelivered until confirmed', async t => {
@@ -289,7 +345,7 @@ test('late refunds retain money history after actual recovery erases account and
   assert.equal((await f.send('charge.succeeded')).response.status,200);
   assert.equal(await f.count('stripe_payment_attributions'),1);
   await f.erase();
-  f.fixture.refunds=[{id:'re_owner',charge:'ch_owner',amount:500,currency:'usd',created:1789801000,status:'succeeded'}];
+  f.fixture.refunds=[{id:'re_owner',charge:'ch_owner',payment_intent:'pi_owner',amount:500,currency:'usd',created:1789801000,status:'succeeded'}];
   assert.equal((await f.send('charge.refunded')).response.status,200);
   assert.equal(await f.db.prepare('SELECT net_collected FROM stripe_collected_payment_totals').first('net_collected'),3400);
   for(const table of ['users','checkout_attributions','stripe_payment_attributions','analytics_delivery','account_operation_claims']) {
@@ -297,6 +353,9 @@ test('late refunds retain money history after actual recovery erases account and
   }
   assert.equal((await f.send('checkout.session.completed')).response.status,200);
   assert.equal(await f.count('users'),0);
+  // A checkout completed after the request: what is left of its payment is
+  // refunded, counting the earlier partial refund (owner decision O10).
+  assert.deepEqual(f.fixture.refunds.map(r => r.amount),[500,3400]);
   assert.deepEqual((await f.db.prepare('PRAGMA foreign_key_check').all()).results,[]);
 });
 
