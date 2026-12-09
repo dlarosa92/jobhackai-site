@@ -10,6 +10,7 @@
 //   open(options)                  shows the dialog
 //   requestDeletion(button, opts)  the request run by the dialog's confirm button
 //   loadUnpaidBalance(user)        the unpaid balance line, '' when none or unknown
+//   waitForUser(opts)              the signed in user, once the sign in has loaded
 //   unpaidBalanceText(answer)      that line for one /api/user/delete-preview answer
 //
 // Options, all optional:
@@ -26,8 +27,13 @@
 
   var PREVIEW_PATH = '/api/user/delete-preview';
   var PREVIEW_TIMEOUT_MS = 5000;
+  // How long the dialog waits for the sign in to load before it checks the
+  // balance (QA-F40). Firebase's own wait for the first answer is 10 seconds.
+  var USER_WAIT_MS = 10000;
   var CHECKING_TEXT = 'Checking for an unpaid balance...';
   var UNPAID_TAIL = ' Deleting your account cancels this balance, and you will not be charged for it.';
+  var BALANCE_STYLE = 'margin:-0.75rem 0 1.5rem;font-size:0.9rem;color:#6B7280;line-height:1.5;';
+  var UNPAID_STYLE = 'margin:-0.75rem 0 1.5rem;font-size:0.9rem;line-height:1.5;color:#92400E;background:#FFFBEB;border:1px solid #FDE68A;border-radius:6px;padding:0.6rem 0.75rem;';
   var DELETED_TEXT = 'Your account and saved tool content have been deleted. Required billing and security records are retained.';
   var LOGIN_PAGE = '/login.html';
   var LOGIN_REDIRECT_MS = 8000;
@@ -39,6 +45,38 @@
   function currentUser(options) {
     if (typeof options.getUser === 'function') return options.getUser();
     return window.FirebaseAuthManager?.getCurrentUser?.();
+  }
+
+  function isUser(user) {
+    return !!user && typeof user.getIdToken === 'function';
+  }
+
+  function sameUser(a, b) {
+    return !!a && !!b && (a === b || (typeof a.uid === 'string' && a.uid !== '' && a.uid === b.uid));
+  }
+
+  // QA-F40. Account settings shows its Delete button from the cached session,
+  // so the dialog can open before Firebase has restored the signed in user.
+  // Wait for that (at most USER_WAIT_MS) instead of skipping the balance
+  // check. A page that passes its own getUser has its user already.
+  async function waitForUser(options) {
+    var opts = options || {};
+    var user = currentUser(opts);
+    if (isUser(user) || typeof opts.getUser === 'function') return isUser(user) ? user : null;
+    var manager = window.FirebaseAuthManager;
+    if (manager && typeof manager.waitForAuthReady === 'function') {
+      var timer = null;
+      try {
+        await Promise.race([
+          Promise.resolve(manager.waitForAuthReady(USER_WAIT_MS)).catch(function () {}),
+          new Promise(function (resolve) { timer = setTimeout(resolve, USER_WAIT_MS); })
+        ]);
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    user = currentUser(opts);
+    return isUser(user) ? user : null;
   }
 
   // The first deletion request of each press asks Firebase for a fresh
@@ -251,18 +289,38 @@
       if (closable()) overlay.remove();
     });
 
-    // The unpaid balance is checked before the button can be pressed. The
-    // button is enabled once the check answers or gives up.
+    // The unpaid balance is checked before the button can be pressed, for
+    // the signed in user, once the sign in has loaded (QA-F40). The button is
+    // enabled once the check answers or gives up.
+    let checkedUser = null, checking = null;
+    const showBalance = function(text) {
+      balance.textContent = text;
+      balance.style.cssText = text ? UNPAID_STYLE : BALANCE_STYLE;
+      if (!text) balance.style.display = 'none';
+    };
+    const checkBalance = function(user) {
+      checkedUser = user;
+      balance.style.cssText = BALANCE_STYLE;
+      balance.textContent = CHECKING_TEXT;
+      confirm.disabled = true;
+      checking = loadUnpaidBalance(user).catch(function() { return ''; }).then(function(text) {
+        checking = null;
+        if (overlay.isConnected) {
+          showBalance(text);
+          if (!running && !finished) confirm.disabled = false;
+        }
+        return text;
+      });
+      return checking;
+    };
     balance.textContent = CHECKING_TEXT;
     confirm.disabled = true;
-    loadUnpaidBalance(currentUser(opts)).catch(function() { return ''; }).then(function(text) {
-      if (!overlay.isConnected) return;
-      balance.textContent = text;
-      if (text) {
-        balance.style.cssText = 'margin:-0.75rem 0 1.5rem;font-size:0.9rem;line-height:1.5;color:#92400E;background:#FFFBEB;border:1px solid #FDE68A;border-radius:6px;padding:0.6rem 0.75rem;';
-      } else {
-        balance.style.display = 'none';
-      }
+    waitForUser(opts).catch(function() { return null; }).then(function(user) {
+      if (!overlay.isConnected || checkedUser) return;
+      if (user) return checkBalance(user);
+      // Still no signed in user. There is nothing to check; a press sends the
+      // person to log in, and nothing is deleted (requestDeletion).
+      showBalance('');
       if (!running && !finished) confirm.disabled = false;
     });
 
@@ -300,7 +358,16 @@
       };
     }
     confirm.addEventListener('click', async function() {
-      if (running || finished) return;
+      if (running || finished || checking) return;
+      // The deletion starts only once the balance has been checked for the
+      // account that deletes. A sign in that loaded after the wait gave up
+      // (or another account) is checked now; a balance found is shown, and
+      // the next press deletes.
+      const user = currentUser(request);
+      if (isUser(user) && !sameUser(user, checkedUser)) {
+        if (await checkBalance(user)) return;
+        if (running || finished || !overlay.isConnected) return;
+      }
       running = true;
       try {
         await requestDeletion(this, request);
@@ -316,6 +383,7 @@
     open: open,
     requestDeletion: requestDeletion,
     loadUnpaidBalance: loadUnpaidBalance,
+    waitForUser: waitForUser,
     unpaidBalanceText: unpaidBalanceText
   };
 })();

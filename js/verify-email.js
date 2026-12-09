@@ -28,7 +28,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   if (emailEl) emailEl.textContent = user.email || '';
 
   // An account whose address is not verified yet can delete itself here, with
-  // the dialog account settings uses (js/account-deletion-dialog-v1.js). On
+  // the dialog account settings uses (js/account-deletion-dialog-v2.js). On
   // success it says so on screen, signs out and goes to the login page. The
   // server sends no deletion email to an unverified address.
   const deleteAccount = document.getElementById('verifyDeleteAccount');
