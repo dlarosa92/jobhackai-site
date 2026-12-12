@@ -17,7 +17,8 @@ export async function admitAccountOperation(env, uid, kind = 'account', { webhoo
   if (webhookEventId !== null && (kind !== 'billing' || typeof webhookEventId !== 'string' ||
       !/^evt_[a-zA-Z0-9_]{1,196}$/.test(webhookEventId))) throw new Error('deletion_webhook_event_invalid');
   if (analyticsEventKey !== null && (kind !== 'account' || typeof analyticsEventKey !== 'string' ||
-      !/^(purchase:ch_|refund:re_)[a-zA-Z0-9_]{1,196}$/.test(analyticsEventKey))) throw new Error('deletion_analytics_event_invalid');
+      // A card charge is ch_ and its refund re_; a non card payment is py_ and its refund pyr_ (QA-F41).
+      !/^(?:purchase:(?:ch|py)_|refund:(?:re|pyr)_)[a-zA-Z0-9_]{1,196}$/.test(analyticsEventKey))) throw new Error('deletion_analytics_event_invalid');
   purpose ??= webhookEventId?'webhook':analyticsEventKey?'analytics':kind==='maintenance'?'maintenance':'api';
   const validPurpose=({api:['account','billing'],webhook:['billing'],analytics:['account'],followup:['account'],
     retention:['maintenance'],inactivity:['maintenance'],maintenance:['maintenance']})[purpose];
