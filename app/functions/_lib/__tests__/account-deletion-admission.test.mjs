@@ -105,8 +105,12 @@ test('finished Analytics validation allows a fresh attempt and metadata is stric
  const claim=await admitAccountOperation(env,'owner','account',options);
  await settleAccountOperation(env,claim,'finished');
  assert.ok(await admitAccountOperation(env,'owner','account',options));
- for(const analyticsEventKey of ['owner@example.test','purchase:re_test',{},'refund:re_'+'x'.repeat(197)])
+ for(const analyticsEventKey of ['owner@example.test','purchase:re_test',{},'refund:re_'+'x'.repeat(197),
+  'purchase:pyr_test','refund:py_test','purchase:pyx_test','refund:pyrx_test','purchase:py-test','purchase:py_../x'])
   await assert.rejects(admitAccountOperation(env,'owner','account',{analyticsEventKey}),/analytics_event_invalid/);
+ // QA-F41: a non card payment is py_..., its refund pyr_...; both are delivered like card ones.
+ for(const analyticsEventKey of ['purchase:py_test','refund:pyr_test'])
+  await settleAccountOperation(env,await admitAccountOperation(env,'owner','account',{analyticsEventKey}),'finished');
  await assert.rejects(admitAccountOperation(env,'owner','billing',options),/analytics_event_invalid/);
 });
 
