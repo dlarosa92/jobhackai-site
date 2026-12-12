@@ -235,4 +235,48 @@ await test('missing attribution migration rolls back money and leaves the webhoo
   assert.equal(await db.prepare('SELECT status FROM stripe_event_ledger').first('status'),'failed');
 });
 
+// QA-F41: Stripe names the payment of a non card method (Cash App Pay, Amazon Pay,
+// Klarna, Link bank) py_..., and a refund of it pyr_.... Both are real charges/refunds.
+await test('non card payment (py_) of a held upgrade invoice records once and replays idempotently', async ({ fixture, send, totals, db }) => {
+  fixture.invoiceMode = true;
+  fixture.charge = { ...fixture.charge, id: 'py_3NonCard', payment_intent: 'pi_noncard', amount: 1700, amount_captured: 1700 };
+  fixture.payments[0] = { ...fixture.payments[0], payment: { type: 'payment_intent', payment_intent: 'pi_noncard' } };
+  const first = await send();
+  assert.equal(first.response.status, 200);
+  assert.equal((await db.prepare('SELECT status FROM stripe_event_ledger WHERE event_id=?').bind(first.event.id).first()).status, 'processed');
+  assert.deepEqual(await db.prepare('SELECT charge_id, payment_intent_id, invoice_id, subscription_id, amount_captured FROM stripe_collected_payments').first(),
+    { charge_id: 'py_3NonCard', payment_intent_id: 'pi_noncard', invoice_id: 'in_month', subscription_id: 'sub_month', amount_captured: 1700 });
+  assert.equal((await send('charge.succeeded', { id: first.event.id })).response.status, 200);
+  assert.equal((await send()).response.status, 200);
+  assert.equal(await db.prepare('SELECT COUNT(*) n FROM stripe_collected_payments').first('n'), 1);
+  assert.equal((await totals()).gross_captured, 1700);
+});
+
+await test('refund of a non card payment (pyr_) reduces collected money exactly once', async ({ fixture, send, totals, db }) => {
+  fixture.invoiceMode = true;
+  fixture.charge = { ...fixture.charge, id: 'py_3NonCard', payment_intent: 'pi_noncard', amount: 1700, amount_captured: 1700 };
+  fixture.payments[0] = { ...fixture.payments[0], payment: { type: 'payment_intent', payment_intent: 'pi_noncard' } };
+  fixture.refunds = [refund({ id: 'pyr_3NonCard', charge: 'py_3NonCard', amount: 1700 })];
+  assert.equal((await send('refund.created')).response.status, 200);
+  assert.equal((await send('charge.refunded')).response.status, 200);
+  assert.deepEqual(await totals(), { environment: 'qa', livemode: 0, currency: 'usd', gross_captured: 1700, refunded: 1700, net_collected: 0 });
+  assert.equal(await db.prepare('SELECT COUNT(*) n FROM stripe_payment_refunds').first('n'), 1);
+});
+
+await test('malformed or foreign object ids stay refused and retryable, with no Stripe read', async ({ fixture, send, totals, stub }) => {
+  for (const bad of ['pi_notacharge', 'py-dash', 'pyx_wrong', 'py_../charges', 'ch../charges', 'cus_owner', '']) {
+    fixture.charge = { ...fixture.charge, id: bad };
+    const before = stub.calls.length;
+    assert.equal((await send()).response.status, 503, bad);
+    assert.equal(stub.calls.length, before, 'no Stripe read for ' + bad);
+  }
+  for (const bad of ['pyrx_wrong', 're../refunds', 'py_3NonCard']) {
+    fixture.refunds = [refund({ id: bad })];
+    const before = stub.calls.length;
+    assert.equal((await send('refund.created')).response.status, 503, bad);
+    assert.equal(stub.calls.length, before, 'no Stripe read for refund ' + bad);
+  }
+  assert.equal(await totals(), null);
+});
+
 console.log(`${tests} real SQLite revenue/webhook tests passed`);
