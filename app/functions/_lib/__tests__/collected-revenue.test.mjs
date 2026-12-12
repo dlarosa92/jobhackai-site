@@ -263,8 +263,21 @@ await test('refund of a non card payment (pyr_) reduces collected money exactly 
   assert.equal(await db.prepare('SELECT COUNT(*) n FROM stripe_payment_refunds').first('n'), 1);
 });
 
+await test('paginated pyr_ refunds of a py_ payment page with a pyr_ cursor and count once', async ({ fixture, send, totals, stub }) => {
+  fixture.invoiceMode = true;
+  fixture.charge = { ...fixture.charge, id: 'py_3NonCard', payment_intent: 'pi_noncard', amount: 1700, amount_captured: 1700 };
+  fixture.payments[0] = { ...fixture.payments[0], payment: { type: 'payment_intent', payment_intent: 'pi_noncard' } };
+  fixture.refunds = [refund({ id: 'pyr_one', charge: 'py_3NonCard', amount: 500 }), refund({ id: 'pyr_two', charge: 'py_3NonCard', amount: 200 })];
+  fixture.paginated = true;
+  assert.equal((await send()).response.status, 200);
+  assert.equal((await send('charge.refunded')).response.status, 200);
+  assert.equal((await send('charge.refunded')).response.status, 200);
+  assert.equal((await totals()).refunded, 700);
+  assert(stub.calls.some((call) => call.url.includes('starting_after=pyr_one')));
+});
+
 await test('malformed or foreign object ids stay refused and retryable, with no Stripe read', async ({ fixture, send, totals, stub }) => {
-  for (const bad of ['pi_notacharge', 'py-dash', 'pyx_wrong', 'py_../charges', 'ch../charges', 'cus_owner', '']) {
+  for (const bad of ['pi_notacharge', 'py-dash', 'pyx_wrong', 'pyr_3NonCard', 'py_../charges', 'ch../charges', 'cus_owner', '']) {
     fixture.charge = { ...fixture.charge, id: bad };
     const before = stub.calls.length;
     assert.equal((await send()).response.status, 503, bad);
