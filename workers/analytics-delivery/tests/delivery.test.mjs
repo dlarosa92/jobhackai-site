@@ -41,6 +41,20 @@ test('purchase and partial refund deliver once across duplicate and concurrent s
   assert.deepEqual((await f.rows()).map(r=>r.state),['accepted_unverified','accepted_unverified']);
   assert.equal(await f.db.prepare('SELECT verified_at FROM analytics_delivery LIMIT 1').first('verified_at'),null);
 });
+test('non card purchase (py_) and its refund (pyr_) deliver once and leave no claim open (QA-F41)',async t=>{
+  const f=setup(t);
+  f.db.exec(`DELETE FROM stripe_payment_analytics_values; DELETE FROM stripe_payment_attributions; DELETE FROM stripe_collected_payments;
+    INSERT INTO stripe_collected_payments(charge_id,payment_intent_id,customer_id,environment,livemode,currency,amount_captured,charge_created_at,first_event_id,last_event_id)
+      VALUES('py_test','pi_test','cus_test','qa',0,'usd',3900,${NOW/1000-60},'evt_test','evt_test');
+    INSERT INTO stripe_payment_attributions VALUES('py_test','cs_test',${NOW});
+    INSERT INTO stripe_payment_analytics_values VALUES('py_test',3900,3900,0,'usd','jobhackai_one_time');
+    INSERT INTO stripe_payment_refunds VALUES('pyr_test','py_test','usd',100,'succeeded',${NOW/1000-30},'evt_refund',datetime('now'));`);
+  await f.run(); await f.run({now:()=>NOW+5*60000}); await f.run({now:()=>NOW+10*60000});
+  const actual=f.calls.filter(c=>!c.url.includes('/debug/'));
+  assert.deepEqual(actual.map(c=>[c.body.events[0].name,c.body.events[0].params.transaction_id]),[['purchase','py_test'],['refund','py_test']]);
+  assert.deepEqual((await f.rows()).map(r=>r.state),['accepted_unverified','accepted_unverified']);
+  assert.equal(await f.db.prepare("SELECT COUNT(*) n FROM account_operation_claims WHERE state!='finished'").first('n'),0);
+});
 test('current rejected, malformed, or absent consent and browser veto send nothing',async t=>{
   for(const consent of ['{"version":1,"analytics":false}','{"version":1,"analytics":"true"}','broken','null']){
     const f=setup(t); await f.db.prepare('UPDATE cookie_consents SET consent_json=?').bind(consent).run(); await f.run(); assert.equal(f.calls.length,0);
