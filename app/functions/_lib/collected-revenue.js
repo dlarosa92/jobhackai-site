@@ -14,9 +14,13 @@ const positiveInt = (value) => Number.isSafeInteger(value) && value > 0;
 const fail = (reason) => { throw new Error(`revenue_${reason}`); };
 const objectId = (value, prefix) => {
   const result = id(value);
-  if (typeof result !== 'string' || !new RegExp(`^${prefix}_[A-Za-z0-9_]+$`).test(result)) fail('invalid_id');
+  if (typeof result !== 'string' || !new RegExp(`^(?:${prefix})_[A-Za-z0-9_]+$`).test(result)) fail('invalid_id');
   return result;
 };
+// A card charge is ch_...; the charge of a non card method (Cash App Pay, Amazon
+// Pay, Klarna, Link bank payment) is py_..., and a refund of it is pyr_... (QA-F41).
+const CHARGE = 'ch|py';
+const REFUND = 're|pyr';
 
 async function readStripe(env, path) {
   const response = await fetch(`https://api.stripe.com/v1${path}`, {
@@ -87,7 +91,7 @@ export function paymentStatement(db, charge, context, event, environment) {
         AND stripe_collected_payments.subscription_id IS excluded.subscription_id
         THEN MAX(stripe_collected_payments.amount_captured, excluded.amount_captured) ELSE NULL END,
       last_event_id = excluded.last_event_id, refreshed_at = datetime('now')`)
-    .bind(objectId(charge.id, 'ch'), objectId(charge.payment_intent, 'pi'), context.customerId,
+    .bind(objectId(charge.id, CHARGE), objectId(charge.payment_intent, 'pi'), context.customerId,
       context.sessionId, context.invoiceId, context.subscriptionId, environment,
       charge.livemode ? 1 : 0, charge.currency, charge.amount_captured, charge.created, event.id);
 }
@@ -107,7 +111,7 @@ export function refundStatement(db, refund, charge, event) {
         WHEN stripe_payment_refunds.status = 'succeeded' AND excluded.status IN ('pending', 'requires_action') THEN 'succeeded'
         ELSE excluded.status END,
       last_event_id = excluded.last_event_id, refreshed_at = datetime('now')`)
-    .bind(objectId(refund.id, 're'), charge.id, refund.currency, refund.amount, refund.status, refund.created, event.id);
+    .bind(objectId(refund.id, REFUND), charge.id, refund.currency, refund.amount, refund.status, refund.created, event.id);
 }
 
 async function allRefunds(env, chargeId) {
@@ -121,7 +125,7 @@ async function allRefunds(env, chargeId) {
     refunds.push(...result.data);
     if (!result.has_more) return refunds;
     if (!result.data.length) fail('invalid_refund_cursor');
-    after = objectId(result.data.at(-1), 're');
+    after = objectId(result.data.at(-1), REFUND);
   }
   fail('refund_page_limit');
 }
@@ -131,8 +135,8 @@ export async function stageCollectedRevenue(env, event, ctx) {
   try {
     const object = event.data?.object;
     const refund = event.type.startsWith('refund.')
-      ? await readStripe(env, `/refunds/${objectId(object?.id, 're')}`) : null;
-    const chargeId = objectId(refund ? refund.charge : object?.id, 'ch');
+      ? await readStripe(env, `/refunds/${objectId(object?.id, REFUND)}`) : null;
+    const chargeId = objectId(refund ? refund.charge : object?.id, CHARGE);
     const charge = await readStripe(env, `/charges/${chargeId}`);
     if (charge.id !== chargeId || charge.livemode !== resolveExpectedLivemode(env).expected) fail('charge_mode_mismatch');
     // A card authorization is not collected money. Zero-dollar/trial invoices
